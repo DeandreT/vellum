@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "name": "4 × 6 GS1-128 outbound shipping carton",
+  "stock": { "width": 101.6, "height": 152.4, "gap": 2.5, "margins": { "top": 5, "right": 5, "bottom": 5, "left": 5 } },
+  "variables": {
+    "destination": { "kind": "text" },
+    "order": { "kind": "text" },
+    "route": { "kind": "text" },
+    "sscc": { "kind": "text" },
+    "units": { "kind": "integer" }
+  },
+  "elements": [
+    { "id": "heading", "bounds": { "x": 6, "y": 7, "width": 90, "height": 8 },
+      "content": { "kind": "text", "text": "OUTBOUND CARTON", "style": { "size": 6 } } },
+    { "id": "rule-top", "bounds": { "x": 6, "y": 20, "width": 89, "height": 0.5 },
+      "content": { "kind": "rectangle", "style": { "fill": true, "stroke": 0 } } },
+    { "id": "destination-caption", "bounds": { "x": 6, "y": 26, "width": 90, "height": 4 },
+      "content": { "kind": "text", "text": "SHIP TO FACILITY", "style": { "size": 3 } } },
+    { "id": "destination", "bounds": { "x": 6, "y": 33, "width": 90, "height": 8 },
+      "content": { "kind": "field", "value": { "kind": "field", "value": "destination" }, "style": { "size": 6 } } },
+    { "id": "order", "bounds": { "x": 6, "y": 47, "width": 52, "height": 4 },
+      "content": { "kind": "field", "value": { "kind": "concat", "value": [
+        { "kind": "literal", "value": "ORDER " }, { "kind": "field", "value": "order" }
+      ] }, "style": { "size": 3 } } },
+    { "id": "route", "bounds": { "x": 60, "y": 47, "width": 34, "height": 4 },
+      "content": { "kind": "field", "value": { "kind": "concat", "value": [
+        { "kind": "literal", "value": "ROUTE " }, { "kind": "field", "value": "route" }
+      ] }, "style": { "size": 3 } } },
+    { "id": "units", "bounds": { "x": 6, "y": 55, "width": 90, "height": 4 },
+      "content": { "kind": "field", "value": { "kind": "concat", "value": [
+        { "kind": "literal", "value": "UNITS " }, { "kind": "field", "value": "units" }
+      ] }, "style": { "size": 3 } } },
+    { "id": "rule-middle", "bounds": { "x": 6, "y": 64, "width": 89, "height": 0.5 },
+      "content": { "kind": "rectangle", "style": { "fill": true, "stroke": 0 } } },
+    { "id": "sscc-caption", "bounds": { "x": 6, "y": 72, "width": 90, "height": 4 },
+      "content": { "kind": "text", "text": "SSCC / GS1-128", "style": { "size": 3 } } },
+    { "id": "sscc-barcode", "bounds": { "x": 6, "y": 83, "width": 89, "height": 34 },
+      "content": { "kind": "barcode", "value": { "kind": "gs1", "value": [
+        { "ai": "00", "input": { "kind": "field", "value": "sscc" } }
+      ] }, "style": { "symbology": "gs1128", "module": 0.5 } } },
+    { "id": "sscc-human-readable", "bounds": { "x": 11, "y": 122, "width": 82, "height": 5 },
+      "content": { "kind": "field", "value": { "kind": "gs1", "value": [
+        { "ai": "00", "input": { "kind": "field", "value": "sscc" } }
+      ] }, "style": { "size": 3 } } },
+    { "id": "footer", "bounds": { "x": 6, "y": 141, "width": 90, "height": 4 },
+      "content": { "kind": "text", "text": "WAREHOUSE USE ONLY", "style": { "size": 2 } } }
+  ]
+}

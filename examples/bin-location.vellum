@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "Pick-face bin location",
+  "stock": { "width": 100, "height": 45, "gap": 2 },
+  "variables": {
+    "location": { "kind": "text", "default": { "type": "text", "value": "A07-B12-L03" } },
+    "zone": { "kind": "text", "default": { "type": "text", "value": "FORWARD PICK" } }
+  },
+  "elements": [
+    { "id": "zone", "bounds": { "x": 3, "y": 2, "width": 75, "height": 5 },
+      "content": { "kind": "field", "value": { "kind": "field", "value": "zone" }, "style": { "size": 3 } } },
+    { "id": "bin", "bounds": { "x": 3, "y": 8, "width": 92, "height": 10 },
+      "content": { "kind": "field", "value": { "kind": "field", "value": "location" }, "style": { "size": 7, "bold": true } } },
+    { "id": "scan-location", "bounds": { "x": 4, "y": 20, "width": 92, "height": 20 },
+      "content": { "kind": "barcode", "value": { "kind": "field", "value": "location" }, "style": { "symbology": "code128", "module": 0.5 } } }
+  ]
+}

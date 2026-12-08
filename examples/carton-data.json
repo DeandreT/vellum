@@ -1,0 +1,7 @@
+{
+  "destination": { "type": "text", "value": "RNO DC-04" },
+  "order": { "type": "text", "value": "SO-482613" },
+  "route": { "type": "text", "value": "NV12" },
+  "sscc": { "type": "text", "value": "000123456789012343" },
+  "units": { "type": "integer", "value": 24 }
+}

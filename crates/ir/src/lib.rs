@@ -1,0 +1,403 @@
+//! Canonical physical label documents and content-addressed revision packages.
+
+mod package;
+mod units;
+mod values;
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
+pub use units::{Dpi, Length, Unit};
+pub use values::{
+    AiField, Expr, Filter, Record, Schema, Value, ValueType, Variable, days_in_month,
+};
+
+pub const SCHEMA_VERSION: u16 = 1;
+pub const MAX_PIXELS: usize = 16_000_000;
+
+#[derive(Debug, Error)]
+pub enum Invalid {
+    #[error("DPI must be between 1 and 4800, got {0}")]
+    Dpi(u16),
+    #[error("physical length is non-finite or outside ±100000 mm")]
+    Length,
+    #[error("unsupported template schema version {0}")]
+    SchemaVersion(u16),
+    #[error("invalid stock dimensions or margins")]
+    Stock,
+    #[error("invalid or duplicate element ID: {0}")]
+    ElementId(String),
+    #[error("invalid geometry for element {0}")]
+    Geometry(String),
+    #[error("invalid variable declaration: {0}")]
+    Variable(String),
+    #[error("element {element} references undeclared field {field}")]
+    UnknownField { element: String, field: String },
+    #[error("invalid or non-canonical revision package")]
+    Revision,
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Margins {
+    pub top: Length,
+    pub right: Length,
+    pub bottom: Length,
+    pub left: Length,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stock {
+    pub width: Length,
+    pub height: Length,
+    #[serde(default)]
+    pub orientation: Orientation,
+    #[serde(default)]
+    pub margins: Margins,
+    #[serde(default)]
+    pub gap: Length,
+}
+
+impl Stock {
+    pub fn page_size(self) -> (Length, Length) {
+        match self.orientation {
+            Orientation::Portrait => (self.width, self.height),
+            Orientation::Landscape => (self.height, self.width),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Point {
+    pub x: Length,
+    pub y: Length,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bounds {
+    pub x: Length,
+    pub y: Length,
+    pub width: Length,
+    pub height: Length,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rotation {
+    #[default]
+    None,
+    Degree90,
+    Degree180,
+    Degree270,
+}
+
+impl Rotation {
+    pub const fn degrees(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::Degree90 => 90,
+            Self::Degree180 => 180,
+            Self::Degree270 => 270,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ink {
+    #[default]
+    Black,
+    White,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Symbology {
+    Code128,
+    Gs1128,
+    Code39,
+    Itf14,
+    Ean13,
+    Ean8,
+    Upca,
+    Qr,
+    DataMatrix,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarcodeStyle {
+    pub symbology: Symbology,
+    pub module: Length,
+    #[serde(default)]
+    pub human_readable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextStyle {
+    pub size: Length,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub bold: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeStyle {
+    pub fill: bool,
+    pub stroke: Length,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PathOp {
+    Move {
+        to: Point,
+    },
+    Line {
+        to: Point,
+    },
+    Cubic {
+        control1: Point,
+        control2: Point,
+        to: Point,
+    },
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Content {
+    Text {
+        text: String,
+        style: TextStyle,
+    },
+    Field {
+        value: Expr,
+        style: TextStyle,
+    },
+    Barcode {
+        value: Expr,
+        style: BarcodeStyle,
+    },
+    Rectangle {
+        style: ShapeStyle,
+    },
+    Line {
+        end: Point,
+        stroke: Length,
+    },
+    Ellipse {
+        style: ShapeStyle,
+    },
+    Raster {
+        width: u32,
+        height: u32,
+        grayscale: Vec<u8>,
+    },
+    Vector {
+        path: Vec<PathOp>,
+        style: ShapeStyle,
+    },
+}
+
+impl Content {
+    pub fn expression(&self) -> Option<&Expr> {
+        match self {
+            Self::Field { value, .. } | Self::Barcode { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn translate_vertices(&mut self, sx: f64, sy: f64) -> Result<(), Invalid> {
+        let scale = |point: &mut Point| {
+            point.x = Length::new(point.x.mm() * sx, Unit::Mm)?;
+            point.y = Length::new(point.y.mm() * sy, Unit::Mm)?;
+            Ok::<(), Invalid>(())
+        };
+        match self {
+            Self::Line { end, .. } => scale(end)?,
+            Self::Vector { path, .. } => {
+                for op in path {
+                    match op {
+                        PathOp::Move { to } | PathOp::Line { to } => scale(to)?,
+                        PathOp::Cubic {
+                            control1,
+                            control2,
+                            to,
+                        } => {
+                            scale(control1)?;
+                            scale(control2)?;
+                            scale(to)?;
+                        }
+                        PathOp::Close => (),
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn valid(&self) -> bool {
+        let shape = |style: &ShapeStyle| {
+            style.stroke >= Length::ZERO && (style.fill || style.stroke > Length::ZERO)
+        };
+        match self {
+            Self::Text { style, .. } | Self::Field { style, .. } => style.size > Length::ZERO,
+            Self::Barcode { style, .. } => style.module > Length::ZERO,
+            Self::Rectangle { style } | Self::Ellipse { style } => shape(style),
+            Self::Line { end, stroke } => *end != Point::default() && *stroke > Length::ZERO,
+            Self::Raster {
+                width,
+                height,
+                grayscale,
+            } => {
+                let pixels = u64::from(*width) * u64::from(*height);
+                pixels > 0 && pixels <= MAX_PIXELS as u64 && grayscale.len() as u64 == pixels
+            }
+            Self::Vector { path, style } => {
+                shape(style) && matches!(path.first(), Some(PathOp::Move { .. })) && path.len() > 1
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Element {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub bounds: Bounds,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rotation: Rotation,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ink: Ink,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reverse: bool,
+    pub content: Content,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    pub schema_version: u16,
+    pub name: String,
+    pub stock: Stock,
+    #[serde(default)]
+    pub variables: Schema,
+    pub elements: Vec<Element>,
+}
+
+impl Template {
+    pub fn new(name: impl Into<String>, stock: Stock) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            name: name.into(),
+            stock,
+            variables: Schema::new(),
+            elements: Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Invalid> {
+        if self.schema_version != SCHEMA_VERSION {
+            return Err(Invalid::SchemaVersion(self.schema_version));
+        }
+        let (width, height) = self.stock.page_size();
+        let Margins {
+            top,
+            right,
+            bottom,
+            left,
+        } = self.stock.margins;
+        if [top, right, bottom, left, self.stock.gap]
+            .iter()
+            .any(|m| *m < Length::ZERO)
+            || width.mm() <= left.mm() + right.mm()
+            || height.mm() <= top.mm() + bottom.mm()
+        {
+            return Err(Invalid::Stock);
+        }
+        for (name, variable) in &self.variables {
+            if name.trim().is_empty()
+                || variable
+                    .default
+                    .as_ref()
+                    .is_some_and(|v| v.kind() != variable.kind || !v.valid())
+            {
+                return Err(Invalid::Variable(name.clone()));
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for element in &self.elements {
+            if element.id.trim().is_empty() || !ids.insert(&element.id) {
+                return Err(Invalid::ElementId(element.id.clone()));
+            }
+            if element.bounds.width <= Length::ZERO
+                || element.bounds.height <= Length::ZERO
+                || !element.content.valid()
+            {
+                return Err(Invalid::Geometry(element.id.clone()));
+            }
+            if let Some(expression) = element.content.expression() {
+                let mut unknown = None;
+                expression.visit_fields(&mut |field| {
+                    if unknown.is_none() && !self.variables.contains_key(field) {
+                        unknown = Some(field.to_owned());
+                    }
+                });
+                if let Some(field) = unknown {
+                    return Err(Invalid::UnknownField {
+                        element: element.id.clone(),
+                        field,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self, Invalid> {
+        let template: Self = serde_json::from_slice(bytes)?;
+        template.validate()?;
+        Ok(template)
+    }
+
+    pub fn canonical_json(&self) -> Result<Vec<u8>, Invalid> {
+        self.validate()?;
+        Ok(serde_json::to_vec(self)?)
+    }
+}

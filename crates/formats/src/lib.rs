@@ -1,0 +1,280 @@
+//! Label imports and deterministic rendering targets.
+
+mod ingest;
+mod pdf;
+mod raster;
+mod scene;
+mod svg;
+mod thermal;
+mod vendor;
+
+use std::{collections::BTreeMap, path::Path};
+
+use ir::{Dpi, Record, Sha256Digest, Template};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputFormat {
+    Vellum,
+    Zpl,
+    Epl,
+    Tspl,
+    Cpcl,
+    Svg,
+    Pdf,
+    Dymo,
+    Brother,
+    Glabels,
+    Nicelabel,
+    Prn,
+    Btw,
+}
+
+impl InputFormat {
+    pub fn from_path(path: &Path) -> Result<Self, FormatError> {
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        match extension.to_ascii_lowercase().as_str() {
+            "vellum" => Ok(Self::Vellum),
+            "zpl" => Ok(Self::Zpl),
+            "epl" | "epl2" => Ok(Self::Epl),
+            "tspl" | "tspl2" => Ok(Self::Tspl),
+            "cpcl" => Ok(Self::Cpcl),
+            "svg" => Ok(Self::Svg),
+            "pdf" => Ok(Self::Pdf),
+            "dymo" | "label" => Ok(Self::Dymo),
+            "lbx" => Ok(Self::Brother),
+            "glabels" => Ok(Self::Glabels),
+            "nlbl" => Ok(Self::Nicelabel),
+            "prn" => Ok(Self::Prn),
+            "btw" => Ok(Self::Btw),
+            _ => Err(FormatError::UnknownExtension(extension.to_owned())),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputFormat {
+    Zpl,
+    Epl,
+    Tspl,
+    Cpcl,
+    Svg,
+    Html,
+    Pdf,
+    Png,
+}
+
+impl OutputFormat {
+    pub const fn is_thermal(self) -> bool {
+        matches!(self, Self::Zpl | Self::Epl | Self::Tspl | Self::Cpcl)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Warning,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: String,
+    /// Command/element/page/object location in the source or target.
+    pub location: String,
+    pub message: String,
+}
+
+impl Diagnostic {
+    fn new(
+        severity: Severity,
+        code: &str,
+        location: impl ToString,
+        message: impl ToString,
+    ) -> Self {
+        Self {
+            severity,
+            code: code.into(),
+            location: location.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    fn unsupported(location: impl ToString, message: impl ToString) -> Self {
+        Self::new(
+            Severity::Unsupported,
+            "unsupported_feature",
+            location,
+            message,
+        )
+    }
+
+    fn warning(code: &str, location: impl ToString, message: impl ToString) -> Self {
+        Self::new(Severity::Warning, code, location, message)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum FormatError {
+    #[error("unrecognized input extension: {0}")]
+    UnknownExtension(String),
+    #[error("input exceeds the maximum supported byte length")]
+    InputTooLarge,
+    #[error("malformed {format:?} at {location}: {message}")]
+    Parse {
+        format: InputFormat,
+        location: String,
+        message: String,
+    },
+    #[error(
+        "BarTender .btw binaries are proprietary and cannot be imported. Select a Zebra ZPL driver in BarTender, Print to File as .prn or .zpl, and import the capture with a token map."
+    )]
+    BarTenderBinary,
+    #[error("binding failed for {element}: {source}")]
+    Binding {
+        element: String,
+        #[source]
+        source: expr::BindingError,
+    },
+    #[error("invalid barcode for {element}: {source}")]
+    Barcode {
+        element: String,
+        #[source]
+        source: barcode::BarcodeError,
+    },
+    #[error("cannot render {location}: {message}")]
+    Render { location: String, message: String },
+    #[error(transparent)]
+    Invalid(#[from] ir::Invalid),
+}
+
+impl FormatError {
+    fn parse(format: InputFormat, location: impl ToString, message: impl ToString) -> Self {
+        Self::Parse {
+            format,
+            location: location.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    fn render(location: impl ToString, message: impl ToString) -> Self {
+        Self::Render {
+            location: location.to_string(),
+            message: message.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportOptions {
+    pub dpi: Dpi,
+    /// Exact, case-sensitive print-capture tokens mapped to text variables.
+    pub tokens: BTreeMap<String, String>,
+    /// One-based page index for PDF files.
+    pub pdf_page: u32,
+    /// Optional Zebra capture accompanying a NiceLabel document.
+    pub nicelabel_fallback: Option<Vec<u8>>,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self {
+            dpi: Dpi::THERMAL,
+            tokens: BTreeMap::new(),
+            pdf_page: 1,
+            nicelabel_fallback: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CompileOptions {
+    pub dpi: Dpi,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self { dpi: Dpi::THERMAL }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Imported {
+    pub template: Template,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Compiled {
+    pub format: OutputFormat,
+    pub bytes: Vec<u8>,
+    pub sha256: Sha256Digest,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn import(
+    format: InputFormat,
+    bytes: &[u8],
+    options: &ImportOptions,
+) -> Result<Imported, FormatError> {
+    if format == InputFormat::Btw {
+        return Err(FormatError::BarTenderBinary);
+    }
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(FormatError::InputTooLarge);
+    }
+    let imported = match format {
+        InputFormat::Vellum => Imported {
+            template: Template::from_json(bytes)?,
+            diagnostics: vec![],
+        },
+        InputFormat::Zpl
+        | InputFormat::Epl
+        | InputFormat::Tspl
+        | InputFormat::Cpcl
+        | InputFormat::Prn => thermal::import(format, bytes, options)?,
+        InputFormat::Svg => svg::import(bytes)?,
+        InputFormat::Pdf => pdf::import(bytes, options.pdf_page)?,
+        InputFormat::Dymo
+        | InputFormat::Brother
+        | InputFormat::Glabels
+        | InputFormat::Nicelabel => vendor::import(format, bytes, options)?,
+        InputFormat::Btw => return Err(FormatError::BarTenderBinary),
+    };
+    imported.template.validate()?;
+    Ok(imported)
+}
+
+pub fn compile(
+    template: &Template,
+    data: &Record,
+    format: OutputFormat,
+    options: CompileOptions,
+) -> Result<Compiled, FormatError> {
+    let mut scene = scene::Scene::new(template, data, format)?;
+    let bytes = match format {
+        OutputFormat::Zpl | OutputFormat::Epl | OutputFormat::Tspl | OutputFormat::Cpcl => {
+            thermal::compile(&mut scene, format, options.dpi)?
+        }
+        OutputFormat::Svg | OutputFormat::Html => {
+            svg::export(&scene, format == OutputFormat::Html)?
+        }
+        OutputFormat::Pdf => pdf::export(&mut scene)?,
+        OutputFormat::Png => raster::export(&mut scene, options.dpi)?,
+    };
+    Ok(Compiled {
+        format,
+        sha256: Sha256Digest::of(&bytes),
+        bytes,
+        diagnostics: scene.diagnostics,
+    })
+}

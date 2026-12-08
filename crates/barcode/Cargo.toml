@@ -1,0 +1,17 @@
+[package]
+name = "barcode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+barcoders = { version = "2", default-features = false }
+datamatrix = "0.3"
+qrcodegen = "1.8"
+thiserror.workspace = true
+ir.workspace = true
+expr.workspace = true
+
+[lints]
+workspace = true

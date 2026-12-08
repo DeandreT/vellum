@@ -1,0 +1,69 @@
+# Architecture
+
+`ir` defines stock, geometry, text, binding trees, barcode styles and embedded
+graphics. Its types are independent of printer or storage APIs. `expr` evaluates
+typed records and validates GS1 application identifiers; `barcode` consumes
+validated values and returns pure module geometry. `formats` resolves bindings
+once, then serializes formats from physical coordinates and barcode geometry.
+`editor` owns selection, transactional edit history, snap guidance, search,
+diagnostics and previews; its public API is shared by the future GPUI
+`desktop` and Leptos DOM/SVG `web` shells. These five library crates support both
+native Rust and `wasm32-unknown-unknown`. Native `spooler` supports raw TCP, files
+and OS USB streams with a CUPS/IPP adapter interface; native `cli` composes the
+libraries. No core crate performs network or device I/O.
+
+Positions are measured from the label's upper left. `Length` rounds physical
+distances to nanometres and serializes decimal millimetres. Construction and
+conversion support millimetres, inches and dots at explicit DPI. Page orientation
+sets the resolved stock dimensions; element rotations are clockwise around each
+element's anchor. Margins are printable-area guides. Element order is paint order.
+SVG uses a millimetre viewBox and searchable text. HTML wraps that SVG with an
+exact `@page`. PDF uses a physical page box, real WinAnsi text and vector paths.
+PNG is grayscale and quantizes barcode modules to whole target dots.
+
+## Format import boundaries
+
+Importers implement public file/command structure and observable interchange
+semantics. Tests use original warehouse data and independently authored
+fixtures. They do not embed proprietary applications, proprietary sample
+documents, vendor code, licensed fonts or recovered binary implementations.
+XML imports read data only; they do not execute scripts, look up external
+entities or fetch graphics. ZIP entries are read in memory without extraction.
+
+- Zebra ASCII commands include origins/baselines, field numbers, field-hex
+  decoding, standard 1D/matrix symbols, graphics boxes and `^GFA` hex/run-length/
+  Z64 graphics. Unsupported stored objects, binary graphics, printer languages,
+  counters or modes carry diagnostics. Native output uses safe printer forms;
+  styling, compositing and unsupported geometry can trigger monochrome graphic
+  output. EPL2 `GW`, TSPL `BITMAP`, and CPCL `EG` carry this fallback.
+- SVG resolves basic paint, text, shapes, transformations and inline PNGs.
+  Stylesheets, filters, external images and non-orthogonal text/image placement
+  are outside its import subset. PDF recognizes page boxes, content paths,
+  graphics state, text and basic gray/RGB images; it reports unsupported
+  operators, fonts, compression and external objects. It rejects encrypted PDFs.
+- DYMO imports the two saved XML layout families (Connect inches, legacy twips
+  or declared units). Brother reads `label.xml`/`prop.xml`, paper and object maps.
+  gLabels imports one stock definition and object layout, including compressed
+  XML. NiceLabel imports supported layout XML members and standard saved items;
+  unknown archive/schema variants and vendor scripts can be handled by
+  Print-to-File. BarTender supports Zebra Print-to-File and parameterization by
+  exact tokens; no proprietary `.btw` binary parsing or decryption.
+- GS1-128 validates `(00)`, `(01)`, `(02)`, lot, date, count, serial, common
+  logistics AIs and supported measure AIs. Check digits, field lengths,
+  characters, calendar dates and non-predefined-length separators are checked.
+  This is an application-identifier subset, with errors for unrecognized AIs.
+
+## Template revisions and print delivery
+
+`TemplatePackageManifest.template_sha256` pins an immutable template revision
+to the lowercase digest of the exact canonical `.vellum` JSON bytes. A `.vpack` contains those
+bytes and a versioned manifest; verification checks canonical form, byte count,
+schema version and the digest. Runtime data is bound separately when compiling.
+
+`EdgeAgent` accepts pre-rendered ZPL, PDF, PNG and HTML. Vellum returns
+each format's exact bytes and SHA-256. `spooler::EdgePayload` keeps the digest and
+byte count as custody metadata and builds the nested `printer`/`print_document`
+command. Text formats use UTF-8; binary formats use base64 in the command's
+`content` field. Custody hashes the raw document bytes before transport encoding.
+The caller owns device selection, scope, retries and document IDs. Raw TCP sends
+do not assert physical print success or retry ambiguous writes.

@@ -1,0 +1,373 @@
+//! Headless editor shared by the DOM/SVG and native desktop shells.
+
+mod geometry;
+mod search;
+
+use std::collections::{BTreeSet, VecDeque};
+
+use expr::{BindingError, Bindings};
+use formats::{CompileOptions, Compiled, Diagnostic, FormatError, Imported, OutputFormat};
+use ir::{Bounds, Content, Element, Invalid, Length, Point, Record, Template};
+use thiserror::Error;
+
+pub use geometry::{Axis, Guide, Snap};
+pub use search::{SearchHit, SearchTarget};
+
+const HISTORY_LIMIT: usize = 64;
+
+#[derive(Debug, Error)]
+pub enum EditError {
+    #[error("unknown element {0}")]
+    Unknown(String),
+    #[error("select at least one element to edit")]
+    NoSelection,
+    #[error("snap grid and tolerance must be positive")]
+    InvalidSnap,
+    #[error(transparent)]
+    Invalid(#[from] Invalid),
+    #[error(transparent)]
+    Binding(#[from] BindingError),
+    #[error(transparent)]
+    Format(#[from] FormatError),
+}
+
+/// History contains reversible commands. Geometry-only edits do not retain image buffers.
+pub struct Editor {
+    template: Template,
+    selection: BTreeSet<String>,
+    preview: Record,
+    diagnostics: Vec<Diagnostic>,
+    undo: VecDeque<History>,
+    redo: Vec<History>,
+}
+
+struct History {
+    forward: Vec<Mutation>,
+    inverse: Vec<Mutation>,
+    selection_before: BTreeSet<String>,
+    selection_after: BTreeSet<String>,
+}
+
+#[derive(Clone)]
+enum Mutation {
+    Insert {
+        index: usize,
+        element: Box<Element>,
+    },
+    Remove(String),
+    Replace(Box<Element>),
+    Geometry {
+        id: String,
+        bounds: Bounds,
+        vertices: Option<Box<Content>>,
+    },
+}
+
+impl Editor {
+    pub fn new(template: Template) -> Result<Self, EditError> {
+        template.validate()?;
+        Ok(Self {
+            template,
+            selection: BTreeSet::new(),
+            preview: Record::new(),
+            diagnostics: Vec::new(),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    pub fn from_import(imported: Imported) -> Result<Self, EditError> {
+        let mut editor = Self::new(imported.template)?;
+        editor.diagnostics = imported.diagnostics;
+        Ok(editor)
+    }
+
+    pub fn template(&self) -> &Template {
+        &self.template
+    }
+    pub fn selection(&self) -> &BTreeSet<String> {
+        &self.selection
+    }
+    pub fn preview_record(&self) -> &Record {
+        &self.preview
+    }
+    pub fn import_diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn select<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) -> Result<(), EditError> {
+        let mut selection = BTreeSet::new();
+        for id in ids {
+            find(&self.template, id)?;
+            selection.insert(id.to_owned());
+        }
+        self.selection = selection;
+        Ok(())
+    }
+
+    pub fn set_preview_record(&mut self, record: Record) -> Result<(), EditError> {
+        Bindings::new(&self.template.variables, &record)?;
+        self.preview = record;
+        Ok(())
+    }
+
+    pub fn preview_value(&self, id: &str) -> Result<Option<String>, EditError> {
+        let element = &self.template.elements[find(&self.template, id)?];
+        if let Some(expression) = element.content.expression() {
+            let bindings = Bindings::new(&self.template.variables, &self.preview)?;
+            Ok(Some(bindings.evaluate(expression)?))
+        } else if let Content::Text { text, .. } = &element.content {
+            Ok(Some(text.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn compile_preview(
+        &self,
+        format: OutputFormat,
+        options: CompileOptions,
+    ) -> Result<Compiled, EditError> {
+        Ok(formats::compile(
+            &self.template,
+            &self.preview,
+            format,
+            options,
+        )?)
+    }
+
+    pub fn insert(&mut self, element: Element) -> Result<(), EditError> {
+        let selection = BTreeSet::from([element.id.clone()]);
+        self.commit(
+            vec![Mutation::Insert {
+                index: self.template.elements.len(),
+                element: Box::new(element),
+            }],
+            selection,
+        )
+    }
+
+    pub fn replace(&mut self, element: Element) -> Result<(), EditError> {
+        self.commit(
+            vec![Mutation::Replace(Box::new(element))],
+            self.selection.clone(),
+        )
+    }
+
+    pub fn delete_selection(&mut self) -> Result<(), EditError> {
+        if self.selection.is_empty() {
+            return Err(EditError::NoSelection);
+        }
+        let changes = self
+            .selection
+            .iter()
+            .cloned()
+            .map(Mutation::Remove)
+            .collect();
+        self.commit(changes, BTreeSet::new())
+    }
+
+    /// Compute guides without changing the document. A shell can transiently
+    /// paint this delta during a drag, then commit the gesture once.
+    pub fn drag_preview(&self, delta: Point, snap: Snap) -> Result<(Point, Vec<Guide>), EditError> {
+        geometry::snap_drag(&self.template, &self.selection, delta, snap)
+    }
+
+    pub fn drag(&mut self, delta: Point, snap: Snap) -> Result<Vec<Guide>, EditError> {
+        let (delta, guides) = self.drag_preview(delta, snap)?;
+        self.nudge(delta)?;
+        Ok(guides)
+    }
+
+    /// Physical delta along the page axes, independent of the object's rotation.
+    pub fn nudge(&mut self, delta: Point) -> Result<(), EditError> {
+        if self.selection.is_empty() {
+            return Err(EditError::NoSelection);
+        }
+        if delta == Point::default() {
+            return Ok(());
+        }
+        let changes = self
+            .template
+            .elements
+            .iter()
+            .filter(|el| self.selection.contains(&el.id))
+            .map(|element| {
+                let mut bounds = element.bounds;
+                bounds.x = geometry::length(bounds.x.mm() + delta.x.mm())?;
+                bounds.y = geometry::length(bounds.y.mm() + delta.y.mm())?;
+                Ok(Mutation::Geometry {
+                    id: element.id.clone(),
+                    bounds,
+                    vertices: None,
+                })
+            })
+            .collect::<Result<_, EditError>>()?;
+        self.commit(changes, self.selection.clone())
+    }
+
+    /// Resizes local width and height. With `grid`, snap the local extents to its interval.
+    pub fn resize(
+        &mut self,
+        id: &str,
+        mut bounds: Bounds,
+        grid: Option<Length>,
+    ) -> Result<(), EditError> {
+        let el = &self.template.elements[find(&self.template, id)?];
+        if let Some(grid) = grid {
+            bounds.width = geometry::snap_length(bounds.width, grid)?;
+            bounds.height = geometry::snap_length(bounds.height, grid)?;
+        }
+        if bounds == el.bounds {
+            return Ok(());
+        }
+        let vertices = match &el.content {
+            old @ (Content::Line { .. } | Content::Vector { .. }) => {
+                let mut content = old.clone();
+                content.translate_vertices(
+                    bounds.width.mm() / el.bounds.width.mm(),
+                    bounds.height.mm() / el.bounds.height.mm(),
+                )?;
+                Some(Box::new(content))
+            }
+            _ => None,
+        };
+        self.commit(
+            vec![Mutation::Geometry {
+                id: id.to_owned(),
+                bounds,
+                vertices,
+            }],
+            self.selection.clone(),
+        )
+    }
+
+    pub fn search(&self, query: &str) -> Vec<SearchHit> {
+        search::find_hits(&self.template, &self.preview, query)
+    }
+
+    pub fn undo(&mut self) -> Result<bool, EditError> {
+        let Some(entry) = self.undo.back() else {
+            return Ok(false);
+        };
+        try_apply(&mut self.template, &entry.inverse)?;
+        if let Some(entry) = self.undo.pop_back() {
+            self.selection = entry.selection_before.clone();
+            self.redo.push(entry);
+        }
+        Ok(true)
+    }
+
+    pub fn redo(&mut self) -> Result<bool, EditError> {
+        let Some(entry) = self.redo.last() else {
+            return Ok(false);
+        };
+        try_apply(&mut self.template, &entry.forward)?;
+        if let Some(entry) = self.redo.pop() {
+            self.selection = entry.selection_after.clone();
+            self.undo.push_back(entry);
+        }
+        Ok(true)
+    }
+
+    fn commit(
+        &mut self,
+        forward: Vec<Mutation>,
+        selection_after: BTreeSet<String>,
+    ) -> Result<(), EditError> {
+        let inverse = try_apply(&mut self.template, &forward)?;
+        let selection_before = std::mem::replace(&mut self.selection, selection_after.clone());
+        self.undo.push_back(History {
+            forward,
+            inverse,
+            selection_before,
+            selection_after,
+        });
+        if self.undo.len() > HISTORY_LIMIT {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        Ok(())
+    }
+}
+
+fn try_apply(template: &mut Template, mutations: &[Mutation]) -> Result<Vec<Mutation>, EditError> {
+    let mut inverses = Vec::with_capacity(mutations.len());
+    let result = (|| {
+        for mutation in mutations {
+            inverses.push(apply(template, mutation.clone())?);
+        }
+        template.validate()?;
+        Ok::<(), EditError>(())
+    })();
+    inverses.reverse();
+    if let Err(error) = result {
+        // Each inverse restores a previously valid intermediate edit. No history is
+        // published until the whole gesture validates.
+        for inverse in inverses {
+            apply(template, inverse)?;
+        }
+        return Err(error);
+    }
+    Ok(inverses)
+}
+
+fn apply(template: &mut Template, mutation: Mutation) -> Result<Mutation, EditError> {
+    Ok(match mutation {
+        Mutation::Insert { index, element } => {
+            if template
+                .elements
+                .iter()
+                .any(|existing| existing.id == element.id)
+            {
+                return Err(Invalid::ElementId(element.id).into());
+            }
+            let id = element.id.clone();
+            template.elements.insert(index, *element);
+            Mutation::Remove(id)
+        }
+        Mutation::Remove(id) => {
+            let index = find(template, &id)?;
+            let element = template.elements.remove(index);
+            Mutation::Insert {
+                index,
+                element: Box::new(element),
+            }
+        }
+        Mutation::Replace(element) => {
+            let index = find(template, &element.id)?;
+            let previous = std::mem::replace(&mut template.elements[index], *element);
+            Mutation::Replace(Box::new(previous))
+        }
+        Mutation::Geometry {
+            id,
+            bounds,
+            vertices,
+        } => {
+            let index = find(template, &id)?;
+            let el = &mut template.elements[index];
+            let bounds = std::mem::replace(&mut el.bounds, bounds);
+            let vertices =
+                vertices.map(|content| Box::new(std::mem::replace(&mut el.content, *content)));
+            Mutation::Geometry {
+                id,
+                bounds,
+                vertices,
+            }
+        }
+    })
+}
+
+fn find(template: &Template, id: &str) -> Result<usize, EditError> {
+    template
+        .elements
+        .iter()
+        .position(|el| el.id == id)
+        .ok_or_else(|| EditError::Unknown(id.to_owned()))
+}

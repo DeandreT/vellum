@@ -1,0 +1,405 @@
+use std::io::Cursor;
+
+use font8x8::UnicodeFonts;
+use ir::{Content, Dpi, Ink, MAX_PIXELS, PathOp, ShapeStyle};
+use tiny_skia::{
+    Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect as PixelRect, Stroke, Transform,
+};
+
+use crate::{
+    Diagnostic, FormatError,
+    scene::{Item, Rect, Resolved, Scene, dot_scale, text_lines},
+};
+
+pub(crate) fn export(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Vec<u8>, FormatError> {
+    let canvas = render(scene, dpi)?;
+    png_bytes(canvas.width, canvas.height, &canvas.gray, Some(dpi))
+}
+
+pub(crate) struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub gray: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn packed(&self) -> Vec<u8> {
+        let stride = (self.width as usize).div_ceil(8);
+        let mut bytes = vec![0; stride * self.height as usize];
+        for (y, row) in self.gray.chunks_exact(self.width as usize).enumerate() {
+            for (x, &gray) in row.iter().enumerate() {
+                if gray < 128 {
+                    bytes[y * stride + x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+        }
+        bytes
+    }
+}
+
+pub(crate) fn from_packed(
+    width_bytes: usize,
+    payload: &[u8],
+    zero_is_black: bool,
+) -> Result<Content, &'static str> {
+    if width_bytes == 0
+        || payload.is_empty()
+        || !payload.len().is_multiple_of(width_bytes)
+        || payload.len() > MAX_PIXELS / 8
+    {
+        return Err("invalid packed raster size");
+    }
+    let grayscale = payload
+        .iter()
+        .flat_map(|b| {
+            (0..8).map(move |bit| {
+                if (b & (0x80 >> bit) != 0) ^ zero_is_black {
+                    0
+                } else {
+                    255
+                }
+            })
+        })
+        .collect();
+    Ok(Content::Raster {
+        width: (width_bytes * 8) as u32,
+        height: (payload.len() / width_bytes) as u32,
+        grayscale,
+    })
+}
+
+pub(crate) fn dimensions(width: f64, height: f64, dpi: Dpi) -> Result<(u32, u32), FormatError> {
+    let scale = dot_scale(dpi);
+    let width = (width * scale).round() as u32;
+    let height = (height * scale).round() as u32;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS as u64 {
+        return Err(FormatError::render(
+            "stock",
+            "raster size is outside supported limits at this DPI",
+        ));
+    }
+    Ok((width, height))
+}
+
+pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatError> {
+    let (width, height) = dimensions(scene.width, scene.height, dpi)?;
+    let mut canvas = Pixmap::new(width, height)
+        .ok_or_else(|| FormatError::render("stock", "raster allocation failed"))?;
+    canvas.fill(Color::WHITE);
+    let scale = dot_scale(dpi) as f32;
+    for item in &scene.items {
+        let element = item.element;
+        let transform = element_transform(item).post_scale(scale, scale);
+        if element.reverse {
+            let mut overlay = Pixmap::new(width, height)
+                .ok_or_else(|| FormatError::render(&element.id, "raster allocation failed"))?;
+            draw(&mut overlay, item, transform, dpi, &mut scene.diagnostics)?;
+            for (under, over) in canvas
+                .data_mut()
+                .chunks_exact_mut(4)
+                .zip(overlay.data().chunks_exact(4))
+            {
+                // Premultiplied black is zero; luminance deficit supplies the inversion alpha.
+                let invert = u16::from(over[3] - over[0]);
+                let gray = u16::from(under[0]);
+                let blend = ((gray * (255 - invert) + (255 - gray) * invert + 127) / 255) as u8;
+                under[..3].fill(blend);
+            }
+        } else {
+            draw(&mut canvas, item, transform, dpi, &mut scene.diagnostics)?;
+        }
+    }
+    let gray = canvas
+        .data()
+        .chunks_exact(4)
+        .map(|pixel| pixel[0])
+        .collect();
+    Ok(Canvas {
+        width,
+        height,
+        gray,
+    })
+}
+
+fn element_transform(item: &Item<'_>) -> Transform {
+    let element = item.element;
+    let angle = element.rotation.degrees() as f32;
+    Transform::from_rotate(angle)
+        .post_translate(element.bounds.x.mm() as f32, element.bounds.y.mm() as f32)
+}
+
+struct Pen<'a> {
+    canvas: &'a mut Pixmap,
+    transform: Transform,
+    shade: u8,
+}
+
+impl Pen<'_> {
+    fn paint(&self, antialias: bool) -> Paint<'static> {
+        let mut paint = Paint {
+            anti_alias: antialias,
+            ..Paint::default()
+        };
+        paint.set_color_rgba8(self.shade, self.shade, self.shade, 255);
+        paint
+    }
+
+    fn rect(&mut self, rect: Rect, antialias: bool) {
+        if let Some(rect) = pixel_rect(rect) {
+            self.canvas
+                .fill_rect(rect, &self.paint(antialias), self.transform, None);
+        }
+    }
+
+    fn path(&mut self, path: Option<Path>, style: ShapeStyle) {
+        let Some(path) = path else { return };
+        let paint = self.paint(true);
+        if style.fill {
+            self.canvas
+                .fill_path(&path, &paint, FillRule::Winding, self.transform, None);
+        }
+        if style.stroke.mm() > 0.0 {
+            let stroke = Stroke {
+                width: style.stroke.mm() as f32,
+                ..Stroke::default()
+            };
+            self.canvas
+                .stroke_path(&path, &paint, &stroke, self.transform, None);
+        }
+    }
+
+    fn text(&mut self, text: &str, x: f64, baseline: f64, size: f64, bold: bool) -> bool {
+        let unit = size / 8.0;
+        let mut substituted = false;
+        for (index, c) in text.chars().enumerate() {
+            let glyph = font8x8::BASIC_FONTS
+                .get(c)
+                .or_else(|| font8x8::LATIN_FONTS.get(c))
+                .or_else(|| font8x8::GREEK_FONTS.get(c));
+            substituted |= glyph.is_none();
+            let glyph = glyph
+                .or_else(|| font8x8::BASIC_FONTS.get('?'))
+                .unwrap_or_default();
+            for (row, bits) in glyph.into_iter().enumerate() {
+                for col in 0..8 {
+                    if bits & (1 << col) != 0 {
+                        self.rect(
+                            Rect {
+                                x: x + (index as f64 * 0.62 + f64::from(col) * 0.62 / 8.0) * size,
+                                y: baseline - size + row as f64 * unit,
+                                w: unit * if bold { 0.83 } else { 0.62 },
+                                h: unit,
+                            },
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        substituted
+    }
+}
+
+fn pixel_rect(rect: Rect) -> Option<PixelRect> {
+    PixelRect::from_xywh(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32)
+}
+
+fn draw(
+    canvas: &mut Pixmap,
+    item: &Item<'_>,
+    transform: Transform,
+    dpi: Dpi,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), FormatError> {
+    let el = item.element;
+    let shade = if el.ink == Ink::Black || el.reverse {
+        0
+    } else {
+        255
+    };
+    let mut pen = Pen {
+        canvas,
+        transform,
+        shade,
+    };
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: el.bounds.width.mm(),
+        h: el.bounds.height.mm(),
+    };
+    match &item.resolved {
+        Resolved::Text(text, style) => {
+            let mut substituted = false;
+            for (line, x, y) in text_lines(text, *style, rect.w) {
+                substituted |= pen.text(&line, x, y, style.size.mm(), style.bold);
+            }
+            if substituted {
+                diagnostics.push(Diagnostic::warning(
+                    "raster_glyph",
+                    &el.id,
+                    "Unsupported bitmap-font characters were replaced with '?'.",
+                ));
+            }
+        }
+        Resolved::Barcode { .. } => {
+            let layout = item.barcode(Some(dpi))?;
+            pen.shade = 255;
+            pen.rect(layout.mask, false);
+            pen.shade = 0;
+            for bar in layout.black {
+                pen.rect(bar, false);
+            }
+            if let Some((caption, x, y, size)) = layout.caption {
+                if pen.text(caption, x, y, size, false) {
+                    diagnostics.push(Diagnostic::warning(
+                        "raster_glyph",
+                        &el.id,
+                        "Unsupported caption characters were replaced with '?'.",
+                    ));
+                }
+            }
+        }
+        Resolved::Other => match &el.content {
+            Content::Rectangle { style } => {
+                pen.path(pixel_rect(rect).map(PathBuilder::from_rect), *style)
+            }
+            Content::Ellipse { style } => {
+                pen.path(pixel_rect(rect).and_then(PathBuilder::from_oval), *style)
+            }
+            Content::Line { end, stroke } => {
+                let mut path = PathBuilder::new();
+                path.move_to(0.0, 0.0);
+                path.line_to(end.x.mm() as f32, end.y.mm() as f32);
+                pen.path(
+                    path.finish(),
+                    ShapeStyle {
+                        fill: false,
+                        stroke: *stroke,
+                    },
+                );
+            }
+            Content::Vector { path, style } => {
+                let mut builder = PathBuilder::new();
+                for op in path {
+                    match op {
+                        PathOp::Move { to } => builder.move_to(to.x.mm() as f32, to.y.mm() as f32),
+                        PathOp::Line { to } => builder.line_to(to.x.mm() as f32, to.y.mm() as f32),
+                        PathOp::Cubic {
+                            control1,
+                            control2,
+                            to,
+                        } => builder.cubic_to(
+                            control1.x.mm() as f32,
+                            control1.y.mm() as f32,
+                            control2.x.mm() as f32,
+                            control2.y.mm() as f32,
+                            to.x.mm() as f32,
+                            to.y.mm() as f32,
+                        ),
+                        PathOp::Close => builder.close(),
+                    }
+                }
+                pen.path(builder.finish(), *style);
+            }
+            Content::Raster {
+                width,
+                height,
+                grayscale,
+            } => {
+                // Coalesce equal samples on each scanline; nearest-neighbor keeps captured dots sharp.
+                let w = rect.w / f64::from(*width);
+                let h = rect.h / f64::from(*height);
+                for (y, row) in grayscale.chunks_exact(*width as usize).enumerate() {
+                    let mut x = 0;
+                    for run in row.chunk_by(|a, b| a == b) {
+                        pen.shade = run[0];
+                        pen.rect(
+                            Rect {
+                                x: x as f64 * w,
+                                y: y as f64 * h,
+                                w: run.len() as f64 * w,
+                                h,
+                            },
+                            false,
+                        );
+                        x += run.len();
+                    }
+                }
+            }
+            _ => (),
+        },
+    }
+    Ok(())
+}
+
+pub(crate) fn png_bytes(
+    width: u32,
+    height: u32,
+    gray: &[u8],
+    dpi: Option<Dpi>,
+) -> Result<Vec<u8>, FormatError> {
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    if let Some(dpi) = dpi {
+        let ppm = (dot_scale(dpi) * 1000.0).round() as u32;
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: ppm,
+            yppu: ppm,
+            unit: png::Unit::Meter,
+        }));
+    }
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| FormatError::render("PNG", e))?;
+    writer
+        .write_image_data(gray)
+        .map_err(|e| FormatError::render("PNG", e))?;
+    writer.finish().map_err(|e| FormatError::render("PNG", e))?;
+    Ok(output)
+}
+
+pub(crate) fn read_png(bytes: &[u8]) -> Result<Content, String> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    if u64::from(info.width) * u64::from(info.height) > MAX_PIXELS as u64 {
+        return Err("embedded PNG exceeds supported dimensions".into());
+    }
+    let mut data = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or("invalid PNG dimensions")?
+    ];
+    let info = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+    let bytes = &data[..info.buffer_size()];
+    use png::ColorType::*;
+    let grayscale = match info.color_type {
+        Grayscale => bytes.to_vec(),
+        GrayscaleAlpha => bytes.chunks_exact(2).map(|v| alpha(v[0], v[1])).collect(),
+        Rgb => bytes.chunks_exact(3).map(gray).collect(),
+        Rgba => bytes
+            .chunks_exact(4)
+            .map(|v| alpha(gray(v), v[3]))
+            .collect(),
+        Indexed => return Err("indexed PNG was not expanded".into()),
+    };
+    Ok(Content::Raster {
+        width: info.width,
+        height: info.height,
+        grayscale,
+    })
+}
+
+fn gray(rgb: &[u8]) -> u8 {
+    ((u32::from(rgb[0]) * 2126 + u32::from(rgb[1]) * 7152 + u32::from(rgb[2]) * 722 + 5000)
+        / 10_000) as u8
+}
+
+fn alpha(gray: u8, alpha: u8) -> u8 {
+    255 - (((255 - u16::from(gray)) * u16::from(alpha) + 127) / 255) as u8
+}

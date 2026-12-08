@@ -1,0 +1,19 @@
+[package]
+name = "spooler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.22"
+serde.workspace = true
+thiserror.workspace = true
+ir.workspace = true
+formats.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

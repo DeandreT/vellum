@@ -1,0 +1,160 @@
+use std::io::Cursor;
+
+use formats::{CompileOptions, ImportOptions, InputFormat, OutputFormat, compile, import};
+use ir::{Content, Dpi, Record, Sha256Digest, Template};
+
+const CARTON: &[u8] = include_bytes!("../../../examples/carton-4x6.vellum");
+const CARTON_DATA: &[u8] = include_bytes!("../../../examples/carton-data.json");
+
+#[test]
+fn all_export_formats_are_deterministic_and_print_dimensions_match() {
+    let template = Template::from_json(CARTON).unwrap();
+    let record: Record = serde_json::from_slice(CARTON_DATA).unwrap();
+    for (target, prefix) in [
+        (OutputFormat::Zpl, &b"^XA\n^PW812^LL1218"[..]),
+        (OutputFormat::Epl, &b"N\r\nq812\r\nQ1218,20"[..]),
+        (
+            OutputFormat::Tspl,
+            &b"SIZE 101.6 mm,152.4 mm\r\nGAP 2.5 mm,0 mm"[..],
+        ),
+        (OutputFormat::Cpcl, &b"! 0 200 200 1218 1"[..]),
+        (OutputFormat::Svg, &b"<svg "[..]),
+        (OutputFormat::Html, &b"<!doctype html>"[..]),
+        (OutputFormat::Pdf, &b"%PDF-"[..]),
+        (OutputFormat::Png, &b"\x89PNG\r\n\x1a\n"[..]),
+    ] {
+        let a = compile(&template, &record, target, CompileOptions::default()).unwrap();
+        let b = compile(&template, &record, target, CompileOptions::default()).unwrap();
+        assert!(a.bytes.starts_with(prefix), "{target:?}");
+        assert_eq!(a.bytes, b.bytes, "{target:?}");
+        assert_eq!(a.sha256, Sha256Digest::of(&a.bytes));
+        assert_eq!(a.sha256, b.sha256);
+        match target {
+            OutputFormat::Svg | OutputFormat::Html => {
+                let text = std::str::from_utf8(&a.bytes).unwrap();
+                assert!(text.contains("viewBox=\"0 0 101.6 152.4\""));
+                assert!(text.contains("<text") && text.contains(">RNO DC-04</text>"));
+                assert!(text.contains("<path shape-rendering=\"crispEdges\""));
+                if target == OutputFormat::Html {
+                    assert!(text.contains("@page{size:101.6mm 152.4mm;margin:0}"));
+                    assert!(!text.contains("<script") && !text.contains("<link"));
+                }
+            }
+            OutputFormat::Pdf => {
+                let pdf = lopdf::Document::load_mem(&a.bytes).unwrap();
+                assert!(pdf.extract_text(&[1]).unwrap().contains("RNO DC-04"));
+                let recovered =
+                    import(InputFormat::Pdf, &a.bytes, &ImportOptions::default()).unwrap();
+                assert!((recovered.template.stock.width.mm() - 101.6).abs() < 0.000_1);
+                assert!((recovered.template.stock.height.mm() - 152.4).abs() < 0.000_1);
+                assert!(recovered.template.elements.iter().any(
+                    |el| matches!(&el.content, Content::Text { text, .. } if text == "RNO DC-04")
+                ));
+            }
+            OutputFormat::Png => {
+                let reader = png::Decoder::new(Cursor::new(&a.bytes))
+                    .read_info()
+                    .unwrap();
+                assert_eq!((reader.info().width, reader.info().height), (812, 1218));
+                let dpi = Dpi::try_from(300).unwrap();
+                let png_300 = compile(&template, &record, target, CompileOptions { dpi }).unwrap();
+                let reader = png::Decoder::new(Cursor::new(&png_300.bytes))
+                    .read_info()
+                    .unwrap();
+                assert_eq!((reader.info().width, reader.info().height), (1200, 1800));
+            }
+            _ => (),
+        }
+    }
+}
+
+#[test]
+fn svg_reconstructs_editable_text_vectors_and_inline_raster_without_network() {
+    let test = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="2in" viewBox="0 0 101.6 50.8">
+      <title>Dock placard</title>
+      <g transform="translate(5,6)" fill="black">
+        <text x="2" y="5" font-size="5" font-family="monospace">Bay &amp; 07</text>
+        <circle cx="8" cy="13" r="3"/>
+        <rect x="20" y="15" width="16" height="9" fill="none" stroke="black" stroke-width="1"/>
+        <line x1="0" y1="20" x2="15" y2="21" stroke="black" stroke-width="0.25"/>
+        <path d="M30 27q5 -5 10 0l-5 5z"/>
+      </g>
+      <image href="https://example.invalid/asset.png" width="10" height="10"/>
+      <script>throw "never evaluates"</script>
+    </svg>"#;
+    let options = ImportOptions::default();
+    let imported = import(InputFormat::Svg, test, &options).unwrap();
+    assert_eq!(imported.template.elements.len(), 5);
+    assert_eq!(imported.template.name, "Dock placard");
+    assert_eq!(imported.template.elements[0].bounds.x.mm(), 7.0);
+    assert!(
+        matches!(&imported.template.elements[0].content, Content::Text { text, .. } if text == "Bay & 07")
+    );
+    assert!(
+        matches!(&imported.template.elements[4].content, Content::Vector { path, .. } if path.len() == 4)
+    );
+    assert!(imported.diagnostics.iter().any(|d| d.location == "script"));
+    assert!(imported.diagnostics.iter().any(|d| d.location == "image"));
+
+    let doc = Template::from_json(CARTON).unwrap();
+    let mut miniature = doc.clone();
+    miniature.elements.truncate(1);
+    miniature.elements[0].content = Content::Raster {
+        width: 2,
+        height: 2,
+        grayscale: vec![0, 80, 160, 255],
+    };
+    for (source, target) in [
+        (InputFormat::Svg, OutputFormat::Svg),
+        (InputFormat::Pdf, OutputFormat::Pdf),
+    ] {
+        let rendered = compile(
+            &miniature,
+            &Record::new(),
+            target,
+            CompileOptions::default(),
+        )
+        .unwrap();
+        let recovered = import(source, &rendered.bytes, &options).unwrap();
+        assert!(
+            recovered
+                .template
+                .elements
+                .iter()
+                .any(|el| el.content == miniature.elements[0].content)
+        );
+    }
+}
+
+#[test]
+fn rejects_missing_binding_and_invalid_pdf_page() {
+    let template = Template::from_json(CARTON).unwrap();
+    assert!(matches!(
+        compile(
+            &template,
+            &Record::new(),
+            OutputFormat::Pdf,
+            CompileOptions::default()
+        ),
+        Err(formats::FormatError::Binding { .. })
+    ));
+    let data = serde_json::from_slice(CARTON_DATA).unwrap();
+    let pdf = compile(
+        &template,
+        &data,
+        OutputFormat::Pdf,
+        CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        import(
+            InputFormat::Pdf,
+            &pdf.bytes,
+            &ImportOptions {
+                pdf_page: 2,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+}

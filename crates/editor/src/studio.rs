@@ -206,6 +206,8 @@ pub enum StudioError {
     Token(usize),
     #[error("too many invalid elements to render the draft preview")]
     PreviewLimit,
+    #[error("{0}")]
+    PendingVariable(String),
     #[error(transparent)]
     Editor(#[from] EditError),
     #[error(transparent)]
@@ -253,6 +255,17 @@ pub struct Preview {
     pub issues: Vec<String>,
 }
 
+#[derive(Default)]
+struct VariableInputs {
+    raw: BTreeMap<String, String>,
+    errors: BTreeMap<String, String>,
+}
+
+struct Draft {
+    editor: Editor,
+    inputs: VariableInputs,
+}
+
 pub struct Studio {
     pub editor: Editor,
     pub sample: Option<Sample>,
@@ -265,7 +278,9 @@ pub struct Studio {
     pub document_id: String,
     pub copies: u16,
     pub save_defaults: bool,
-    drafts: BTreeMap<Sample, Editor>,
+    drafts: BTreeMap<Sample, Draft>,
+    imported: Option<(String, Draft)>,
+    inputs: VariableInputs,
 }
 
 impl Studio {
@@ -283,6 +298,8 @@ impl Studio {
             copies: 1,
             save_defaults: true,
             drafts: BTreeMap::new(),
+            imported: None,
+            inputs: VariableInputs::default(),
         })
     }
 
@@ -292,12 +309,31 @@ impl Studio {
         }
         let next = match self.drafts.remove(&sample) {
             Some(editor) => editor,
-            None => sample.open()?,
+            None => Draft {
+                editor: sample.open()?,
+                inputs: VariableInputs::default(),
+            },
         };
-        self.replace_document(next);
+        self.swap_draft(next);
         self.sample = Some(sample);
         self.source = sample.title().into();
         Ok(())
+    }
+
+    pub fn imported_source(&self) -> Option<&str> {
+        if self.sample.is_none() {
+            Some(&self.source)
+        } else {
+            self.imported.as_ref().map(|(source, _)| source.as_str())
+        }
+    }
+
+    pub fn open_imported(&mut self) {
+        if let Some((name, draft)) = self.imported.take() {
+            self.swap_draft(draft);
+            self.sample = None;
+            self.source = name;
+        }
     }
 
     pub fn import(
@@ -331,7 +367,11 @@ impl Studio {
             };
             Editor::from_import(formats::import(format, bytes, &options)?)?
         };
-        self.replace_document(next);
+        self.swap_draft(Draft {
+            editor: next,
+            inputs: VariableInputs::default(),
+        });
+        self.imported = None;
         self.sample = None;
         self.source = path
             .file_name()
@@ -341,10 +381,15 @@ impl Studio {
         Ok(())
     }
 
-    fn replace_document(&mut self, next: Editor) {
-        let previous = std::mem::replace(&mut self.editor, next);
+    fn swap_draft(&mut self, next: Draft) {
+        let previous = Draft {
+            editor: std::mem::replace(&mut self.editor, next.editor),
+            inputs: std::mem::replace(&mut self.inputs, next.inputs),
+        };
         if let Some(sample) = self.sample {
             self.drafts.insert(sample, previous);
+        } else {
+            self.imported = Some((self.source.clone(), previous));
         }
     }
 
@@ -384,6 +429,13 @@ impl Studio {
             Rotation::Degree90 => (dy, -dx),
             Rotation::Degree180 => (-dx, -dy),
             Rotation::Degree270 => (-dy, dx),
+        };
+        let (dx, dy) = match &el.content {
+            Content::Line { end, .. } => (
+                if end.x.mm() < 0.0 { -dx } else { dx },
+                if end.y.mm() < 0.0 { -dy } else { dy },
+            ),
+            _ => (dx, dy),
         };
         let mut bounds = el.bounds;
         bounds.width = Length::new((bounds.width.mm() + dx).max(1.0), Unit::Mm)?;
@@ -486,6 +538,14 @@ impl Studio {
     }
 
     pub fn variable_text(&self, name: &str) -> String {
+        self.inputs
+            .raw
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| self.canonical_variable_text(name))
+    }
+
+    fn canonical_variable_text(&self, name: &str) -> String {
         self.editor
             .preview_record()
             .get(name)
@@ -498,6 +558,10 @@ impl Studio {
             })
     }
 
+    pub fn variable_error(&self, name: &str) -> Option<&str> {
+        self.inputs.errors.get(name).map(String::as_str)
+    }
+
     pub fn set_variable(&mut self, name: &str, text: &str) -> Result<(), StudioError> {
         let kind = self
             .editor
@@ -506,17 +570,48 @@ impl Studio {
             .get(name)
             .ok_or_else(|| EditError::UnknownVariable(name.into()))?
             .kind;
-        let value = parse_value(name, kind, text)?;
-        let mut data = self.editor.preview_record().clone();
-        if self.save_defaults {
-            self.editor.set_variable_default(name, value)?;
-            data.remove(name);
-        } else if let Some(value) = value {
-            data.insert(name.to_owned(), value);
+        let result: Result<(), StudioError> = parse_value(name, kind, text).and_then(|value| {
+            if self.save_defaults {
+                self.editor.set_variable_default(name, value)?;
+            } else {
+                self.editor.edit_preview_value(name, value)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = &result {
+            self.inputs
+                .errors
+                .insert(name.to_owned(), error.to_string());
         } else {
-            data.remove(name);
+            self.inputs.errors.remove(name);
         }
-        Ok(self.editor.set_preview_record(data)?)
+        if result.is_err() || text != self.canonical_variable_text(name) {
+            self.inputs.raw.insert(name.to_owned(), text.to_owned());
+        } else {
+            self.inputs.raw.remove(name);
+        }
+        result
+    }
+
+    pub fn history(&mut self, redo: bool) -> Result<(), StudioError> {
+        let changed = if redo {
+            self.editor.redo()?
+        } else {
+            self.editor.undo()?
+        };
+        if changed {
+            self.inputs
+                .raw
+                .retain(|name, _| self.inputs.errors.contains_key(name));
+        }
+        Ok(())
+    }
+
+    fn check_variables(&self) -> Result<(), StudioError> {
+        if let Some(error) = self.inputs.errors.values().next() {
+            return Err(StudioError::PendingVariable(error.clone()));
+        }
+        Ok(())
     }
 
     pub fn revision(&self) -> Result<RevisionPackage, StudioError> {
@@ -524,6 +619,7 @@ impl Studio {
     }
 
     pub fn render(&self, format: OutputFormat) -> Result<Compiled, StudioError> {
+        self.check_variables()?;
         Ok(self
             .editor
             .compile_preview(format, CompileOptions { dpi: self.dpi })?)
@@ -563,6 +659,7 @@ impl Studio {
     }
 
     pub fn artifact(&self) -> Result<Artifact, StudioError> {
+        self.check_variables()?;
         let mut diagnostics = Vec::new();
         let bytes = match self.output {
             Output::Render(format) => return Ok(self.render(format)?.into()),
@@ -593,7 +690,11 @@ pub fn delta(dx: f64, dy: f64) -> Result<Point, Invalid> {
 }
 
 pub fn token_map(text: &str) -> Result<BTreeMap<String, String>, StudioError> {
-    if text.trim_start().starts_with('{') {
+    if text
+        .trim_start()
+        .strip_prefix('{')
+        .is_some_and(|rest| rest.trim_start().starts_with(['"', '}']))
+    {
         return Ok(serde_json::from_str(text)?);
     }
     let mut tokens = BTreeMap::new();
@@ -650,6 +751,25 @@ fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, 
 pub fn element_frame(el: &Element) -> ([f64; 4], [f64; 2]) {
     let b = el.bounds;
     let (x, y, w, h) = (b.x.mm(), b.y.mm(), b.width.mm(), b.height.mm());
+    if let Content::Line { end, stroke } = &el.content {
+        let (dx, dy) = (end.x.mm(), end.y.mm());
+        let (dx, dy) = match el.rotation {
+            Rotation::None => (dx, dy),
+            Rotation::Degree90 => (-dy, dx),
+            Rotation::Degree180 => (-dx, -dy),
+            Rotation::Degree270 => (dy, -dx),
+        };
+        let weight = stroke.mm();
+        return (
+            [
+                x + dx.min(0.0) - weight / 2.0,
+                y + dy.min(0.0) - weight / 2.0,
+                dx.abs() + weight,
+                dy.abs() + weight,
+            ],
+            [x + dx, y + dy],
+        );
+    }
     match el.rotation {
         Rotation::None => ([x, y, w, h], [x + w, y + h]),
         Rotation::Degree90 => ([x - h, y, h, w], [x - h, y + w]),

@@ -70,7 +70,7 @@ impl InputLine {
         text.len()
     }
 
-    fn from_byte(&self, index: usize) -> usize {
+    fn utf16_index(&self, index: usize) -> usize {
         self.text[..index].encode_utf16().count()
     }
 
@@ -131,7 +131,7 @@ impl InputLine {
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.replace(self.range(), &single_line(&text), cx);
+                        self.replace(self.range(), &text, cx);
                     }
                 }
                 _ => return,
@@ -167,6 +167,7 @@ impl InputLine {
                 ),
                 "home" => self.move_cursor(0, shift),
                 "end" => self.move_cursor(self.text.len(), shift),
+                "up" | "down" => (),
                 "backspace" => self.replace(
                     if selection.is_empty() {
                         left..self.cursor
@@ -194,10 +195,6 @@ impl InputLine {
     }
 }
 
-fn single_line(text: &str) -> String {
-    text.replace(['\r', '\n', '\t'], " ")
-}
-
 impl EntityInputHandler for InputLine {
     fn text_for_range(
         &mut self,
@@ -208,7 +205,7 @@ impl EntityInputHandler for InputLine {
     ) -> Option<String> {
         let start = Self::into_byte(&self.text, range.start);
         let end = Self::into_byte(&self.text, range.end);
-        *actual = Some(self.from_byte(start)..self.from_byte(end));
+        *actual = Some(self.utf16_index(start)..self.utf16_index(end));
         self.text.get(start..end).map(str::to_owned)
     }
 
@@ -220,7 +217,7 @@ impl EntityInputHandler for InputLine {
     ) -> Option<UTF16Selection> {
         let range = self.range();
         Some(UTF16Selection {
-            range: self.from_byte(range.start)..self.from_byte(range.end),
+            range: self.utf16_index(range.start)..self.utf16_index(range.end),
             reversed: self.cursor < self.anchor,
         })
     }
@@ -228,7 +225,7 @@ impl EntityInputHandler for InputLine {
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.marked
             .as_ref()
-            .map(|r| self.from_byte(r.start)..self.from_byte(r.end))
+            .map(|r| self.utf16_index(r.start)..self.utf16_index(r.end))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -245,7 +242,7 @@ impl EntityInputHandler for InputLine {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(self.range_from_platform(range), &single_line(new), cx);
+        self.replace(self.range_from_platform(range), new, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -257,11 +254,10 @@ impl EntityInputHandler for InputLine {
         cx: &mut Context<Self>,
     ) {
         let range = self.range_from_platform(range);
-        let new = single_line(new);
-        self.text.replace_range(range.clone(), &new);
+        self.text.replace_range(range.clone(), new);
         self.marked = (!new.is_empty()).then_some(range.start..range.start + new.len());
         let selection = selection.map_or(new.len()..new.len(), |r| {
-            Self::into_byte(&new, r.start)..Self::into_byte(&new, r.end)
+            Self::into_byte(new, r.start)..Self::into_byte(new, r.end)
         });
         self.anchor = range.start + selection.start;
         self.cursor = range.start + selection.end;
@@ -291,7 +287,7 @@ impl EntityInputHandler for InputLine {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.from_byte(self.index_at(point.x)))
+        Some(self.utf16_index(self.index_at(point.x)))
     }
 }
 
@@ -353,8 +349,9 @@ impl Render for InputLine {
                             underline: None,
                             strikethrough: None,
                         };
+                        // Preserve byte offsets and the underlying text while shaping one line.
                         let line = window.text_system().shape_line(
-                            text.to_owned().into(),
+                            text.replace(['\r', '\n', '\t'], " ").into(),
                             px(12.0),
                             &[run],
                             None,

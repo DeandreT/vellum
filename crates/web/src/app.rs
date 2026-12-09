@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use editor::{
     SearchTarget,
-    studio::{Output, Property, Sample, Studio, StudioError},
+    studio::{Output, Property, Sample, Studio},
 };
 use formats::{Diagnostic, Severity};
 use ir::{Dpi, ValueType};
@@ -59,7 +59,7 @@ fn studio_view(studio: State) -> impl IntoView {
         if command && matches!(event.key().to_ascii_lowercase().as_str(), "z" | "y") {
             event.prevent_default();
             let redo = event.shift_key() || event.key().eq_ignore_ascii_case("y");
-            mutate(studio, status, move |state| history(state, redo));
+            mutate(studio, status, move |state| state.history(redo));
             return;
         }
         if command || !studio.with(|state| state.selected().is_some()) {
@@ -84,9 +84,9 @@ fn studio_view(studio: State) -> impl IntoView {
                 </div>
                 <div class="top-actions">
                     <button disabled=move || studio.with(|s| !s.editor.can_undo())
-                        title="Ctrl+Z" on:click=move |_| mutate(studio, status, |s| history(s,false))>"Undo"</button>
+                        title="Ctrl+Z" on:click=move |_| mutate(studio, status, |s| s.history(false))>"Undo"</button>
                     <button disabled=move || studio.with(|s| !s.editor.can_redo())
-                        title="Ctrl+Shift+Z" on:click=move |_| mutate(studio, status, |s| history(s,true))>"Redo"</button>
+                        title="Ctrl+Shift+Z" on:click=move |_| mutate(studio, status, |s| s.history(true))>"Redo"</button>
                     <button class="primary" aria-expanded=move || drawer.get().to_string()
                         on:click=move |_| drawer.update(|open| *open = !*open)>"Import label"</button>
                 </div>
@@ -111,15 +111,6 @@ fn studio_view(studio: State) -> impl IntoView {
             {import_drawer(studio, status, drawer)}
         </main>
     }
-}
-
-fn history(studio: &mut Studio, redo: bool) -> Result<(), StudioError> {
-    if redo {
-        studio.editor.redo()?;
-    } else {
-        studio.editor.undo()?;
-    }
-    Ok(())
 }
 
 fn catalog(studio: State, status: Status) -> impl IntoView {
@@ -180,6 +171,16 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                         <span><strong>{sample.title()}</strong><small>{sample.descriptor()}</small></span>
                     </button>
                 }).collect_view()}
+                {move || studio.with(|s| s.imported_source().map(str::to_owned)).map(|source| view! {
+                    <button class="sample" aria-pressed=move || studio.with(|s| s.sample.is_none().to_string())
+                        on:click=move |_| {
+                            query.set(String::new());
+                            mutate(studio, status, |s| { s.open_imported(); Ok(()) });
+                        }>
+                        <span class="sample-symbol" aria-hidden="true">"↓"</span>
+                        <span><strong>"Imported draft"</strong><small>{source}</small></span>
+                    </button>
+                })}
             </div>
             <div class="panel-head layer-head">
                 <span class="eyebrow">"DOCUMENT"</span>
@@ -291,11 +292,15 @@ fn property(studio: State, status: Status, key: Property, value: String) -> impl
 fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> impl IntoView {
     let read = name.clone();
     let edit = name.clone();
+    let check = name.clone();
+    let error = Memo::new(move |_| studio.with(|s| s.variable_error(&check).map(str::to_owned)));
     let id = format!("data-{name}");
     view! {
         <label>
             <span>{name}<small>{format!("{kind:?}")}</small></span>
             <input autocomplete="off" spellcheck="false" id=id
+                aria-invalid=move || error.with(Option::is_some).to_string()
+                title=move || error.get()
                 prop:value=move || studio.with(|s| s.variable_text(&read))
                 on:input=move |e| mutate(studio, status, |s| s.set_variable(&edit, &event_target_value(&e))) />
         </label>
@@ -381,10 +386,20 @@ fn outputs(studio: State, status: Status) -> impl IntoView {
 }
 
 fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <Show when=move || open.get()>
+            {move || import_form(studio, status, open)}
+        </Show>
+    }
+}
+
+fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
     let pending = RwSignal::new(None::<LocalFile>);
     let pending_id = RwSignal::new(0_u64);
     let fallback = RwSignal::new(None::<LocalFile>);
     let fallback_id = RwSignal::new(0_u64);
+    let pending_loading = RwSignal::new(false);
+    let fallback_loading = RwSignal::new(false);
     let tokens = RwSignal::new(String::new());
     let submit = move |_| {
         pending.with_untracked(|file| {
@@ -398,7 +413,6 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
         });
     };
     view! {
-        <Show when=move || open.get()>
             <div class="drawer-screen" on:click=move |_| open.set(false)></div>
             <aside class="drawer" aria-label="Import label" data-testid="import-drawer">
                 <div class="drawer-head"><div><span class="eyebrow">"INGEST"</span><h2>"Import a label"</h2></div>
@@ -409,7 +423,7 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
                     accept=".vellum,.vpack,.zpl,.epl,.epl2,.tspl,.tspl2,.cpcl,.svg,.pdf,.dymo,.label,.lbx,.glabels,.nlbl,.prn,.btw"
                     on:change=move |event| {
                         let input = event_target::<HtmlInputElement>(&event);
-                        read_file(input.files().and_then(|files| files.get(0)), pending, pending_id, status);
+                        read_file(input.files().and_then(|files| files.get(0)), pending, pending_id, pending_loading, status);
                     } /></label>
                 <div class="property-grid">
                     <label><span>"Source / output DPI"</span><input type="number" min="1" max="4800"
@@ -423,10 +437,13 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
                 <label><span>"NiceLabel fallback · optional ZPL / PRN"</span>
                     <input type="file" accept=".zpl,.prn" on:change=move |event| {
                         let input = event_target::<HtmlInputElement>(&event);
-                        read_file(input.files().and_then(|files| files.get(0)), fallback, fallback_id, status);
+                        read_file(input.files().and_then(|files| files.get(0)), fallback, fallback_id, fallback_loading, status);
                     } />
                 </label>
-                <button class="primary" disabled=move || pending.with(Option::is_none) on:click=submit>"Import into draft"</button>
+                <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get() || fallback_loading.get()
+                    on:click=submit>{move || if studio.with(|s| s.imported_source().is_some()) {
+                        "Replace imported draft"
+                    } else { "Import into draft" }}</button>
                 <p class="muted small">"For a BarTender .btw file, select a Zebra ZPL printer and use Print to File. Import the resulting .prn or .zpl."</p>
                 <div class="import-results">
                     <h3>"Import diagnostics"</h3>
@@ -434,7 +451,6 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
                     {move || diagnostic_list(studio.with(|s| s.editor.import_diagnostics().to_vec()))}
                 </div>
             </aside>
-        </Show>
     }
 }
 

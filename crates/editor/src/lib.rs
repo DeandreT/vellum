@@ -63,6 +63,10 @@ enum Mutation {
         name: String,
         value: Option<Value>,
     },
+    PreviewValue {
+        name: String,
+        value: Option<Value>,
+    },
     Geometry {
         id: String,
         bounds: Bounds,
@@ -134,11 +138,31 @@ impl Editor {
             .variables
             .get(name)
             .ok_or_else(|| EditError::UnknownVariable(name.into()))?;
-        if variable.default == value {
+        let mut changes = Vec::with_capacity(2);
+        if variable.default != value {
+            changes.push(Mutation::VariableDefault {
+                name: name.into(),
+                value,
+            });
+        }
+        if self.preview.contains_key(name) {
+            changes.push(Mutation::PreviewValue {
+                name: name.into(),
+                value: None,
+            });
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.commit(changes, self.selection.clone())
+    }
+
+    fn edit_preview_value(&mut self, name: &str, value: Option<Value>) -> Result<(), EditError> {
+        if self.preview.get(name) == value.as_ref() {
             return Ok(());
         }
         self.commit(
-            vec![Mutation::VariableDefault {
+            vec![Mutation::PreviewValue {
                 name: name.into(),
                 value,
             }],
@@ -285,7 +309,7 @@ impl Editor {
         let Some(entry) = self.undo.back() else {
             return Ok(false);
         };
-        try_apply(&mut self.template, &entry.inverse)?;
+        try_apply(&mut self.template, &mut self.preview, &entry.inverse)?;
         if let Some(entry) = self.undo.pop_back() {
             self.selection = entry.selection_before.clone();
             self.redo.push(entry);
@@ -297,7 +321,7 @@ impl Editor {
         let Some(entry) = self.redo.last() else {
             return Ok(false);
         };
-        try_apply(&mut self.template, &entry.forward)?;
+        try_apply(&mut self.template, &mut self.preview, &entry.forward)?;
         if let Some(entry) = self.redo.pop() {
             self.selection = entry.selection_after.clone();
             self.undo.push_back(entry);
@@ -310,7 +334,7 @@ impl Editor {
         forward: Vec<Mutation>,
         selection_after: BTreeSet<String>,
     ) -> Result<(), EditError> {
-        let inverse = try_apply(&mut self.template, &forward)?;
+        let inverse = try_apply(&mut self.template, &mut self.preview, &forward)?;
         let selection_before = std::mem::replace(&mut self.selection, selection_after.clone());
         self.undo.push_back(History {
             forward,
@@ -326,11 +350,15 @@ impl Editor {
     }
 }
 
-fn try_apply(template: &mut Template, mutations: &[Mutation]) -> Result<Vec<Mutation>, EditError> {
+fn try_apply(
+    template: &mut Template,
+    preview: &mut Record,
+    mutations: &[Mutation],
+) -> Result<Vec<Mutation>, EditError> {
     let mut inverses = Vec::with_capacity(mutations.len());
     let result = (|| {
         for mutation in mutations {
-            inverses.push(apply(template, mutation.clone())?);
+            inverses.push(apply(template, preview, mutation.clone())?);
         }
         template.validate()?;
         Ok::<(), EditError>(())
@@ -340,14 +368,18 @@ fn try_apply(template: &mut Template, mutations: &[Mutation]) -> Result<Vec<Muta
         // Each inverse restores a previously valid intermediate edit. No history is
         // published until the whole gesture validates.
         for inverse in inverses {
-            apply(template, inverse)?;
+            apply(template, preview, inverse)?;
         }
         return Err(error);
     }
     Ok(inverses)
 }
 
-fn apply(template: &mut Template, mutation: Mutation) -> Result<Mutation, EditError> {
+fn apply(
+    template: &mut Template,
+    preview: &mut Record,
+    mutation: Mutation,
+) -> Result<Mutation, EditError> {
     Ok(match mutation {
         Mutation::Insert { index, element } => {
             if template
@@ -382,6 +414,17 @@ fn apply(template: &mut Template, mutation: Mutation) -> Result<Mutation, EditEr
             Mutation::VariableDefault {
                 name,
                 value: std::mem::replace(&mut variable.default, value),
+            }
+        }
+        Mutation::PreviewValue { name, value } => {
+            let previous = if let Some(value) = value {
+                preview.insert(name.clone(), value)
+            } else {
+                preview.remove(&name)
+            };
+            Mutation::PreviewValue {
+                name,
+                value: previous,
             }
         }
         Mutation::Geometry {

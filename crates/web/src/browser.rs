@@ -69,11 +69,13 @@ pub fn read_file(
     input: Option<File>,
     file: RwSignal<Option<LocalFile>>,
     generation: RwSignal<u64>,
+    loading: RwSignal<bool>,
     message: RwSignal<Option<String>>,
 ) {
     generation.update(|current| *current = current.wrapping_add(1));
     let version = generation.get_untracked();
     file.set(None);
+    loading.set(false);
     let Some(input) = input else {
         return;
     };
@@ -81,11 +83,13 @@ pub fn read_file(
         message.set(Some("File exceeds the 64 MiB import limit.".into()));
         return;
     }
+    loading.set(true);
     leptos::task::spawn_local(async move {
         let result = JsFuture::from(input.array_buffer()).await;
         if generation.try_get_untracked() != Some(version) {
             return;
         }
+        loading.set(false);
         match result {
             Ok(buffer) => {
                 let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
@@ -138,7 +142,15 @@ pub fn copy_text(text: String, message: RwSignal<Option<String>>) {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let pending = window.navigator().clipboard().write_text(&text);
+    let navigator = window.navigator();
+    let clipboard = js_sys::Reflect::get(navigator.as_ref(), &"clipboard".into())
+        .ok()
+        .and_then(|value| value.dyn_into::<web_sys::Clipboard>().ok());
+    let Some(clipboard) = clipboard else {
+        message.set(Some("Clipboard access requires HTTPS or localhost. You can select output text or download the file.".into()));
+        return;
+    };
+    let pending = clipboard.write_text(&text);
     leptos::task::spawn_local(async move {
         let _ = message.try_update(|slot| {
             *slot = Some("Copying to clipboard…".into());

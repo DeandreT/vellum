@@ -29,6 +29,29 @@ fn draft_defaults_drive_preview_outputs_and_revision_and_are_undoable() {
     studio.open_sample(Sample::Bin).unwrap();
     studio.open_sample(Sample::Carton).unwrap();
     assert_eq!(studio.variable_text("destination"), "DEN DOCK-11");
+    studio.history(false).unwrap();
+    assert_eq!(studio.variable_text("destination"), "PREVIEW ONLY");
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+    studio.history(true).unwrap();
+    assert_eq!(studio.variable_text("destination"), "DEN DOCK-11");
+}
+
+#[test]
+fn incomplete_typed_fields_keep_edit_text_and_block_stale_prints() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    assert!(studio.set_variable("units", "24x").is_err());
+    assert_eq!(studio.variable_text("units"), "24x");
+    studio.set_variable("destination", "DOCK-11").unwrap();
+    assert!(studio.artifact().is_err());
+    assert!(studio.render(OutputFormat::Zpl).is_err());
+    studio.set_variable("units", "28").unwrap();
+    assert!(studio.artifact().is_ok());
+
+    studio.open_sample(Sample::Pallet).unwrap();
+    assert!(studio.set_variable("expiry", "202").is_err());
+    assert_eq!(studio.variable_text("expiry"), "202");
+    studio.set_variable("expiry", "2027-11-30").unwrap();
+    assert!(studio.variable_error("expiry").is_none());
 }
 
 #[test]
@@ -74,6 +97,11 @@ fn imports_capture_tokens_and_produces_a_real_edge_command() {
     assert!(text.contains("DOCK-11"));
 
     let revision = studio.revision().unwrap();
+    studio.open_sample(Sample::Bin).unwrap();
+    assert_eq!(studio.imported_source(), Some("carton.prn"));
+    studio.open_imported();
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+    assert!(studio.editor.can_undo());
     assert!(
         studio
             .import("proprietary.btw", b"opaque", "", None)

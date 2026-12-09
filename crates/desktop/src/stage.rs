@@ -3,8 +3,8 @@ use editor::{
     studio::{delta, element_frame},
 };
 use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    Size, Window, div, img, prelude::*, px, rgb,
+    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    Point, Size, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
 };
 
 use crate::{
@@ -116,6 +116,35 @@ pub fn render(
                 .size_full(),
         );
     }
+    let step = pos(5.0, scale);
+    if view.studio.grid && step >= px(5.0) {
+        paper = paper.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let ink = rgba(0x46709a24);
+                    let mut x = bounds.left() + step;
+                    while x < bounds.right() {
+                        window.paint_quad(fill(
+                            Bounds::new(point(x, bounds.top()), size(px(0.5), bounds.size.height)),
+                            ink,
+                        ));
+                        x += step;
+                    }
+                    let mut y = bounds.top() + step;
+                    while y < bounds.bottom() {
+                        window.paint_quad(fill(
+                            Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(0.5))),
+                            ink,
+                        ));
+                        y += step;
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+    }
     paper = paper.children(
         view.studio
             .editor
@@ -126,7 +155,10 @@ pub fn render(
                 let ([x, y, w, h], _) = element_frame(element);
                 let id = element.id.clone();
                 div()
-                    .id(("layer-target", gpui::SharedString::from(id.clone())))
+                    .id((
+                        gpui::ElementId::from("layer-target"),
+                        gpui::SharedString::from(id.clone()),
+                    ))
                     .absolute()
                     .left(pos(x, scale))
                     .top(pos(y, scale))

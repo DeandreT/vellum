@@ -220,6 +220,25 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                 .flex_col()
                 .gap(px(7.0))
                 .child(heading("LIBRARY", "Templates"))
+                .when_some(
+                    view.studio.imported_source().map(str::to_owned),
+                    |panel, source| {
+                        panel.child(
+                            button(
+                                "imported-draft",
+                                "Imported draft",
+                                view.studio.sample.is_none(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(source),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.open_imported(cx))),
+                        )
+                    },
+                )
                 .children(Sample::ALL.into_iter().map(|sample| {
                     button(
                         sample.id(),
@@ -398,7 +417,7 @@ fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         .children(Output::EDGE_FORMATS.into_iter().map(|format| {
                             let kind = Output::Render(format);
                             button(
-                                ("edge", kind.id()),
+                                (ElementId::from("edge"), kind.id()),
                                 kind.title(),
                                 format == view.studio.edge_format,
                             )
@@ -502,7 +521,7 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(label("Source / output DPI",view.dpi_field.clone()))
         .child(label("Capture token mapping",view.tokens.clone()))
         .child(label("NiceLabel fallback capture",view.fallback.clone()))
-        .child(primary("import-run","Import into draft").when(view.busy,|button| button.opacity(0.45))
+        .child(primary("import-run",if view.studio.imported_source().is_some() { "Replace imported draft" } else { "Import into draft" }).when(view.busy,|button| button.opacity(0.45))
             .on_click(cx.listener(|view,_,_,cx| view.import(cx))))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
             "BarTender .btw: use a Zebra ZPL driver and Print to File, then import the resulting .prn or .zpl."

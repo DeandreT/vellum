@@ -3,8 +3,8 @@ use std::{path::PathBuf, sync::Arc};
 use editor::studio::{Artifact, Output, Property, Sample, Studio, StudioError};
 use formats::OutputFormat;
 use gpui::{
-    ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent, Render, Window,
-    div, prelude::*, px, rgb,
+    ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent, Render,
+    RenderImage, Window, div, prelude::*, px, rgb,
 };
 use ir::Dpi;
 
@@ -47,7 +47,8 @@ pub struct Desktop {
     pub query: String,
     pub notice: String,
     pub focus: FocusHandle,
-    pub image: Option<Arc<Image>>,
+    pub image: Option<Arc<RenderImage>>,
+    pending_image: Option<Option<Arc<RenderImage>>>,
     pub preview_issues: Vec<String>,
     pub artifact: Result<Artifact, String>,
     pub digest: String,
@@ -82,6 +83,7 @@ impl Desktop {
             notice: String::new(),
             focus: cx.focus_handle(),
             image: None,
+            pending_image: None,
             preview_issues: Vec::new(),
             artifact: Err(String::new()),
             digest: String::new(),
@@ -89,21 +91,30 @@ impl Desktop {
             busy: false,
         };
         view.rebuild_fields(cx);
-        view.refresh();
+        view.refresh(cx);
         view
     }
 
-    pub fn refresh(&mut self) {
-        match self.studio.preview(OutputFormat::Png, self.studio.dpi) {
+    pub fn refresh(&mut self, cx: &Context<Self>) {
+        let image = match self.studio.preview(OutputFormat::Png, self.studio.dpi) {
             Ok(preview) => {
-                self.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, preview.bytes)));
                 self.preview_issues = preview.issues;
+                match Image::from_bytes(ImageFormat::Png, preview.bytes)
+                    .to_image_data(cx.svg_renderer())
+                {
+                    Ok(image) => Some(image),
+                    Err(error) => {
+                        self.preview_issues.push(error.to_string());
+                        None
+                    }
+                }
             }
             Err(error) => {
-                self.image = None;
                 self.preview_issues = vec![error.to_string()];
+                None
             }
-        }
+        };
+        self.pending_image = Some(image);
         self.digest = self
             .studio
             .revision()
@@ -139,10 +150,19 @@ impl Desktop {
         cx.notify();
     }
 
+    pub fn open_imported(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.studio.sample.is_none() {
+            return;
+        }
+        self.studio.open_imported();
+        self.changed_document(cx);
+        cx.notify();
+    }
+
     fn changed_document(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
         self.rebuild_fields(cx);
-        self.refresh();
+        self.refresh(cx);
         self.notice.clear();
     }
 
@@ -173,7 +193,7 @@ impl Desktop {
             Ok(()) => {
                 self.notice.clear();
                 self.sync_fields(cx);
-                self.refresh();
+                self.refresh(cx);
             }
             Err(error) => self.notice = error.to_string(),
         }
@@ -234,14 +254,7 @@ impl Desktop {
     }
 
     pub fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.edit(cx, |s| {
-            if redo {
-                s.editor.redo()?;
-            } else {
-                s.editor.undo()?;
-            }
-            Ok(())
-        });
+        self.edit(cx, |s| s.history(redo));
     }
 
     pub fn select_output(&mut self, output: Output, cx: &mut Context<Self>) {
@@ -260,9 +273,12 @@ impl Desktop {
             Field::Variable(name) if !committed => match self.studio.set_variable(name, text) {
                 Ok(()) => {
                     self.notice.clear();
-                    self.refresh();
+                    self.refresh(cx);
                 }
-                Err(error) => self.notice = error.to_string(),
+                Err(error) => {
+                    self.notice = error.to_string();
+                    self.refresh_output();
+                }
             },
             Field::Property(key) if committed => {
                 self.edit(cx, |state| state.set_property(*key, text))
@@ -275,7 +291,7 @@ impl Desktop {
             {
                 Some(dpi) => {
                     self.studio.dpi = dpi;
-                    self.refresh();
+                    self.refresh(cx);
                     self.notice = format!("Output DPI: {}", dpi.get());
                 }
                 None => self.notice = "DPI must be a whole number in 1–4800.".into(),
@@ -385,7 +401,7 @@ impl Desktop {
     }
 
     pub fn print(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.artifact.is_err() {
             return;
         }
         let Output::Render(format) = self.studio.output else {
@@ -495,6 +511,11 @@ fn field(
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(next) = self.pending_image.take()
+            && let Some(previous) = std::mem::replace(&mut self.image, next)
+        {
+            let _ = window.drop_image(previous);
+        }
         let viewport = window.viewport_size();
         let stage = stage::render(self, viewport, cx);
         div()

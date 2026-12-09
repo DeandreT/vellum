@@ -57,6 +57,7 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
             return;
         };
         let handle = target.closest("[data-gesture]").ok().flatten();
+        let stage = target.closest(".paper").ok().flatten();
         let Some(id) = target
             .closest("[data-element],g[data-vellum-id]")
             .ok()
@@ -75,10 +76,7 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
         if handle.is_none() && !move_tool.get_untracked() && !event.alt_key() {
             return;
         }
-        let Some(stage) = event
-            .current_target()
-            .and_then(|target| target.dyn_into::<Element>().ok())
-        else {
+        let Some(stage) = stage else {
             return;
         };
         let rect = stage.get_bounding_client_rect();
@@ -170,7 +168,8 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                 <div class="stage-tools">
                     <button aria-pressed=move || move_tool.get().to_string() title="Drag to move. Off preserves native text selection."
                         on:click=move |_| move_tool.update(|value| *value = !*value)>"Move"</button>
-                    <button aria-pressed=move || studio.with(|s| s.grid.to_string()) on:click=move |_| mutate(studio, notice, |s| { s.grid = !s.grid; Ok(()) })>"Snap"</button>
+                    <button title="Show grid and snap to 1 mm or nearby layers"
+                        aria-pressed=move || studio.with(|s| s.grid.to_string()) on:click=move |_| mutate(studio, notice, |s| { s.grid = !s.grid; Ok(()) })>"Snap"</button>
                     <button aria-label="Zoom out" on:click=move |_| mutate(studio, notice, |s| { s.set_zoom(s.zoom.saturating_sub(10)); Ok(()) })>"−"</button>
                     <button title="Reset zoom" aria-label="Reset zoom"
                         on:click=move |_| mutate(studio, notice, |s| { s.set_zoom(100); Ok(()) })>{move || studio.with(|s| format!("{}%", s.zoom))}</button>
@@ -186,14 +185,19 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                         on:pointercancel=move |_| gesture.set(None) on:lostpointercapture=move |_| gesture.set(None)>
                         <div class="label-svg" data-testid="label-svg"
                             inner_html=move || rendered.with(|result| result.as_ref().map(|(svg, _)| svg.clone()).unwrap_or_default())></div>
-                        <svg class="selection-layer" attr:viewBox=move || format!("0 0 {} {}", page().0, page().1) aria-hidden="true">
+                        <svg class="selection-layer" viewBox=move || format!("0 0 {} {}", page().0, page().1) aria-hidden="true">
+                            <defs><pattern id="artboard-grid" patternUnits="userSpaceOnUse" width="5" height="5">
+                                <path d="M5 0H0V5" fill="none" stroke="#46709a" stroke-width=".11" opacity=".26"/>
+                            </pattern></defs>
+                            <rect width="100%" height="100%" fill="url(#artboard-grid)"
+                                style:display=move || if studio.with(|s| s.grid) { "inline" } else { "none" } />
                             {move || selection().map(|(id, [x,y,w,h], [rx,ry], guides)| {
                                 let (p_w, p_h, _) = page();
                                 view! {
                                     <g data-element=id>
-                                        <rect class="selection-bounds" attr:x=x attr:y=y attr:width=w attr:height=h vector-effect="non-scaling-stroke"/>
-                                        <circle class="move-handle" data-gesture="move" attr:cx=x attr:cy=y attr:r="1.45" vector-effect="non-scaling-stroke"/>
-                                        <circle class="resize-handle" data-gesture="resize" attr:cx=rx attr:cy=ry attr:r="1.65" vector-effect="non-scaling-stroke"/>
+                                        <rect class="selection-bounds" x=x y=y width=w height=h vector-effect="non-scaling-stroke"/>
+                                        <circle class="move-handle" data-gesture="move" cx=x cy=y r="1.45" vector-effect="non-scaling-stroke"/>
+                                        <circle class="resize-handle" data-gesture="resize" cx=rx cy=ry r="1.65" vector-effect="non-scaling-stroke"/>
                                     </g>
                                     {guides.into_iter().map(|guide| guide_line(guide, p_w, p_h)).collect_view()}
                                 }
@@ -222,5 +226,5 @@ fn guide_line(guide: Guide, width: f64, height: f64) -> impl IntoView {
         Axis::X => (p, p, 0.0, height),
         Axis::Y => (0.0, width, p, p),
     };
-    view! { <line class="alignment-guide" attr:x1=x1 attr:x2=x2 attr:y1=y1 attr:y2=y2 vector-effect="non-scaling-stroke"/> }
+    view! { <line class="alignment-guide" x1=x1 x2=x2 y1=y1 y2=y2 vector-effect="non-scaling-stroke"/> }
 }

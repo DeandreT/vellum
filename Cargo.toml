@@ -22,3 +22,7 @@ spooler = { path = "crates/spooler" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# lopdf's unoptimized glyph lookup exceeds the WebAssembly parser's local limit.
+[profile.dev.package.lopdf]
+opt-level = 1

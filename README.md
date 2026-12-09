@@ -22,7 +22,8 @@ Open `http://127.0.0.1:8080/`. Browser Find searches the interface and actual
 label text. Links can select a bundled template, layer, output, zoom and snap
 state (for example `?template=bin&element=bin&output=svg&zoom=100&grid=on`).
 Imported files, edits and binding values stay in the tab; download a `.vellum`
-file or `.vpack` to keep a draft.
+file or `.vpack` to keep a draft across sessions. Both studios retain edits to
+the bundled samples and the latest imported draft when you switch between them.
 
 On Linux, build the native studio with X11 or Wayland and Vulkan libraries.
 The desktop shell reads local paths in the import and export panels; bind a

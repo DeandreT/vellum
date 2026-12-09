@@ -1,0 +1,465 @@
+use std::sync::Arc;
+
+use editor::{
+    SearchTarget,
+    studio::{Output, Property, Sample, Studio, StudioError},
+};
+use formats::{Diagnostic, Severity};
+use ir::{Dpi, ValueType};
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{Element, HtmlElement, HtmlInputElement, KeyboardEvent};
+
+use crate::{
+    browser::{LocalFile, copy_text, download, from_url, mutate, notice, read_file},
+    canvas::canvas,
+};
+
+type Status = RwSignal<Option<String>>;
+type State = RwSignal<Studio>;
+
+pub fn app() -> impl IntoView {
+    match from_url() {
+        Ok(studio) => studio_view(RwSignal::new(studio)).into_any(),
+        Err(error) => {
+            view! { <main role="alert" class="startup-error">{error.to_string()}</main> }.into_any()
+        }
+    }
+}
+
+fn studio_view(studio: State) -> impl IntoView {
+    let status = RwSignal::new(None::<String>);
+    let drawer = RwSignal::new(false);
+    let digest = Memo::new(move |_| {
+        studio.with(|state| {
+            state
+                .revision()
+                .map(|revision| revision.manifest().template_sha256().as_str().to_owned())
+                .unwrap_or_default()
+        })
+    });
+    let keyboard = move |event: KeyboardEvent| {
+        if event.key() == "Escape" && drawer.get_untracked() {
+            drawer.set(false);
+            return;
+        }
+        if event
+            .target()
+            .and_then(|node| node.dyn_into::<Element>().ok())
+            .is_some_and(|el| {
+                el.closest("input,textarea,select,[contenteditable]")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        {
+            return;
+        }
+        let command = event.ctrl_key() || event.meta_key();
+        if command && matches!(event.key().to_ascii_lowercase().as_str(), "z" | "y") {
+            event.prevent_default();
+            let redo = event.shift_key() || event.key().eq_ignore_ascii_case("y");
+            mutate(studio, status, move |state| history(state, redo));
+            return;
+        }
+        if command || !studio.with(|state| state.selected().is_some()) {
+            return;
+        }
+        let step = if event.shift_key() { 5.0 } else { 1.0 };
+        let (dx, dy) = match event.key().as_str() {
+            "ArrowLeft" => (-step, 0.0),
+            "ArrowRight" => (step, 0.0),
+            "ArrowUp" => (0.0, -step),
+            "ArrowDown" => (0.0, step),
+            _ => return,
+        };
+        event.prevent_default();
+        mutate(studio, status, |state| state.nudge(dx, dy));
+    };
+    view! {
+        <main class="studio" on:keydown=keyboard>
+            <header class="top">
+                <div class="brand"><span class="brand-mark" aria-hidden="true">"V"</span>
+                    <div><h1>"Vellum Studio"</h1><span class="eyebrow">"WAREHOUSE LABEL WORKSPACE"</span></div>
+                </div>
+                <div class="top-actions">
+                    <button disabled=move || studio.with(|s| !s.editor.can_undo())
+                        title="Ctrl+Z" on:click=move |_| mutate(studio, status, |s| history(s,false))>"Undo"</button>
+                    <button disabled=move || studio.with(|s| !s.editor.can_redo())
+                        title="Ctrl+Shift+Z" on:click=move |_| mutate(studio, status, |s| history(s,true))>"Redo"</button>
+                    <button class="primary" aria-expanded=move || drawer.get().to_string()
+                        on:click=move |_| drawer.update(|open| *open = !*open)>"Import label"</button>
+                </div>
+            </header>
+            <div class="workspace">
+                {catalog(studio, status)}
+                {canvas(studio, status)}
+                <aside class="right" aria-label="Inspector">
+                    {inspector(studio, status)}
+                    {outputs(studio, status)}
+                </aside>
+            </div>
+            <footer class="statusbar">
+                <span class="state-dot" aria-hidden="true"></span><strong>"Local draft"</strong>
+                <span class="footer-source">{move || studio.with(|s| s.source.clone())}</span>
+                <span class="footer-message" data-testid="status" role="status">{move || status.get()}</span>
+                <span class="footer-revision" title=move || digest.get()>
+                    <span>"REVISION SHA-256"</span>
+                    <code data-testid="revision-digest">{move || digest.get().chars().take(14).collect::<String>()}</code>
+                </span>
+            </footer>
+            {import_drawer(studio, status, drawer)}
+        </main>
+    }
+}
+
+fn history(studio: &mut Studio, redo: bool) -> Result<(), StudioError> {
+    if redo {
+        studio.editor.redo()?;
+    } else {
+        studio.editor.undo()?;
+    }
+    Ok(())
+}
+
+fn catalog(studio: State, status: Status) -> impl IntoView {
+    let query = RwSignal::new(String::new());
+    let listing = Memo::new(move |_| {
+        studio.with(|state| {
+            let query = query.get();
+            if query.trim().is_empty() {
+                state
+                    .editor
+                    .template()
+                    .elements
+                    .iter()
+                    .map(|el| {
+                        (
+                            SearchTarget::Element(el.id.clone()),
+                            if el.name.is_empty() {
+                                el.id.clone()
+                            } else {
+                                el.name.clone()
+                            },
+                            content_name(&el.content).to_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                let mut rows = Vec::new();
+                for hit in state.editor.search(&query) {
+                    let title = match &hit.target {
+                        SearchTarget::Document => "Stock & template".to_owned(),
+                        SearchTarget::Element(id) => id.clone(),
+                        SearchTarget::Variable(name) => format!("Variable · {name}"),
+                    };
+                    rows.push((
+                        hit.target,
+                        title,
+                        format!("{} · {}", hit.property, hit.text),
+                    ));
+                }
+                rows
+            }
+        })
+    });
+    view! {
+        <aside class="catalog" aria-label="Templates and layer search">
+            <div class="panel-head"><span class="eyebrow">"LIBRARY"</span><h2>"Templates"</h2></div>
+            <div class="samples">
+                {Sample::ALL.into_iter().map(|sample| view! {
+                    <button class="sample" data-template=sample.id()
+                        aria-pressed=move || studio.with(|state| (state.sample == Some(sample)).to_string())
+                        on:click=move |_| {
+                            query.set(String::new());
+                            mutate(studio, status, |s| s.open_sample(sample));
+                        }>
+                        <span class="sample-symbol" aria-hidden="true">{
+                            match sample { Sample::Carton => "▥", Sample::Bin => "⊞", Sample::Pallet => "≣" }
+                        }</span>
+                        <span><strong>{sample.title()}</strong><small>{sample.descriptor()}</small></span>
+                    </button>
+                }).collect_view()}
+            </div>
+            <div class="panel-head layer-head">
+                <span class="eyebrow">"DOCUMENT"</span>
+                <h2>"Search layers"</h2>
+                <input class="search" type="search" aria-label="Search elements, bindings and properties"
+                    placeholder="Search elements, bindings…" prop:value=move || query.get()
+                    on:input=move |event| query.set(event_target_value(&event)) />
+            </div>
+            <div class="layer-scroll" aria-label="Search results">
+                <p class="result-count">{move || format!("{} {}", listing.with(Vec::len), if query.get().trim().is_empty() { "elements" } else { "matches" })}</p>
+                {move || listing.get().into_iter().map(|(target,title,detail)| {
+                    let press = target.clone();
+                    let selected = target.clone();
+                    view! {
+                        <button class="layer" aria-pressed=move || match &selected {
+                            SearchTarget::Element(id) => studio.with(|s| s.editor.selection().contains(id).to_string()),
+                            _ => "false".into(),
+                        }
+                        on:click=move |_| match &press {
+                            SearchTarget::Element(id) => mutate(studio, status, |s| Ok(s.editor.select([id.as_str()])?)),
+                            SearchTarget::Variable(name) => focus_dom(&format!("data-{name}")),
+                            SearchTarget::Document => focus_dom("stock-caption"),
+                        }>
+                            <span class="layer-dot" aria-hidden="true">"◆"</span>
+                            <span><strong>{title}</strong><small>{detail}</small></span>
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+        </aside>
+    }
+}
+
+fn content_name(content: &ir::Content) -> &'static str {
+    use ir::Content::*;
+    match content {
+        Text { .. } => "Text",
+        Field { .. } => "Bound text",
+        Barcode { .. } => "Barcode",
+        Rectangle { .. } => "Rectangle",
+        Line { .. } => "Line",
+        Ellipse { .. } => "Ellipse",
+        Raster { .. } => "Raster image",
+        Vector { .. } => "Vector graphic",
+    }
+}
+
+fn focus_dom(id: &str) {
+    if let Some(element) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+        .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+    {
+        let _ = element.focus();
+    }
+}
+
+fn inspector(studio: State, status: Status) -> impl IntoView {
+    let variables = Memo::new(move |_| {
+        studio.with(|s| {
+            s.editor
+                .template()
+                .variables
+                .iter()
+                .map(|(name, def)| (name.clone(), def.kind))
+                .collect::<Vec<_>>()
+        })
+    });
+    let props =
+        Memo::new(move |_| studio.with(|s| s.selected().map(|el| (el.id.clone(), s.properties()))));
+    view! {
+        <section class="inspector">
+            <div class="panel-head"><span class="eyebrow">"EDIT"</span><h2>"Inspector"</h2></div>
+            <details open class="inspector-section">
+                <summary>"Layer properties"</summary>
+                {move || props.get().map_or_else(
+                    || view! { <p class="muted small">"Select a layer to edit position and geometry."</p> }.into_any(),
+                    |(id, fields)| view! {
+                        <p class="selected-name">{id}</p>
+                        <div class="property-grid">{fields.into_iter().map(|(key, value)| property(studio,status,key,value)).collect_view()}</div>
+                    }.into_any(),
+                )}
+            </details>
+            <details open class="inspector-section">
+                <summary>"Variable data" <span class="count">{move || variables.with(Vec::len)}</span></summary>
+                <label class="check muted">
+                    <input type="checkbox" prop:checked=move || studio.with(|s| s.save_defaults)
+                        on:change=move |e| mutate(studio, status, |s| { s.save_defaults = event_target_checked(&e); Ok(()) }) />
+                    "Save edits as draft defaults"
+                </label>
+                <div class="data-grid">
+                    <For each=move || variables.get() key=|(name,kind)| (name.clone(), *kind as u8)
+                        children=move |(name,kind)| data_field(studio,status,name,kind) />
+                </div>
+            </details>
+        </section>
+    }
+}
+
+fn property(studio: State, status: Status, key: Property, value: String) -> impl IntoView {
+    view! {
+        <label class:wide=matches!(key, Property::Name | Property::Text)>
+            <span>{key.title()}</span>
+            <input prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
+        </label>
+    }
+}
+
+fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> impl IntoView {
+    let read = name.clone();
+    let edit = name.clone();
+    let id = format!("data-{name}");
+    view! {
+        <label>
+            <span>{name}<small>{format!("{kind:?}")}</small></span>
+            <input autocomplete="off" spellcheck="false" id=id
+                prop:value=move || studio.with(|s| s.variable_text(&read))
+                on:input=move |e| mutate(studio, status, |s| s.set_variable(&edit, &event_target_value(&e))) />
+        </label>
+    }
+}
+
+fn outputs(studio: State, status: Status) -> impl IntoView {
+    let artifact = Memo::new(move |_| {
+        studio.with(|s| {
+            s.artifact()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        })
+    });
+    let format = move || studio.with(|s| s.output);
+    let select = move |event| {
+        if let Some(format) = Output::find(&event_target_value(&event)) {
+            mutate(studio, status, |s| {
+                s.output = format;
+                Ok(())
+            });
+        }
+    };
+    let save = move |_| {
+        if let Ok(artifact) = artifact.get_untracked() {
+            notice(status, download(&artifact, format()));
+        }
+    };
+    let copy = move |_| {
+        if let Ok(artifact) = artifact.get_untracked()
+            && let Some(text) = artifact.text(format())
+        {
+            copy_text(text.to_owned(), status);
+        }
+    };
+    view! {
+        <section class="outputs" aria-label="Output inspector">
+            <div class="panel-head output-heading"><span class="eyebrow">"DELIVER"</span><h2>"Output"</h2></div>
+            <label><span>"Output format"</span>
+                <select aria-label="Output format" prop:value=move || format().id() on:change=select>
+                    {Output::ALL.into_iter().map(|o| view! { <option value=o.id()>{o.title()}</option> }).collect_view()}
+                </select>
+            </label>
+            <Show when=move || format() == Output::Edge>
+                <div class="property-grid edge-options">
+                    <label><span>"Edge format"</span>
+                        <select prop:value=move || studio.with(|s| Output::Render(s.edge_format).id())
+                            on:change=move |e| {
+                                if let Some(Output::Render(value)) = Output::find(&event_target_value(&e)) {
+                                    mutate(studio,status, |s| { s.edge_format=value; Ok(()) });
+                                }
+                            }>
+                            {Output::EDGE_FORMATS.into_iter().map(|f| { let o=Output::Render(f); view! { <option value=o.id()>{o.title()}</option> } }).collect_view()}
+                        </select>
+                    </label>
+                    <label><span>"Document ID"</span><input prop:value=move || studio.with(|s| s.document_id.clone())
+                        on:input=move |e| mutate(studio,status, |s| { s.document_id=event_target_value(&e); Ok(()) }) /></label>
+                </div>
+            </Show>
+            <div class="output-code">
+                <p class="output-info" data-testid="output-info">{move || artifact.with(|a| a.as_ref().map_or_else(
+                    |_| "INVALID DRAFT".to_owned(),
+                    |a| format!("{} BYTES  ·  {}", a.bytes.len(), &a.sha256.as_str()[..12]),
+                ))}</p>
+                <pre data-testid="output-text" tabindex="0">{move || artifact.with(|result| match result {
+                    Ok(bytes) => bytes.text(format()).map_or_else(
+                        || format!("{} binary payload\nDownload to inspect the exact bytes.", format().title()),
+                        |text| text.chars().take(20_000).collect(),
+                    ),
+                    Err(error) => error.clone(),
+                })}</pre>
+            </div>
+            {move || artifact.with(|artifact| artifact.as_ref().ok().filter(|a| !a.diagnostics.is_empty()).map(|a| {
+                let diagnostics = a.diagnostics.clone();
+                view! { <details class="output-notes"><summary>{format!("{} render diagnostics", diagnostics.len())}</summary>{diagnostic_list(diagnostics)}</details> }
+            }))}
+            <div class="action-row">
+                <button class="primary" disabled=move || artifact.with(Result::is_err) on:click=save>"Download"</button>
+                <button disabled=move || artifact.with(|a| a.as_ref().ok().and_then(|a| a.text(format())).is_none()) on:click=copy>"Copy text"</button>
+            </div>
+        </section>
+    }
+}
+
+fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
+    let pending = RwSignal::new(None::<LocalFile>);
+    let pending_id = RwSignal::new(0_u64);
+    let fallback = RwSignal::new(None::<LocalFile>);
+    let fallback_id = RwSignal::new(0_u64);
+    let tokens = RwSignal::new(String::new());
+    let submit = move |_| {
+        pending.with_untracked(|file| {
+            if let Some(file) = file {
+                let fallback =
+                    fallback.with_untracked(|file| file.as_ref().map(|f| f.bytes.clone()));
+                mutate(studio, status, |s| {
+                    s.import(&file.name, &file.bytes, &tokens.get_untracked(), fallback)
+                });
+            }
+        });
+    };
+    view! {
+        <Show when=move || open.get()>
+            <div class="drawer-screen" on:click=move |_| open.set(false)></div>
+            <aside class="drawer" aria-label="Import label" data-testid="import-drawer">
+                <div class="drawer-head"><div><span class="eyebrow">"INGEST"</span><h2>"Import a label"</h2></div>
+                    <button aria-label="Close import" on:click=move |_| open.set(false)>"Close"</button>
+                </div>
+                <p class="muted">"Open editable printer captures, vector files and vendor label layouts. Files are read in this browser."</p>
+                <label><span>"Label file"</span><input aria-label="Label file" type="file"
+                    accept=".vellum,.vpack,.zpl,.epl,.epl2,.tspl,.tspl2,.cpcl,.svg,.pdf,.dymo,.label,.lbx,.glabels,.nlbl,.prn,.btw"
+                    on:change=move |event| {
+                        let input = event_target::<HtmlInputElement>(&event);
+                        read_file(input.files().and_then(|files| files.get(0)), pending, pending_id, status);
+                    } /></label>
+                <div class="property-grid">
+                    <label><span>"Source / output DPI"</span><input type="number" min="1" max="4800"
+                        prop:value=move || studio.with(|s| s.dpi.get().to_string())
+                        on:change=move |e| change_dpi(studio,status,&event_target_value(&e)) /></label>
+                </div>
+                <label><span>"Capture token map"</span>
+                    <textarea rows="3" placeholder="{{SSCC}}=sscc\n%SKU%=sku" prop:value=move || tokens.get()
+                        on:input=move |e| tokens.set(event_target_value(&e))></textarea>
+                </label>
+                <label><span>"NiceLabel fallback · optional ZPL / PRN"</span>
+                    <input type="file" accept=".zpl,.prn" on:change=move |event| {
+                        let input = event_target::<HtmlInputElement>(&event);
+                        read_file(input.files().and_then(|files| files.get(0)), fallback, fallback_id, status);
+                    } />
+                </label>
+                <button class="primary" disabled=move || pending.with(Option::is_none) on:click=submit>"Import into draft"</button>
+                <p class="muted small">"For a BarTender .btw file, select a Zebra ZPL printer and use Print to File. Import the resulting .prn or .zpl."</p>
+                <div class="import-results">
+                    <h3>"Import diagnostics"</h3>
+                    <p class="import-error" role="status" data-testid="import-message">{move || status.get()}</p>
+                    {move || diagnostic_list(studio.with(|s| s.editor.import_diagnostics().to_vec()))}
+                </div>
+            </aside>
+        </Show>
+    }
+}
+
+fn change_dpi(studio: State, status: Status, raw: &str) {
+    let dpi = raw.parse::<u16>().ok().and_then(|n| Dpi::try_from(n).ok());
+    if let Some(dpi) = dpi {
+        mutate(studio, status, |s| {
+            s.dpi = dpi;
+            Ok(())
+        });
+    } else {
+        status.set(Some("DPI must be a whole number from 1 to 4800.".into()));
+    }
+}
+
+fn diagnostic_list(items: Vec<Diagnostic>) -> impl IntoView {
+    if items.is_empty() {
+        return view! { <p class="muted small">"No diagnostics."</p> }.into_any();
+    }
+    view! {
+        <ul class="diagnostics">
+            {items.into_iter().map(|item| {
+                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported" };
+                view! { <li><strong>{name}</strong><code>{item.location}</code><span>{item.message}</span></li> }
+            }).collect_view()}
+        </ul>
+    }.into_any()
+}

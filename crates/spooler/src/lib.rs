@@ -10,14 +10,14 @@ use std::{
     time::Duration,
 };
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use formats::{Compiled, OutputFormat};
 use ir::Sha256Digest;
 use serde::Serialize;
 use thiserror::Error;
 
+pub use formats::edge::{ContentEncoding, EdgeDeviceCommand, EdgeFormat, Receipt};
+
 pub const RAW_PORT: u16 = 9100;
-const EDGE_LIMIT: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum PrintError {
@@ -62,12 +62,6 @@ impl<'a> PrintJob<'a> {
         }
         Ok(&self.compiled.bytes)
     }
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Receipt {
-    pub bytes: usize,
-    pub sha256: Sha256Digest,
 }
 
 pub trait Transport {
@@ -194,86 +188,35 @@ pub struct Queued {
     pub payload: Receipt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EdgeFormat {
-    Zpl,
-    Pdf,
-    Png,
-    Html,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContentEncoding {
-    Utf8,
-    Base64,
-}
-
-/// The digest covers decoded document bytes. Forward only `device_command`
-/// inside the EdgeAgent request; the remaining fields belong to document custody.
 #[derive(Debug, Serialize)]
-pub struct EdgePayload {
-    pub payload: Receipt,
-    pub content_encoding: ContentEncoding,
-    pub device_command: EdgeDeviceCommand,
-}
-
-#[derive(Debug, Serialize)]
-pub struct EdgeDeviceCommand {
-    device_class: &'static str,
-    command: EdgePrintDocument,
-}
-
-#[derive(Debug, Serialize)]
-struct EdgePrintDocument {
-    operation: &'static str,
-    document_id: String,
-    format: EdgeFormat,
-    content: String,
-    copies: u16,
-}
+#[serde(transparent)]
+pub struct EdgePayload(formats::edge::EdgePayload);
 
 impl EdgePayload {
     pub fn new(job: &PrintJob<'_>, document_id: String, copies: u16) -> Result<Self, PrintError> {
-        if document_id.trim().is_empty() || document_id.len() > 200 || copies == 0 {
-            return Err(PrintError::EdgePayload);
-        }
-        let (format, content_encoding) = match job.compiled.format {
-            OutputFormat::Zpl => (EdgeFormat::Zpl, ContentEncoding::Utf8),
-            OutputFormat::Html => (EdgeFormat::Html, ContentEncoding::Utf8),
-            OutputFormat::Pdf => (EdgeFormat::Pdf, ContentEncoding::Base64),
-            OutputFormat::Png => (EdgeFormat::Png, ContentEncoding::Base64),
-            other => return Err(PrintError::Format(other)),
-        };
-        let bytes = &job.compiled.bytes;
-        let content = match content_encoding {
-            ContentEncoding::Utf8 if bytes.len() <= EDGE_LIMIT => std::str::from_utf8(bytes)
-                .map_err(|_| PrintError::EdgePayload)?
-                .to_owned(),
-            ContentEncoding::Base64 if bytes.len() <= EDGE_LIMIT / 4 * 3 => STANDARD.encode(bytes),
-            _ => return Err(PrintError::EdgePayload),
-        };
-        Ok(Self {
-            payload: job.receipt(),
-            content_encoding,
-            device_command: EdgeDeviceCommand {
-                device_class: "printer",
-                command: EdgePrintDocument {
-                    operation: "print_document",
-                    document_id,
-                    format,
-                    content,
-                    copies,
-                },
-            },
-        })
+        use formats::edge::EdgeError;
+        formats::edge::EdgePayload::from_compiled(job.compiled, document_id, copies)
+            .map(Self)
+            .map_err(|error| match error {
+                EdgeError::Format(format) => PrintError::Format(format),
+                EdgeError::Digest => PrintError::Digest,
+                EdgeError::Payload => PrintError::EdgePayload,
+            })
+    }
+}
+
+impl std::ops::Deref for EdgePayload {
+    type Target = formats::edge::EdgePayload;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::{
         io::Read,
         net::{Ipv4Addr, TcpListener},

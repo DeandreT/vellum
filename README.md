@@ -1,13 +1,47 @@
 # Vellum
 
 Vellum is a standalone warehouse label template and rendering studio.
-The Milestone 1 CLI and shared Rust core run without vendor runtimes,
-or online rendering. Milestone 2 will add a **GPUI** native desktop shell and a
-**Leptos** web shell with searchable DOM/SVG, both over the headless `editor` crate.
+The **GPUI** desktop, **Leptos** web studio, and CLI use the same Rust templates,
+bindings, barcodes and format compilers. They run without vendor
+runtimes, or an online rendering service.
 
-## Quick start
+## Studio
 
-With Rust 1.90 or later, build or install the `vellum` executable from `crates/cli`:
+Install a Rust toolchain and the `wasm32-unknown-unknown` target for the web
+build. Check `Cargo.lock` for the `wasm-bindgen` version; Trunk uses that version
+of the CLI. The web app is static. Serve it over HTTP rather than opening
+`index.html` as a file.
+
+```sh
+cd crates/web
+trunk build
+python3 -m http.server --bind 127.0.0.1 --directory dist 8080
+```
+
+Open `http://127.0.0.1:8080/`. Browser Find searches the interface and actual
+label text. Links can select a bundled template, layer, output, zoom and snap
+state (for example `?template=bin&element=bin&output=svg&zoom=100&grid=on`).
+Imported files, edits and binding values stay in the tab; download a `.vellum`
+file or `.vpack` to keep a draft.
+
+On Linux, build the native studio with X11 or Wayland and Vulkan libraries.
+The desktop shell reads local paths in the import and export panels; bind a
+test printer by supplying its IP or hostname and optional port.
+
+```sh
+cargo run -p desktop --bin vellum-desktop
+```
+
+In both studios, start with a template or import a label. Search layers and
+bindings, select a layer, and use arrow keys to nudge it. Drag the web preview's
+handles (or enable **Move**) and drag the desktop elements directly. On desktop,
+press Enter in a property or DPI field to apply it. Variable edits are live:
+**draft defaults** change the template revision, while **preview only** values
+change compiled output without changing the package hash.
+
+## CLI
+
+Build or install the `vellum` executable from `crates/cli`:
 
 ```sh
 cargo install --path crates/cli --locked

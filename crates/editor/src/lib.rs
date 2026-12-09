@@ -2,12 +2,13 @@
 
 mod geometry;
 mod search;
+pub mod studio;
 
 use std::collections::{BTreeSet, VecDeque};
 
 use expr::{BindingError, Bindings};
 use formats::{CompileOptions, Compiled, Diagnostic, FormatError, Imported, OutputFormat};
-use ir::{Bounds, Content, Element, Invalid, Length, Point, Record, Template};
+use ir::{Bounds, Content, Element, Invalid, Length, Point, Record, Template, Value};
 use thiserror::Error;
 
 pub use geometry::{Axis, Guide, Snap};
@@ -19,6 +20,8 @@ const HISTORY_LIMIT: usize = 64;
 pub enum EditError {
     #[error("unknown element {0}")]
     Unknown(String),
+    #[error("unknown variable {0}")]
+    UnknownVariable(String),
     #[error("select at least one element to edit")]
     NoSelection,
     #[error("snap grid and tolerance must be positive")]
@@ -56,6 +59,10 @@ enum Mutation {
     },
     Remove(String),
     Replace(Box<Element>),
+    VariableDefault {
+        name: String,
+        value: Option<Value>,
+    },
     Geometry {
         id: String,
         bounds: Bounds,
@@ -115,6 +122,28 @@ impl Editor {
         Bindings::new(&self.template.variables, &record)?;
         self.preview = record;
         Ok(())
+    }
+
+    pub fn set_variable_default(
+        &mut self,
+        name: &str,
+        value: Option<Value>,
+    ) -> Result<(), EditError> {
+        let variable = self
+            .template
+            .variables
+            .get(name)
+            .ok_or_else(|| EditError::UnknownVariable(name.into()))?;
+        if variable.default == value {
+            return Ok(());
+        }
+        self.commit(
+            vec![Mutation::VariableDefault {
+                name: name.into(),
+                value,
+            }],
+            self.selection.clone(),
+        )
     }
 
     pub fn preview_value(&self, id: &str) -> Result<Option<String>, EditError> {
@@ -344,6 +373,16 @@ fn apply(template: &mut Template, mutation: Mutation) -> Result<Mutation, EditEr
             let index = find(template, &element.id)?;
             let previous = std::mem::replace(&mut template.elements[index], *element);
             Mutation::Replace(Box::new(previous))
+        }
+        Mutation::VariableDefault { name, value } => {
+            let variable = template
+                .variables
+                .get_mut(&name)
+                .ok_or_else(|| EditError::UnknownVariable(name.clone()))?;
+            Mutation::VariableDefault {
+                name,
+                value: std::mem::replace(&mut variable.default, value),
+            }
         }
         Mutation::Geometry {
             id,

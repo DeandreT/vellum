@@ -1,0 +1,659 @@
+//! Toolkit-independent studio actions, output choices and draft preview state.
+
+use std::{collections::BTreeMap, path::Path};
+
+use formats::{
+    CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
+    edge::{EdgeError, EdgePayload},
+};
+use ir::{
+    Content, Dpi, Element, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
+    Template, Unit, Value, ValueType,
+};
+use thiserror::Error;
+
+use crate::{EditError, Editor, Guide, Snap};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sample {
+    #[default]
+    Carton,
+    Bin,
+    Pallet,
+}
+
+impl Sample {
+    pub const ALL: [Self; 3] = [Self::Carton, Self::Bin, Self::Pallet];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Carton => "carton",
+            Self::Bin => "bin",
+            Self::Pallet => "pallet",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Carton => "Shipping carton",
+            Self::Bin => "Bin location",
+            Self::Pallet => "SKU / lot pallet",
+        }
+    }
+
+    pub const fn descriptor(self) -> &'static str {
+        match self {
+            Self::Carton => "4 × 6 in · GS1-128",
+            Self::Bin => "100 × 45 mm · Code 128",
+            Self::Pallet => "4 × 6 in · GS1 logistics",
+        }
+    }
+
+    pub fn find(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sample| sample.id() == id)
+    }
+
+    fn open(self) -> Result<Editor, StudioError> {
+        let json: &[u8] = match self {
+            Self::Carton => include_bytes!("../../../examples/carton-4x6.vellum"),
+            Self::Bin => include_bytes!("../../../examples/bin-location.vellum"),
+            Self::Pallet => include_bytes!("../../../examples/pallet-lot.vellum"),
+        };
+        let mut template = Template::from_json(json)?;
+        if self == Self::Carton {
+            let data: ir::Record =
+                serde_json::from_slice(include_bytes!("../../../examples/carton-data.json"))?;
+            for (name, value) in data {
+                let field = template
+                    .variables
+                    .get_mut(&name)
+                    .ok_or(EditError::UnknownVariable(name))?;
+                field.default = Some(value);
+            }
+        }
+        Ok(Editor::new(template)?)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Render(OutputFormat),
+    Template,
+    Manifest,
+    Package,
+    Edge,
+}
+
+impl Output {
+    pub const ALL: [Self; 12] = [
+        Self::Render(OutputFormat::Zpl),
+        Self::Render(OutputFormat::Epl),
+        Self::Render(OutputFormat::Tspl),
+        Self::Render(OutputFormat::Cpcl),
+        Self::Render(OutputFormat::Svg),
+        Self::Render(OutputFormat::Html),
+        Self::Render(OutputFormat::Pdf),
+        Self::Render(OutputFormat::Png),
+        Self::Template,
+        Self::Manifest,
+        Self::Package,
+        Self::Edge,
+    ];
+
+    pub const EDGE_FORMATS: [OutputFormat; 4] = [
+        OutputFormat::Zpl,
+        OutputFormat::Pdf,
+        OutputFormat::Png,
+        OutputFormat::Html,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Render(OutputFormat::Zpl) => "ZPL II",
+            Self::Render(OutputFormat::Epl) => "EPL2",
+            Self::Render(OutputFormat::Tspl) => "TSPL / TSPL2",
+            Self::Render(OutputFormat::Cpcl) => "CPCL",
+            Self::Render(OutputFormat::Svg) => "SVG",
+            Self::Render(OutputFormat::Html) => "Print HTML",
+            Self::Render(OutputFormat::Pdf) => "PDF",
+            Self::Render(OutputFormat::Png) => "PNG",
+            Self::Template => "Canonical .vellum",
+            Self::Manifest => "Revision manifest",
+            Self::Package => "Revision package",
+            Self::Edge => "EdgeAgent",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Render(OutputFormat::Zpl) => "zpl",
+            Self::Render(OutputFormat::Epl) => "epl",
+            Self::Render(OutputFormat::Tspl) => "tspl",
+            Self::Render(OutputFormat::Cpcl) => "cpcl",
+            Self::Render(OutputFormat::Svg) => "svg",
+            Self::Render(OutputFormat::Html) => "html",
+            Self::Render(OutputFormat::Pdf) => "pdf",
+            Self::Render(OutputFormat::Png) => "png",
+            Self::Template => "vellum",
+            Self::Manifest => "manifest",
+            Self::Package => "vpack",
+            Self::Edge => "edge",
+        }
+    }
+
+    pub fn find(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|output| output.id() == id)
+    }
+
+    pub fn filename(self) -> String {
+        match self {
+            Self::Manifest | Self::Edge => format!("label-{}.json", self.id()),
+            _ => format!("label.{}", self.id()),
+        }
+    }
+
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Render(OutputFormat::Svg) => "image/svg+xml",
+            Self::Render(OutputFormat::Html) => "text/html",
+            Self::Render(OutputFormat::Pdf) => "application/pdf",
+            Self::Render(OutputFormat::Png) => "image/png",
+            Self::Template | Self::Manifest | Self::Package | Self::Edge => "application/json",
+            _ => "application/octet-stream",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Property {
+    Name,
+    X,
+    Y,
+    Width,
+    Height,
+    Rotation,
+    Text,
+    TextSize,
+    Module,
+}
+
+impl Property {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::X => "X (mm)",
+            Self::Y => "Y (mm)",
+            Self::Width => "Width (mm)",
+            Self::Height => "Height (mm)",
+            Self::Rotation => "Rotation (°)",
+            Self::Text => "Text",
+            Self::TextSize => "Font size (mm)",
+            Self::Module => "Module (mm)",
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum StudioError {
+    #[error("select an element to edit")]
+    NoSelection,
+    #[error("{field} expects {expected}")]
+    Input {
+        field: String,
+        expected: &'static str,
+    },
+    #[error("token map line {0} must be a unique, non-empty TOKEN=variable pair")]
+    Token(usize),
+    #[error("too many invalid elements to render the draft preview")]
+    PreviewLimit,
+    #[error(transparent)]
+    Editor(#[from] EditError),
+    #[error(transparent)]
+    Invalid(#[from] Invalid),
+    #[error(transparent)]
+    Format(#[from] FormatError),
+    #[error(transparent)]
+    Edge(#[from] EdgeError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    pub bytes: Vec<u8>,
+    pub sha256: Sha256Digest,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl From<Compiled> for Artifact {
+    fn from(output: Compiled) -> Self {
+        Self {
+            bytes: output.bytes,
+            sha256: output.sha256,
+            diagnostics: output.diagnostics,
+        }
+    }
+}
+
+impl Artifact {
+    pub fn text(&self, kind: Output) -> Option<&str> {
+        if matches!(kind, Output::Render(OutputFormat::Pdf | OutputFormat::Png)) {
+            return None;
+        }
+        std::str::from_utf8(&self.bytes).ok().filter(|text| {
+            !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        })
+    }
+}
+
+pub struct Preview {
+    pub bytes: Vec<u8>,
+    pub issues: Vec<String>,
+}
+
+pub struct Studio {
+    pub editor: Editor,
+    pub sample: Option<Sample>,
+    pub source: String,
+    pub dpi: Dpi,
+    pub grid: bool,
+    pub zoom: u16,
+    pub output: Output,
+    pub edge_format: OutputFormat,
+    pub document_id: String,
+    pub copies: u16,
+    pub save_defaults: bool,
+    drafts: BTreeMap<Sample, Editor>,
+}
+
+impl Studio {
+    pub fn new(sample: Sample) -> Result<Self, StudioError> {
+        Ok(Self {
+            editor: sample.open()?,
+            sample: Some(sample),
+            source: sample.title().into(),
+            dpi: Dpi::THERMAL,
+            grid: true,
+            zoom: 100,
+            output: Output::ALL[0],
+            edge_format: OutputFormat::Zpl,
+            document_id: "vellum-draft-label".into(),
+            copies: 1,
+            save_defaults: true,
+            drafts: BTreeMap::new(),
+        })
+    }
+
+    pub fn open_sample(&mut self, sample: Sample) -> Result<(), StudioError> {
+        if self.sample == Some(sample) {
+            return Ok(());
+        }
+        let next = match self.drafts.remove(&sample) {
+            Some(editor) => editor,
+            None => sample.open()?,
+        };
+        self.replace_document(next);
+        self.sample = Some(sample);
+        self.source = sample.title().into();
+        Ok(())
+    }
+
+    pub fn import(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        tokens: &str,
+        fallback: Option<Vec<u8>>,
+    ) -> Result<(), StudioError> {
+        let path = Path::new(name);
+        if bytes.len() > formats::MAX_INPUT_BYTES {
+            return Err(FormatError::InputTooLarge.into());
+        }
+        let package = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("vpack"));
+        let next = if package {
+            let package: RevisionPackage = serde_json::from_slice(bytes)?;
+            Editor::new(package.verify()?)?
+        } else {
+            let format = InputFormat::from_path(path)?;
+            if format == InputFormat::Btw {
+                return Err(FormatError::BarTenderBinary.into());
+            }
+            let options = ImportOptions {
+                dpi: self.dpi,
+                tokens: token_map(tokens)?,
+                nicelabel_fallback: fallback,
+                ..Default::default()
+            };
+            Editor::from_import(formats::import(format, bytes, &options)?)?
+        };
+        self.replace_document(next);
+        self.sample = None;
+        self.source = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(name)
+            .to_owned();
+        Ok(())
+    }
+
+    fn replace_document(&mut self, next: Editor) {
+        let previous = std::mem::replace(&mut self.editor, next);
+        if let Some(sample) = self.sample {
+            self.drafts.insert(sample, previous);
+        }
+    }
+
+    pub fn set_zoom(&mut self, zoom: u16) {
+        self.zoom = zoom.clamp(40, 200);
+    }
+
+    pub fn snap(&self) -> Result<Snap, Invalid> {
+        Ok(if self.grid {
+            Snap {
+                grid: Some(Length::new(1.0, Unit::Mm)?),
+                guide_tolerance: Some(Length::new(0.8, Unit::Mm)?),
+            }
+        } else {
+            Snap::default()
+        })
+    }
+
+    pub fn drag(&mut self, dx: f64, dy: f64) -> Result<Vec<Guide>, StudioError> {
+        Ok(self.editor.drag(delta(dx, dy)?, self.snap()?)?)
+    }
+
+    pub fn nudge(&mut self, dx: f64, dy: f64) -> Result<(), StudioError> {
+        Ok(self.editor.nudge(delta(dx, dy)?)?)
+    }
+
+    pub fn resize(&mut self, id: &str, dx: f64, dy: f64) -> Result<(), StudioError> {
+        let el = self
+            .editor
+            .template()
+            .elements
+            .iter()
+            .find(|el| el.id == id)
+            .ok_or_else(|| EditError::Unknown(id.into()))?;
+        let (dx, dy) = match el.rotation {
+            Rotation::None => (dx, dy),
+            Rotation::Degree90 => (dy, -dx),
+            Rotation::Degree180 => (-dx, -dy),
+            Rotation::Degree270 => (-dy, dx),
+        };
+        let mut bounds = el.bounds;
+        bounds.width = Length::new((bounds.width.mm() + dx).max(1.0), Unit::Mm)?;
+        bounds.height = Length::new((bounds.height.mm() + dy).max(1.0), Unit::Mm)?;
+        Ok(self.editor.resize(id, bounds, self.snap()?.grid)?)
+    }
+
+    pub fn selected(&self) -> Option<&Element> {
+        let id = self.editor.selection().first()?;
+        self.editor
+            .template()
+            .elements
+            .iter()
+            .find(|el| el.id == *id)
+    }
+
+    pub fn properties(&self) -> Vec<(Property, String)> {
+        let Some(el) = self.selected() else {
+            return Vec::new();
+        };
+        let b = el.bounds;
+        let mut properties = vec![
+            (Property::Name, el.name.clone()),
+            (Property::X, b.x.mm().to_string()),
+            (Property::Y, b.y.mm().to_string()),
+            (Property::Width, b.width.mm().to_string()),
+            (Property::Height, b.height.mm().to_string()),
+            (Property::Rotation, el.rotation.degrees().to_string()),
+        ];
+        match &el.content {
+            Content::Text { text, style } => {
+                properties.push((Property::Text, text.clone()));
+                properties.push((Property::TextSize, style.size.mm().to_string()));
+            }
+            Content::Field { style, .. } => {
+                properties.push((Property::TextSize, style.size.mm().to_string()))
+            }
+            Content::Barcode { style, .. } => {
+                properties.push((Property::Module, style.module.mm().to_string()))
+            }
+            _ => (),
+        }
+        properties
+    }
+
+    pub fn set_property(&mut self, property: Property, text: &str) -> Result<(), StudioError> {
+        let mut selected = self.selected().ok_or(StudioError::NoSelection)?.clone();
+        let invalid = |expected| StudioError::Input {
+            field: property.title().into(),
+            expected,
+        };
+        let length = || {
+            let value = text
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| invalid("a physical length in mm"))?;
+            Ok::<_, StudioError>(Length::new(value, Unit::Mm)?)
+        };
+        match property {
+            Property::Name => selected.name = text.into(),
+            Property::X => selected.bounds.x = length()?,
+            Property::Y => selected.bounds.y = length()?,
+            Property::Width | Property::Height => {
+                let mut bounds = selected.bounds;
+                if property == Property::Width {
+                    bounds.width = length()?;
+                } else {
+                    bounds.height = length()?;
+                }
+                return Ok(self.editor.resize(&selected.id, bounds, None)?);
+            }
+            Property::Rotation => {
+                selected.rotation = match text.trim() {
+                    "0" => Rotation::None,
+                    "90" => Rotation::Degree90,
+                    "180" => Rotation::Degree180,
+                    "270" => Rotation::Degree270,
+                    _ => return Err(invalid("0, 90, 180 or 270 degrees")),
+                }
+            }
+            Property::Text => match &mut selected.content {
+                Content::Text { text: content, .. } => *content = text.into(),
+                _ => return Err(invalid("a literal text element")),
+            },
+            Property::TextSize => match &mut selected.content {
+                Content::Text { style, .. } | Content::Field { style, .. } => {
+                    style.size = length()?
+                }
+                _ => return Err(invalid("a text element")),
+            },
+            Property::Module => match &mut selected.content {
+                Content::Barcode { style, .. } => style.module = length()?,
+                _ => return Err(invalid("a barcode element")),
+            },
+        }
+        if self.selected() != Some(&selected) {
+            self.editor.replace(selected)?;
+        }
+        Ok(())
+    }
+
+    pub fn variable_text(&self, name: &str) -> String {
+        self.editor
+            .preview_record()
+            .get(name)
+            .or_else(|| self.editor.template().variables.get(name)?.default.as_ref())
+            .map_or_else(String::new, |value| match value {
+                Value::Text(v) | Value::Date(v) => v.clone(),
+                Value::Integer(v) => v.to_string(),
+                Value::Decimal(v) => v.to_string(),
+                Value::Boolean(v) => v.to_string(),
+            })
+    }
+
+    pub fn set_variable(&mut self, name: &str, text: &str) -> Result<(), StudioError> {
+        let kind = self
+            .editor
+            .template()
+            .variables
+            .get(name)
+            .ok_or_else(|| EditError::UnknownVariable(name.into()))?
+            .kind;
+        let value = parse_value(name, kind, text)?;
+        let mut data = self.editor.preview_record().clone();
+        if self.save_defaults {
+            self.editor.set_variable_default(name, value)?;
+            data.remove(name);
+        } else if let Some(value) = value {
+            data.insert(name.to_owned(), value);
+        } else {
+            data.remove(name);
+        }
+        Ok(self.editor.set_preview_record(data)?)
+    }
+
+    pub fn revision(&self) -> Result<RevisionPackage, StudioError> {
+        Ok(RevisionPackage::new(self.editor.template())?)
+    }
+
+    pub fn render(&self, format: OutputFormat) -> Result<Compiled, StudioError> {
+        Ok(self
+            .editor
+            .compile_preview(format, CompileOptions { dpi: self.dpi })?)
+    }
+
+    /// Draft previews may omit individually invalid elements; printable output always uses `render`.
+    pub fn preview(&self, format: OutputFormat, dpi: Dpi) -> Result<Preview, StudioError> {
+        let options = CompileOptions { dpi };
+        let mut draft = None;
+        let mut issues = Vec::new();
+        for _ in 0..64 {
+            let template = draft.as_ref().unwrap_or_else(|| self.editor.template());
+            match formats::compile(template, self.editor.preview_record(), format, options) {
+                Ok(output) => {
+                    return Ok(Preview {
+                        bytes: output.bytes,
+                        issues,
+                    });
+                }
+                Err(error) => {
+                    let id = match &error {
+                        FormatError::Binding { element, .. }
+                        | FormatError::Barcode { element, .. } => element,
+                        FormatError::Render { location, .. } => location,
+                        _ => return Err(error.into()),
+                    };
+                    let Some(index) = template.elements.iter().position(|el| &el.id == id) else {
+                        return Err(error.into());
+                    };
+                    let draft = draft.get_or_insert_with(|| self.editor.template().clone());
+                    draft.elements.remove(index);
+                    issues.push(error.to_string());
+                }
+            }
+        }
+        Err(StudioError::PreviewLimit)
+    }
+
+    pub fn artifact(&self) -> Result<Artifact, StudioError> {
+        let mut diagnostics = Vec::new();
+        let bytes = match self.output {
+            Output::Render(format) => return Ok(self.render(format)?.into()),
+            Output::Template => self.editor.template().canonical_json()?,
+            Output::Manifest => serde_json::to_vec_pretty(self.revision()?.manifest())?,
+            Output::Package => serde_json::to_vec(&self.revision()?)?,
+            Output::Edge => {
+                let compiled = self.render(self.edge_format)?;
+                let envelope =
+                    EdgePayload::from_compiled(&compiled, self.document_id.clone(), self.copies)?;
+                diagnostics = compiled.diagnostics;
+                serde_json::to_vec_pretty(&envelope)?
+            }
+        };
+        Ok(Artifact {
+            sha256: Sha256Digest::of(&bytes),
+            bytes,
+            diagnostics,
+        })
+    }
+}
+
+pub fn delta(dx: f64, dy: f64) -> Result<Point, Invalid> {
+    Ok(Point {
+        x: Length::new(dx, Unit::Mm)?,
+        y: Length::new(dy, Unit::Mm)?,
+    })
+}
+
+pub fn token_map(text: &str) -> Result<BTreeMap<String, String>, StudioError> {
+    if text.trim_start().starts_with('{') {
+        return Ok(serde_json::from_str(text)?);
+    }
+    let mut tokens = BTreeMap::new();
+    for (index, source) in text.lines().enumerate() {
+        if source.trim().is_empty() {
+            continue;
+        }
+        let (token, variable) = source
+            .split_once('=')
+            .ok_or(StudioError::Token(index + 1))?;
+        let (token, variable) = (token.trim(), variable.trim());
+        if token.is_empty()
+            || variable.is_empty()
+            || tokens
+                .insert(token.to_owned(), variable.to_owned())
+                .is_some()
+        {
+            return Err(StudioError::Token(index + 1));
+        }
+    }
+    Ok(tokens)
+}
+
+fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, StudioError> {
+    if raw.is_empty() && kind != ValueType::Text {
+        return Ok(None);
+    }
+    let invalid = |expected| StudioError::Input {
+        field: name.into(),
+        expected,
+    };
+    let value = match kind {
+        ValueType::Text => Value::Text(raw.into()),
+        ValueType::Integer => Value::Integer(raw.parse().map_err(|_| invalid("an integer"))?),
+        ValueType::Decimal => Value::Decimal(raw.parse().map_err(|_| invalid("a decimal number"))?),
+        ValueType::Boolean => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" => Value::Boolean(true),
+            "false" => Value::Boolean(false),
+            _ => return Err(invalid("true or false")),
+        },
+        ValueType::Date => Value::Date(raw.into()),
+    };
+    if !value.valid() {
+        return Err(invalid(if kind == ValueType::Date {
+            "a date in YYYY-MM-DD"
+        } else {
+            "a finite number"
+        }));
+    }
+    Ok(Some(value))
+}
+
+/// Screen-oriented geometry and the local bottom-right resize handle in label millimetres.
+pub fn element_frame(el: &Element) -> ([f64; 4], [f64; 2]) {
+    let b = el.bounds;
+    let (x, y, w, h) = (b.x.mm(), b.y.mm(), b.width.mm(), b.height.mm());
+    match el.rotation {
+        Rotation::None => ([x, y, w, h], [x + w, y + h]),
+        Rotation::Degree90 => ([x - h, y, h, w], [x - h, y + w]),
+        Rotation::Degree180 => ([x - w, y - h, w, h], [x - w, y - h]),
+        Rotation::Degree270 => ([x, y - w, h, w], [x + h, y - w]),
+    }
+}

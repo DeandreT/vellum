@@ -1,5 +1,6 @@
 //! Label imports and deterministic rendering targets.
 
+pub mod edge;
 mod ingest;
 mod pdf;
 mod raster;

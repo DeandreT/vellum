@@ -6,11 +6,20 @@ typed records and validates GS1 application identifiers; `barcode` consumes
 validated values and returns pure module geometry. `formats` resolves bindings
 once, then serializes formats from physical coordinates and barcode geometry.
 `editor` owns selection, transactional edit history, snap guidance, search,
-diagnostics and previews; its public API is shared by the future GPUI
-`desktop` and Leptos DOM/SVG `web` shells. These five library crates support both
-native Rust and `wasm32-unknown-unknown`. Native `spooler` supports raw TCP, files
-and OS USB streams with a CUPS/IPP adapter interface; native `cli` composes the
-libraries. No core crate performs network or device I/O.
+diagnostics and previews. Its toolkit-independent studio model is shared by
+GPUI `desktop` and Leptos `web`. The five shared library crates support native
+Rust and `wasm32-unknown-unknown`. Native `spooler` supports raw TCP, files and OS
+USB streams with a CUPS/IPP adapter interface. No shared crate performs network
+or device I/O.
+
+`web` mounts renderer-produced SVG in the DOM, keeping labels searchable and
+selectable. Pointer overlays sit separately from the SVG text. Browser URL
+state carries only bundled template and display choices; imports and data stay
+local. `desktop` presents the DPI-aware shared raster preview with a GPUI GPU
+surface and native geometry overlays. Native file and spool operations run on
+GPUI's background executor. Both shells use the same printable output and
+revision bytes. A draft preview may omit individual invalid layers and report
+why; export and print still require a valid full render.
 
 Positions are measured from the label's upper left. `Length` rounds physical
 distances to nanometres and serializes decimal millimetres. Construction and
@@ -61,9 +70,10 @@ bytes and a versioned manifest; verification checks canonical form, byte count,
 schema version and the digest. Runtime data is bound separately when compiling.
 
 `EdgeAgent` accepts pre-rendered ZPL, PDF, PNG and HTML. Vellum returns
-each format's exact bytes and SHA-256. `spooler::EdgePayload` keeps the digest and
-byte count as custody metadata and builds the nested `printer`/`print_document`
-command. Text formats use UTF-8; binary formats use base64 in the command's
-`content` field. Custody hashes the raw document bytes before transport encoding.
+each format's exact bytes and SHA-256. The pure `formats::edge` envelope
+serializer keeps the digest and byte count as custody metadata and builds the
+nested `printer`/`print_document` command. The web preview and native spooler
+share that serializer. Text formats use UTF-8; binary formats use base64 in the
+command's `content` field. Custody hashes the raw bytes before transport encoding.
 The caller owns device selection, scope, retries and document IDs. Raw TCP sends
 do not assert physical print success or retry ambiguous writes.

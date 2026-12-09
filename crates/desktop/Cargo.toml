@@ -1,0 +1,21 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vellum-desktop"
+path = "src/main.rs"
+
+[dependencies]
+editor.workspace = true
+formats.workspace = true
+gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland"] }
+ir.workspace = true
+spooler.workspace = true
+tempfile = "3.27"
+
+[lints]
+workspace = true

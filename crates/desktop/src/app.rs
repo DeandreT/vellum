@@ -1,0 +1,537 @@
+use std::{path::PathBuf, sync::Arc};
+
+use editor::studio::{Artifact, Output, Property, Sample, Studio, StudioError};
+use formats::OutputFormat;
+use gpui::{
+    ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent, Render, Window,
+    div, prelude::*, px, rgb,
+};
+use ir::Dpi;
+
+use crate::{
+    input::{FieldEvent, InputLine},
+    io, panels,
+    stage::{self, Drag},
+};
+
+pub(crate) const SURFACE: u32 = 0x181e27;
+pub(crate) const BASE: u32 = 0x11161d;
+pub(crate) const BORDER: u32 = 0x2e3b4c;
+pub(crate) const TEXT: u32 = 0xe7edf5;
+pub(crate) const MUTED: u32 = 0xa6b7ca;
+pub(crate) const ACCENT: u32 = 0xf1bf6a;
+pub(crate) const BLUE: u32 = 0x82bbef;
+
+#[derive(Clone)]
+enum Field {
+    Search,
+    Variable(String),
+    Property(Property),
+    Dpi,
+    EdgeId,
+}
+
+pub struct Desktop {
+    pub studio: Studio,
+    pub search: Entity<InputLine>,
+    pub properties: Vec<(Property, Entity<InputLine>)>,
+    pub variables: Vec<(String, Entity<InputLine>)>,
+    pub input: Entity<InputLine>,
+    pub fallback: Entity<InputLine>,
+    pub tokens: Entity<InputLine>,
+    pub dpi_field: Entity<InputLine>,
+    pub edge_id: Entity<InputLine>,
+    pub export: Entity<InputLine>,
+    pub printer: Entity<InputLine>,
+    pub entering_import: bool,
+    pub query: String,
+    pub notice: String,
+    pub focus: FocusHandle,
+    pub image: Option<Arc<Image>>,
+    pub preview_issues: Vec<String>,
+    pub artifact: Result<Artifact, String>,
+    pub digest: String,
+    pub drag: Option<Drag>,
+    pub busy: bool,
+}
+
+impl Desktop {
+    pub fn new(studio: Studio, cx: &mut Context<Self>) -> Self {
+        let search = field(
+            Field::Search,
+            String::new(),
+            "Elements, bindings, properties…",
+            cx,
+        );
+        let dpi_field = field(Field::Dpi, studio.dpi.get().to_string(), "203", cx);
+        let edge_id = field(Field::EdgeId, studio.document_id.clone(), "Document ID", cx);
+        let mut view = Self {
+            studio,
+            search,
+            dpi_field,
+            edge_id,
+            properties: Vec::new(),
+            variables: Vec::new(),
+            input: box_field("Local label file path", cx),
+            fallback: box_field("Optional .zpl / .prn path", cx),
+            tokens: box_field("JSON token map or TOKEN=variable", cx),
+            export: box_field("Local export path", cx),
+            printer: box_field("Host or IP[:9100]", cx),
+            entering_import: false,
+            query: String::new(),
+            notice: String::new(),
+            focus: cx.focus_handle(),
+            image: None,
+            preview_issues: Vec::new(),
+            artifact: Err(String::new()),
+            digest: String::new(),
+            drag: None,
+            busy: false,
+        };
+        view.rebuild_fields(cx);
+        view.refresh();
+        view
+    }
+
+    pub fn refresh(&mut self) {
+        match self.studio.preview(OutputFormat::Png, self.studio.dpi) {
+            Ok(preview) => {
+                self.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, preview.bytes)));
+                self.preview_issues = preview.issues;
+            }
+            Err(error) => {
+                self.image = None;
+                self.preview_issues = vec![error.to_string()];
+            }
+        }
+        self.digest = self
+            .studio
+            .revision()
+            .map(|p| {
+                p.manifest()
+                    .template_sha256()
+                    .as_str()
+                    .chars()
+                    .take(14)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.refresh_output();
+    }
+
+    pub fn refresh_output(&mut self) {
+        self.artifact = self.studio.artifact().map_err(|error| error.to_string());
+    }
+
+    pub fn open_sample(&mut self, sample: Sample, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        match self.studio.open_sample(sample) {
+            Ok(()) => {
+                self.query.clear();
+                self.search
+                    .update(cx, |input, cx| input.set_text(String::new(), cx));
+                self.changed_document(cx);
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn changed_document(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.rebuild_fields(cx);
+        self.refresh();
+        self.notice.clear();
+    }
+
+    pub fn select(&mut self, id: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if self.studio.selected().map(|el| el.id.as_str()) == id {
+            return true;
+        }
+        match self.studio.editor.select(id) {
+            Ok(()) => {
+                self.rebuild_properties(cx);
+                self.notice.clear();
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.notice = error.to_string();
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    pub fn edit<F>(&mut self, cx: &mut Context<Self>, edit: F)
+    where
+        F: FnOnce(&mut Studio) -> Result<(), StudioError>,
+    {
+        match edit(&mut self.studio) {
+            Ok(()) => {
+                self.notice.clear();
+                self.sync_fields(cx);
+                self.refresh();
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn sync_fields(&mut self, cx: &mut Context<Self>) {
+        let next = self.studio.properties();
+        if next
+            .iter()
+            .map(|(key, _)| key)
+            .eq(self.properties.iter().map(|(key, _)| key))
+        {
+            for ((_, input), (_, value)) in self.properties.iter().zip(next) {
+                input.update(cx, |input, cx| input.set_text(value, cx));
+            }
+        } else {
+            self.rebuild_properties(cx);
+        }
+        for (name, input) in &self.variables {
+            let value = self.studio.variable_text(name);
+            input.update(cx, |input, cx| input.set_text(value, cx));
+        }
+    }
+
+    fn rebuild_fields(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_properties(cx);
+        self.variables = self
+            .studio
+            .editor
+            .template()
+            .variables
+            .keys()
+            .map(|name| {
+                let input = field(
+                    Field::Variable(name.clone()),
+                    self.studio.variable_text(name),
+                    "Enter a value",
+                    cx,
+                );
+                (name.clone(), input)
+            })
+            .collect();
+    }
+
+    fn rebuild_properties(&mut self, cx: &mut Context<Self>) {
+        self.properties = self
+            .studio
+            .properties()
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    key,
+                    field(Field::Property(key), value, "Enter to apply", cx),
+                )
+            })
+            .collect();
+    }
+
+    pub fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.edit(cx, |s| {
+            if redo {
+                s.editor.redo()?;
+            } else {
+                s.editor.undo()?;
+            }
+            Ok(())
+        });
+    }
+
+    pub fn select_output(&mut self, output: Output, cx: &mut Context<Self>) {
+        self.studio.output = output;
+        self.refresh_output();
+        cx.notify();
+    }
+
+    fn field_event(&mut self, field: &Field, event: &FieldEvent, cx: &mut Context<Self>) {
+        let (text, committed) = match event {
+            FieldEvent::Changed(text) => (text, false),
+            FieldEvent::Commit(text) => (text, true),
+        };
+        match field {
+            Field::Search => self.query.clone_from(text),
+            Field::Variable(name) if !committed => match self.studio.set_variable(name, text) {
+                Ok(()) => {
+                    self.notice.clear();
+                    self.refresh();
+                }
+                Err(error) => self.notice = error.to_string(),
+            },
+            Field::Property(key) if committed => {
+                self.edit(cx, |state| state.set_property(*key, text))
+            }
+            Field::Dpi if committed => match text
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .and_then(|v| Dpi::try_from(v).ok())
+            {
+                Some(dpi) => {
+                    self.studio.dpi = dpi;
+                    self.refresh();
+                    self.notice = format!("Output DPI: {}", dpi.get());
+                }
+                None => self.notice = "DPI must be a whole number in 1–4800.".into(),
+            },
+            Field::EdgeId => {
+                self.studio.document_id.clone_from(text);
+                self.refresh_output();
+            }
+            _ => (),
+        }
+        cx.notify();
+    }
+
+    pub fn import(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let path = PathBuf::from(self.input.read(cx).text().trim());
+        if path.as_os_str().is_empty() {
+            self.notice = "Enter the path of a local label file.".into();
+            cx.notify();
+            return;
+        }
+        let fallback = self.fallback.read(cx).text().trim().to_owned();
+        let tokens = self.tokens.read(cx).text().to_owned();
+        let Some(dpi) = self
+            .dpi_field
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .and_then(|v| Dpi::try_from(v).ok())
+        else {
+            self.notice = "DPI must be a whole number in 1–4800.".into();
+            cx.notify();
+            return;
+        };
+        self.busy = true;
+        self.notice = "Reading label file…".into();
+        let load = cx.background_executor().spawn(async move {
+            if formats::InputFormat::from_path(&path).ok() == Some(formats::InputFormat::Btw) {
+                return Ok((path, Vec::new(), None));
+            }
+            let bytes = io::read_label(&path)?;
+            let fallback = (!fallback.is_empty())
+                .then(|| io::read_label(&PathBuf::from(fallback)))
+                .transpose()?;
+            Ok::<_, std::io::Error>((path, bytes, fallback))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = load.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok((name, bytes, fallback)) => {
+                        let previous = view.studio.dpi;
+                        view.studio.dpi = dpi;
+                        match view
+                            .studio
+                            .import(&name.to_string_lossy(), &bytes, &tokens, fallback)
+                        {
+                            Ok(()) => {
+                                view.changed_document(cx);
+                                view.notice = "Imported into the draft.".into();
+                            }
+                            Err(error) => {
+                                view.studio.dpi = previous;
+                                view.notice = error.to_string();
+                            }
+                        }
+                    }
+                    Err(error) => view.notice = error.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn export(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let path = PathBuf::from(self.export.read(cx).text().trim());
+        let Ok(artifact) = &self.artifact else {
+            return;
+        };
+        if path.as_os_str().is_empty() {
+            self.notice = format!(
+                "Choose an export path such as {}.",
+                self.studio.output.filename()
+            );
+            cx.notify();
+            return;
+        }
+        let bytes = artifact.bytes.clone();
+        self.busy = true;
+        self.notice = "Writing file…".into();
+        let task = cx.background_executor().spawn(async move {
+            io::export(&path, &bytes)
+                .map(|()| format!("Saved {}", path.display()))
+                .map_err(|e| e.to_string())
+        });
+        finish_task(task, cx);
+    }
+
+    pub fn print(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Output::Render(format) = self.studio.output else {
+            return;
+        };
+        if !format.is_thermal() {
+            return;
+        }
+        let compiled = match self.studio.render(format) {
+            Ok(value) => value,
+            Err(error) => {
+                self.notice = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let printer = self.printer.read(cx).text().to_owned();
+        self.busy = true;
+        self.notice = "Sending once to printer…".into();
+        let task = cx.background_executor().spawn(async move {
+            io::print(&compiled, &printer).map(|receipt| {
+                format!(
+                    "Sent {} bytes · {}",
+                    receipt.bytes,
+                    &receipt.sha256.as_str()[..12]
+                )
+            })
+        });
+        finish_task(task, cx);
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .artifact
+            .as_ref()
+            .ok()
+            .and_then(|artifact| artifact.text(self.studio.output))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            self.notice = "Copied output text.".into();
+            cx.notify();
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke.key;
+        let modifiers = event.keystroke.modifiers;
+        if key == "tab" {
+            if modifiers.shift {
+                window.focus_prev();
+            } else {
+                window.focus_next();
+            }
+            cx.stop_propagation();
+        } else if key == "escape" {
+            self.drag = None;
+            self.entering_import = false;
+            cx.notify();
+        } else if (modifiers.control || modifiers.platform) && matches!(key.as_str(), "z" | "y") {
+            self.history(modifiers.shift || key == "y", cx);
+            cx.stop_propagation();
+        } else if self.studio.selected().is_some() && !modifiers.control && !modifiers.platform {
+            let step = if modifiers.shift { 5.0 } else { 1.0 };
+            let (dx, dy) = match key.as_str() {
+                "left" => (-step, 0.0),
+                "right" => (step, 0.0),
+                "up" => (0.0, -step),
+                "down" => (0.0, step),
+                _ => return,
+            };
+            self.edit(cx, |state| state.nudge(dx, dy));
+            cx.stop_propagation();
+        }
+    }
+}
+
+fn finish_task(task: gpui::Task<Result<String, String>>, cx: &mut Context<Desktop>) {
+    cx.spawn(async move |entity, cx| {
+        let result = task.await;
+        let _ = entity.update(cx, |view, cx| {
+            view.busy = false;
+            view.notice = result.unwrap_or_else(|error| error);
+            cx.notify();
+        });
+    })
+    .detach();
+    cx.notify();
+}
+
+fn box_field(placeholder: &'static str, cx: &mut Context<Desktop>) -> Entity<InputLine> {
+    cx.new(|cx| InputLine::new(String::new(), placeholder, cx))
+}
+
+fn field(
+    key: Field,
+    text: String,
+    placeholder: &'static str,
+    cx: &mut Context<Desktop>,
+) -> Entity<InputLine> {
+    let field = cx.new(|cx| InputLine::new(text, placeholder, cx));
+    cx.subscribe(&field, move |view, _, event, cx| {
+        view.field_event(&key, event, cx)
+    })
+    .detach();
+    field
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let stage = stage::render(self, viewport, cx);
+        div()
+            .id("vellum-desktop")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BASE))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.0))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(stage::motion))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(stage::finish))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(panels::toolbar(self, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .child(panels::catalog(self, cx))
+                    .child(stage)
+                    .child(if self.entering_import {
+                        panels::import_panel(self, cx).into_any_element()
+                    } else {
+                        panels::inspector(self, cx).into_any_element()
+                    }),
+            )
+            .child(panels::status(self))
+    }
+}

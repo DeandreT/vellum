@@ -1,0 +1,85 @@
+use editor::studio::{Output, Property, Sample, Studio, element_frame, token_map};
+use formats::OutputFormat;
+use ir::Dpi;
+
+#[test]
+fn draft_defaults_drive_preview_outputs_and_revision_and_are_undoable() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    let revision = studio.revision().unwrap();
+    let zpl = studio.artifact().unwrap();
+    studio.set_variable("destination", "ATL HUB-17").unwrap();
+    assert_ne!(studio.revision().unwrap().manifest(), revision.manifest());
+    assert_ne!(studio.artifact().unwrap().sha256, zpl.sha256);
+    let rendered = studio.preview(OutputFormat::Svg, Dpi::THERMAL).unwrap();
+    assert!(
+        std::str::from_utf8(&rendered.bytes)
+            .unwrap()
+            .contains(">ATL HUB-17</text>")
+    );
+    studio.editor.undo().unwrap();
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+    studio.save_defaults = false;
+    studio.set_variable("destination", "PREVIEW ONLY").unwrap();
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+    assert_ne!(studio.artifact().unwrap().sha256, zpl.sha256);
+    studio.save_defaults = true;
+    studio.set_variable("destination", "DEN DOCK-11").unwrap();
+    assert!(!studio.editor.preview_record().contains_key("destination"));
+    assert_eq!(studio.variable_text("destination"), "DEN DOCK-11");
+    studio.open_sample(Sample::Bin).unwrap();
+    studio.open_sample(Sample::Carton).unwrap();
+    assert_eq!(studio.variable_text("destination"), "DEN DOCK-11");
+}
+
+#[test]
+fn extracts_editable_properties_and_stages_bad_barcode_data_without_exporting_it() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    studio.editor.select(["destination"]).unwrap();
+    let (before, _) = element_frame(studio.selected().unwrap());
+    studio.set_property(Property::X, "10").unwrap();
+    assert_eq!(studio.selected().unwrap().bounds.x.mm(), 10.0);
+    studio.editor.undo().unwrap();
+    assert_eq!(element_frame(studio.selected().unwrap()).0, before);
+    studio.set_variable("sscc", "bad").unwrap();
+    let draft = studio.preview(OutputFormat::Svg, Dpi::THERMAL).unwrap();
+    assert!(!draft.issues.is_empty());
+    assert!(
+        std::str::from_utf8(&draft.bytes)
+            .unwrap()
+            .contains("RNO DC-04")
+    );
+    assert!(studio.artifact().is_err());
+}
+
+#[test]
+fn imports_capture_tokens_and_produces_a_real_edge_command() {
+    assert_eq!(token_map("{{DOCK}}=location\n%SKU%=sku").unwrap().len(), 2);
+    assert!(token_map("A=a\nA=b").is_err());
+    let mut studio = Studio::new(Sample::Bin).unwrap();
+    studio
+        .import(
+            "carton.prn",
+            b"^XA^PW812^LL1218^FO40,60^FD{{DOCK}}^FS^XZ",
+            "{{DOCK}}=location",
+            None,
+        )
+        .unwrap();
+    assert!(studio.sample.is_none());
+    studio.set_variable("location", "DOCK-11").unwrap();
+    studio.output = Output::Edge;
+    let edge = studio.artifact().unwrap();
+    let text = edge.text(Output::Edge).unwrap();
+    assert!(text.find("\"device_class\"").unwrap() < text.find("\"command\"").unwrap());
+    assert!(text.find("\"operation\"").unwrap() < text.find("\"content\"").unwrap());
+    assert!(text.contains("DOCK-11"));
+
+    let revision = studio.revision().unwrap();
+    assert!(
+        studio
+            .import("proprietary.btw", b"opaque", "", None)
+            .unwrap_err()
+            .to_string()
+            .contains("Print to File")
+    );
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+}

@@ -1,9 +1,10 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, Render, ShapedLine, TextRun,
-    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
+    ShapedLine, TextRun, UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb,
+    size,
 };
 
 #[derive(Clone)]
@@ -311,7 +312,7 @@ impl Render for InputLine {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|field, event, window, cx| {
+                cx.listener(|field, event: &MouseDownEvent, window, cx| {
                     field.focus.focus(window);
                     field.move_cursor(field.index_at(event.position.x), event.modifiers.shift);
                     field.selecting = true;
@@ -319,7 +320,7 @@ impl Render for InputLine {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|field, event, _, cx| {
+            .on_mouse_move(cx.listener(|field, event: &MouseMoveEvent, _, cx| {
                 if field.selecting && event.dragging() {
                     field.move_cursor(field.index_at(event.position.x), true);
                     cx.notify();

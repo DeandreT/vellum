@@ -3,8 +3,8 @@ use editor::{
     studio::{delta, element_frame},
 };
 use gpui::{
-    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
-    Point, Size, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
+    Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    Pixels, Point, Size, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
 };
 
 use crate::{
@@ -81,18 +81,12 @@ fn pos(value: f64, scale: f64) -> Pixels {
     px((value * scale) as f32)
 }
 
-pub fn render(
-    view: &Desktop,
-    viewport: Size<Pixels>,
-    cx: &mut Context<Desktop>,
-) -> impl IntoElement {
+pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>) -> Div {
     let (width, height) = view.studio.editor.template().stock.page_size();
     let width = width.mm();
     let height = height.mm();
     let page_w = (f64::from(f32::from(viewport.width)) - 674.0).max(175.0);
-    let page_h = (f64::from(f32::from(viewport.height)) - 265.0)
-        .max(140.0)
-        .min(550.0);
+    let page_h = (f64::from(f32::from(viewport.height)) - 265.0).clamp(140.0, 550.0);
     let scale = (page_w / width).min(page_h / height) * f64::from(view.studio.zoom) / 100.0;
     let mut paper = div()
         .id("paper")
@@ -142,6 +136,8 @@ pub fn render(
                 },
             )
             .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
             .size_full(),
         );
     }

@@ -12,6 +12,14 @@ pub fn button(
     title: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
+    button_base(id, title)
+        .border_color(rgb(if active { 0x557d9f } else { BORDER }))
+        .bg(rgb(if active { 0x25364a } else { 0x121922 }))
+        .text_color(rgb(if active { 0xe4f2ff } else { TEXT }))
+        .hover(|style| style.bg(rgb(0x30425a)))
+}
+
+fn button_base(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
@@ -19,16 +27,12 @@ pub fn button(
         .py(px(5.0))
         .rounded(px(5.0))
         .border_1()
-        .border_color(rgb(if active { 0x557d9f } else { BORDER }))
-        .bg(rgb(if active { 0x25364a } else { 0x121922 }))
-        .text_color(rgb(if active { 0xe4f2ff } else { TEXT }))
         .text_size(px(12.0))
-        .hover(|style| style.bg(rgb(0x30425a)))
         .child(title.into())
 }
 
 fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
-    button(id, title, false)
+    button_base(id, title)
         .bg(rgb(ACCENT))
         .border_color(rgb(ACCENT))
         .text_color(rgb(0x281d10))

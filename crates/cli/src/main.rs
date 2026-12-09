@@ -262,7 +262,7 @@ fn run(command: Command) -> Result<()> {
                 )
             } else if let Some(document) = edge_document_id {
                 let envelope = EdgePayload::new(&job, document, copies)?;
-                stdout(&serde_json::to_value(envelope)?)
+                stdout(&envelope)
             } else {
                 stdout(
                     &json!({ "status": "dry_run", "format": compiled.format, "payload": job.receipt() }),
@@ -328,7 +328,7 @@ fn diagnostics(items: &[Diagnostic]) -> Result<()> {
     Ok(())
 }
 
-fn stdout(value: &serde_json::Value) -> Result<()> {
+fn stdout(value: &impl serde::Serialize) -> Result<()> {
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, value)?;
     writeln!(stdout)?;

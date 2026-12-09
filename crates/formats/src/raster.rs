@@ -8,6 +8,7 @@ use tiny_skia::{
 
 use crate::{
     Diagnostic, FormatError,
+    ingest::Builder,
     scene::{Item, Rect, Resolved, Scene, dot_scale, text_lines},
 };
 
@@ -96,8 +97,10 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
             draw(&mut overlay, item, transform, dpi, &mut scene.diagnostics)?;
             for (under, over) in canvas
                 .data_mut()
-                .chunks_exact_mut(4)
-                .zip(overlay.data().chunks_exact(4))
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(overlay.data().as_chunks::<4>().0)
             {
                 // Premultiplied black is zero; luminance deficit supplies the inversion alpha.
                 let invert = u16::from(over[3] - over[0]);
@@ -111,7 +114,9 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
     }
     let gray = canvas
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| pixel[0])
         .collect();
     Ok(Canvas {
@@ -250,14 +255,14 @@ fn draw(
             for bar in layout.black {
                 pen.rect(bar, false);
             }
-            if let Some((caption, x, y, size)) = layout.caption {
-                if pen.text(caption, x, y, size, false) {
-                    diagnostics.push(Diagnostic::warning(
-                        "raster_glyph",
-                        &el.id,
-                        "Unsupported caption characters were replaced with '?'.",
-                    ));
-                }
+            if let Some((caption, x, y, size)) = layout.caption
+                && pen.text(caption, x, y, size, false)
+            {
+                diagnostics.push(Diagnostic::warning(
+                    "raster_glyph",
+                    &el.id,
+                    "Unsupported caption characters were replaced with '?'.",
+                ));
             }
         }
         Resolved::Other => match &el.content {
@@ -361,32 +366,54 @@ pub(crate) fn png_bytes(
     Ok(output)
 }
 
-pub(crate) fn read_png(bytes: &[u8]) -> Result<Content, String> {
+pub(crate) fn read_png(
+    bytes: &[u8],
+    builder: &mut Builder,
+    location: &str,
+) -> Result<Content, FormatError> {
+    let format = builder.format;
+    let error = |message: &str| FormatError::parse(format, location, message);
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut reader = decoder.read_info().map_err(|e| error(&e.to_string()))?;
     let info = reader.info();
     if u64::from(info.width) * u64::from(info.height) > MAX_PIXELS as u64 {
-        return Err("embedded PNG exceeds supported dimensions".into());
+        return Err(error("embedded PNG exceeds supported dimensions"));
     }
+    builder.reserve_raster(u64::from(info.width) * u64::from(info.height), location)?;
     let mut data = vec![
         0;
         reader
             .output_buffer_size()
-            .ok_or("invalid PNG dimensions")?
+            .ok_or_else(|| error("invalid PNG dimensions"))?
     ];
-    let info = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+    let info = reader
+        .next_frame(&mut data)
+        .map_err(|e| error(&e.to_string()))?;
     let bytes = &data[..info.buffer_size()];
     use png::ColorType::*;
     let grayscale = match info.color_type {
         Grayscale => bytes.to_vec(),
-        GrayscaleAlpha => bytes.chunks_exact(2).map(|v| alpha(v[0], v[1])).collect(),
-        Rgb => bytes.chunks_exact(3).map(gray).collect(),
-        Rgba => bytes
-            .chunks_exact(4)
-            .map(|v| alpha(gray(v), v[3]))
+        GrayscaleAlpha => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| alpha(v[0], v[1]))
             .collect(),
-        Indexed => return Err("indexed PNG was not expanded".into()),
+        Rgb => bytes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .copied()
+            .map(luminance)
+            .collect(),
+        Rgba => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, a]| alpha(luminance([r, g, b]), a))
+            .collect(),
+        Indexed => return Err(error("indexed PNG was not expanded")),
     };
     Ok(Content::Raster {
         width: info.width,
@@ -395,9 +422,8 @@ pub(crate) fn read_png(bytes: &[u8]) -> Result<Content, String> {
     })
 }
 
-fn gray(rgb: &[u8]) -> u8 {
-    ((u32::from(rgb[0]) * 2126 + u32::from(rgb[1]) * 7152 + u32::from(rgb[2]) * 722 + 5000)
-        / 10_000) as u8
+pub(crate) fn luminance([r, g, b]: [u8; 3]) -> u8 {
+    ((u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722 + 5000) / 10_000) as u8
 }
 
 fn alpha(gray: u8, alpha: u8) -> u8 {

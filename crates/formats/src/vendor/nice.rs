@@ -295,7 +295,7 @@ fn object(
                 .transpose()?;
             let caption =
                 property(configuration, &["HumanReadable", "ShowText"]).is_some_and(is_true);
-            style.add_barcode(builder, value, symbol, module, caption)
+            style.add_barcode(builder, value, symbol, module, caption, layout.dpi)
         }
         "line" | "lineobject" | "rect" | "rectangle" | "box" | "boxobject" | "ellipse"
         | "ellipseobject" => {

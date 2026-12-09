@@ -845,6 +845,7 @@ dependencies = [
  "ir",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

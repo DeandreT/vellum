@@ -334,6 +334,7 @@ fn binary_bitmap<'a>(
         return Err(args.error("unknown TSPL bitmap mode"));
     }
     let reverse = tspl && args.raw(4) == "2";
+    reader.builder.reserve_raster(size as u64 * 8, &location)?;
     let content = from_packed(width, payload, true).map_err(|m| args.error(m))?;
     if tspl && args.raw(4) == "1" {
         reader
@@ -370,8 +371,8 @@ fn binary_bitmap<'a>(
 }
 
 fn epl(reader: &mut DeviceReader<'_>, command: &str, location: &str) -> Result<bool, FormatError> {
-    let (tag, raw) = if command.starts_with("LO") {
-        ("LO", &command[2..])
+    let (tag, raw) = if let Some(arguments) = command.strip_prefix("LO") {
+        ("LO", arguments)
     } else {
         command.split_at_checked(1).unwrap_or((command, ""))
     };
@@ -408,7 +409,7 @@ fn epl(reader: &mut DeviceReader<'_>, command: &str, location: &str) -> Result<b
         }
         "B" => {
             let args = Args::csv(format, location, raw)?;
-            let Some(sym) = symbology(args.raw(3)) else {
+            let Some(sym) = symbology(format, args.raw(3)) else {
                 reader.builder.unsupported(
                     location,
                     format!("Unsupported EPL barcode type '{}'.", args.raw(3)),
@@ -541,7 +542,7 @@ fn tspl(
             )?;
         }
         "BARCODE" => {
-            let Some(sym) = symbology(args.raw(2)) else {
+            let Some(sym) = symbology(InputFormat::Tspl, args.raw(2)) else {
                 reader.builder.unsupported(
                     location,
                     format!("Unsupported TSPL barcode type '{}'.", args.raw(2)),
@@ -760,7 +761,7 @@ fn cpcl(
         }
         "BARCODE" | "B" | "VBARCODE" | "VB" => {
             let args = words(6);
-            let Some(symbology) = symbology(args.raw(0)) else {
+            let Some(symbology) = symbology(format, args.raw(0)) else {
                 reader.builder.unsupported(
                     location,
                     format!("Unsupported CPCL barcode type '{}'.", args.raw(0)),
@@ -773,11 +774,13 @@ fn cpcl(
                 Rotation::None
             };
             let module = args.n(1)?;
-            if matches!(symbology, Symbology::Code39 | Symbology::Itf14) && args.n(2)? != 30.0 {
-                reader
-                    .builder
-                    .unsupported(location, "CPCL wide-to-narrow ratio was normalized.");
-            }
+            check_ratio(
+                reader,
+                location,
+                symbology,
+                module,
+                module * args.n(2)? / 10.0,
+            );
             read_barcode(
                 reader,
                 origin(&args, 4, rotation)?,
@@ -833,6 +836,9 @@ fn cpcl(
             if width.checked_mul(height) != Some(bytes.len()) {
                 return Err(args.error("graphics length mismatch"));
             }
+            reader
+                .builder
+                .reserve_raster(bytes.len() as u64 * 8, location)?;
             let content = from_packed(width, &bytes, false).map_err(|m| args.error(m))?;
             reader.push(
                 origin(&args, 2, Rotation::None)?,
@@ -896,7 +902,12 @@ fn check_ratio(
     narrow: f64,
     wide: f64,
 ) {
-    if matches!(symbology, Symbology::Code39 | Symbology::Itf14) && wide != narrow * 3.0 {
+    let ratio = match symbology {
+        Symbology::Code39 => 2.0,
+        Symbology::Itf14 => 3.0,
+        _ => return,
+    };
+    if wide != narrow * ratio {
         reader
             .builder
             .unsupported(location, "Wide-to-narrow ratio was normalized.");

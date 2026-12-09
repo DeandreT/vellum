@@ -78,6 +78,7 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
     let mut position = 0;
     let mut size = (30.0, None);
     let mut module = 2.0;
+    let mut wide_ratio = 3.0;
     let mut bar_height = 100.0;
     let mut default_rotation = Rotation::None;
     let mut home = (0.0, 0.0);
@@ -299,6 +300,7 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
             }
             b"^BY" => {
                 module = num(0, 2.0)?;
+                wide_ratio = num(1, 3.0)?;
                 bar_height = num(2, bar_height)?;
                 if !matches!(param(1), "" | "2" | "2.0" | "3" | "3.0") {
                     reader.builder.unsupported(
@@ -339,8 +341,24 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                         (Symbology::DataMatrix, num(1, 3.0)?, 0.0, false, param(6))
                     }
                     b"^B3" => {
-                        if param(1) == "Y" || param(4) == "Y" {
-                            reader.builder.unsupported(&label, "Optional Code 39 check character or above-barcode caption was not retained.");
+                        if param(1) == "Y" {
+                            field.unsupported = true;
+                            reader.builder.unsupported(
+                                &label,
+                                "Code 39 with a device-generated check character was omitted.",
+                            );
+                        }
+                        if param(4) == "Y" {
+                            reader.builder.unsupported(
+                                &label,
+                                "Above-barcode caption was normalized to below the barcode.",
+                            );
+                        }
+                        if wide_ratio != 2.0 {
+                            reader.builder.unsupported(
+                                &label,
+                                "Code 39 wide-to-narrow ratio was normalized to 2:1.",
+                            );
                         }
                         (
                             Symbology::Code39,
@@ -411,6 +429,7 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                 {
                     return Err(reader.builder.error(&label, "invalid graphic dimensions"));
                 }
+                reader.builder.reserve_raster(size as u64 * 8, &label)?;
                 let payload = graphic(data, size as usize, stride as usize)
                     .map_err(|m| reader.builder.error(&label, m))?;
                 field.graphic = Some(
@@ -643,7 +662,9 @@ pub(super) fn hex_bytes(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if !data.len().is_multiple_of(2) {
         return Err("odd hex byte count");
     }
-    data.chunks_exact(2)
+    data.as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| match (nibble(pair[0]), nibble(pair[1])) {
             (Some(hi), Some(lo)) => Ok(hi * 16 + lo),
             _ => Err("invalid hex digit"),

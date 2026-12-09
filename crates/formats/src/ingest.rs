@@ -43,6 +43,7 @@ pub(crate) struct Builder {
     pub format: InputFormat,
     pub template: Template,
     pub diagnostics: Vec<Diagnostic>,
+    retained_pixels: u64,
 }
 
 impl Builder {
@@ -66,7 +67,22 @@ impl Builder {
             format,
             template,
             diagnostics: Vec::new(),
+            retained_pixels: 0,
         })
+    }
+
+    /// Reserve space before expanding a compressed or packed image.
+    pub fn reserve_raster(
+        &mut self,
+        pixels: u64,
+        location: impl ToString,
+    ) -> Result<(), FormatError> {
+        let remaining = ir::MAX_RETAINED_PIXELS as u64 - self.retained_pixels;
+        if pixels > remaining {
+            return Err(self.error(location, "total decoded raster pixel limit exceeded"));
+        }
+        self.retained_pixels += pixels;
+        Ok(())
     }
 
     pub fn push(&mut self, bounds: Bounds, content: Content) -> &mut Element {
@@ -212,5 +228,24 @@ impl Affine {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_repeated_raster_expansion_before_allocating() {
+        let mut builder = Builder::new(InputFormat::Pdf, "test", 50.0, 50.0).unwrap();
+        let pixels = ir::MAX_RETAINED_PIXELS as u64;
+        builder.reserve_raster(pixels / 2, "first").unwrap();
+        builder.reserve_raster(pixels / 2, "second").unwrap();
+        let error = builder.reserve_raster(1, "third").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("total decoded raster pixel limit")
+        );
     }
 }

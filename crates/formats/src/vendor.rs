@@ -327,6 +327,7 @@ impl ObjectStyle {
         symbol: &str,
         module: Option<f64>,
         caption: bool,
+        dpi: Dpi,
     ) -> Result<(), FormatError> {
         let Some(symbology) = vendor_symbology(symbol) else {
             builder.unsupported(
@@ -356,8 +357,16 @@ impl ObjectStyle {
             } else {
                 width
             };
-            width.min(height).min(0.5)
+            let scale = crate::scene::dot_scale(dpi);
+            (width.min(height).min(0.5) * scale + 0.000_001).floor() / scale
         });
+        if module <= 0.0 {
+            builder.unsupported(
+                &self.name,
+                "The barcode cannot fit even one-dot modules at the import DPI.",
+            );
+            return Ok(());
+        }
         if self.w <= 0.0 {
             self.w = measured.map_or(40.0, |(w, _)| w * module);
         }
@@ -430,7 +439,7 @@ fn vendor_symbology(symbol: &str) -> Option<Symbology> {
         }
         "gs1128" | "ean128" | "ucc128" => Some(Symbology::Gs1128),
         "code39" | "code3of9" | "39" => Some(Symbology::Code39),
-        "itf14" | "i2of5" | "interleaved2of5" => Some(Symbology::Itf14),
+        "itf14" | "interleaved2of5gtin14" => Some(Symbology::Itf14),
         "ean13" => Some(Symbology::Ean13),
         "ean8" => Some(Symbology::Ean8),
         "upca" => Some(Symbology::Upca),

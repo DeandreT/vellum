@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "SKU and lot pallet label",
-  "stock": { "width": 101.6, "height": 76.2, "gap": 2.5 },
+  "stock": { "width": 101.6, "height": 152.4, "gap": 2.5 },
   "variables": {
     "gtin": { "kind": "text", "default": { "type": "text", "value": "09506000134352" } },
     "lot": { "kind": "text", "default": { "type": "text", "value": "L7A" } },
@@ -16,13 +16,16 @@
         { "kind": "literal", "value": "LOT " }, { "kind": "field", "value": "lot" },
         { "kind": "literal", "value": "   EXP " }, { "kind": "field", "value": "expiry" }
       ] }, "style": { "size": 3 } } },
-    { "id": "lot-barcode", "bounds": { "x": 5, "y": 33, "width": 91.6, "height": 36 },
+    { "id": "gtin-barcode", "bounds": { "x": 5, "y": 33, "width": 91.6, "height": 36 },
       "content": { "kind": "barcode", "value": { "kind": "gs1", "value": [
-        { "ai": "01", "input": { "kind": "field", "value": "gtin" } },
-        { "ai": "10", "input": { "kind": "field", "value": "lot" } },
+        { "ai": "01", "input": { "kind": "field", "value": "gtin" } }
+      ] }, "style": { "symbology": "gs1128", "module": 0.5, "human_readable": true } } },
+    { "id": "lot-barcode", "bounds": { "x": 5, "y": 80, "width": 91.6, "height": 36 },
+      "content": { "kind": "barcode", "value": { "kind": "gs1", "value": [
         { "ai": "17", "input": { "kind": "format", "value": {
           "input": { "kind": "field", "value": "expiry" }, "filters": [{ "kind": "date_yy_mm_dd" }]
-        } } }
-      ] }, "style": { "symbology": "gs1128", "module": 0.35, "human_readable": true } } }
+        } } },
+        { "ai": "10", "input": { "kind": "field", "value": "lot" } }
+      ] }, "style": { "symbology": "gs1128", "module": 0.5, "human_readable": true } } }
   ]
 }

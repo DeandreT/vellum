@@ -42,7 +42,9 @@ pub(crate) fn export(scene: &Scene<'_>, html: bool) -> Result<Vec<u8>, FormatErr
         let el = item.element;
         let w = el.bounds.width.mm();
         let h = el.bounds.height.mm();
-        let fill = if el.ink == Ink::White || el.reverse {
+        let fill = if el.reverse
+            || el.ink == Ink::White && !matches!(item.resolved, Resolved::Barcode { .. })
+        {
             "white"
         } else {
             "black"

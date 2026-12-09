@@ -147,7 +147,7 @@ fn snap_axis(
                 for from in moving {
                     let adjustment = target - (from + delta);
                     if adjustment.abs() <= tolerance.mm()
-                        && best.is_none_or(|entry| adjustment.abs() < entry.0.abs())
+                        && best.is_none_or(|entry| adjustment.abs() < entry.0.abs() - 0.000_000_5)
                     {
                         best = Some((adjustment, target, *element));
                     }

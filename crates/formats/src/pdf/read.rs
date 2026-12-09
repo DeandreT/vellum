@@ -271,6 +271,7 @@ struct Graphics {
     stroke: Ink,
     width: f64,
     reverse: bool,
+    text: TextStyle,
 }
 
 impl Default for Graphics {
@@ -281,6 +282,7 @@ impl Default for Graphics {
             stroke: Ink::Black,
             width: 1.0,
             reverse: false,
+            text: TextStyle::default(),
         }
     }
 }
@@ -288,6 +290,10 @@ impl Default for Graphics {
 struct Text {
     matrix: Affine,
     line: Affine,
+}
+
+#[derive(Clone)]
+struct TextStyle {
     font: Vec<u8>,
     size: f64,
     leading: f64,
@@ -298,6 +304,13 @@ impl Default for Text {
         Self {
             matrix: Affine::IDENTITY,
             line: Affine::IDENTITY,
+        }
+    }
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
             font: Vec::new(),
             size: 12.0,
             leading: 0.0,
@@ -319,7 +332,7 @@ struct Reader<'a, 'b> {
     seen: BTreeSet<String>,
 }
 
-impl Reader<'_, '_> {
+impl<'b> Reader<'_, 'b> {
     fn read(&mut self, operations: Vec<Operation>) -> Result<(), FormatError> {
         for op in &operations {
             let args = op.operands.as_slice();
@@ -446,8 +459,8 @@ impl Reader<'_, '_> {
                     let [font, size] = args else {
                         return Err(invalid());
                     };
-                    self.text.font = font.as_name().map_err(|_| invalid())?.to_vec();
-                    self.text.size = number(size).ok_or_else(invalid)?;
+                    self.graphics.text.font = font.as_name().map_err(|_| invalid())?.to_vec();
+                    self.graphics.text.size = number(size).ok_or_else(invalid)?;
                 }
                 "Tm" => {
                     self.text.matrix = affine(nums(args).ok_or_else(invalid)?);
@@ -456,18 +469,18 @@ impl Reader<'_, '_> {
                 "Td" | "TD" => {
                     let [x, y] = nums(args).ok_or_else(invalid)?;
                     if tag == "TD" {
-                        self.text.leading = -y;
+                        self.graphics.text.leading = -y;
                     }
                     self.move_line(x, y);
                 }
                 "TL" => {
                     let [leading] = nums(args).ok_or_else(invalid)?;
-                    self.text.leading = leading;
+                    self.graphics.text.leading = leading;
                 }
-                "T*" => self.move_line(0.0, -self.text.leading),
+                "T*" => self.move_line(0.0, -self.graphics.text.leading),
                 "Tj" | "'" | "\"" => {
                     if tag != "Tj" {
-                        self.move_line(0.0, -self.text.leading);
+                        self.move_line(0.0, -self.graphics.text.leading);
                     }
                     if tag == "\"" {
                         self.warn_once(tag, "Custom text spacing was approximated.");
@@ -487,7 +500,8 @@ impl Reader<'_, '_> {
                         match item {
                             Object::String(bytes, _) => self.show(bytes)?,
                             _ => self.advance(
-                                -number(item).ok_or_else(invalid)? / 1000.0 * self.text.size,
+                                -number(item).ok_or_else(invalid)? / 1000.0
+                                    * self.graphics.text.size,
                             ),
                         }
                     }
@@ -514,7 +528,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn resource(&self, class: &[u8], name: &[u8]) -> Option<&Object> {
+    fn resource(&self, class: &[u8], name: &[u8]) -> Option<&'b Object> {
         self.resources?
             .get_deref(class, self.doc)
             .ok()?
@@ -577,7 +591,7 @@ impl Reader<'_, '_> {
         if bytes.is_empty() {
             return Ok(());
         }
-        let font = self.fonts.get(&self.text.font).copied();
+        let font = self.fonts.get(&self.graphics.text.font).copied();
         let name = font
             .and_then(|f| f.get(b"BaseFont").ok())
             .and_then(|v| v.as_name().ok())
@@ -605,15 +619,16 @@ impl Reader<'_, '_> {
             );
             return Ok(());
         };
-        let size = self.text.size * baseline.c.hypot(baseline.d);
+        let font_size = self.graphics.text.size;
+        let size = font_size * baseline.c.hypot(baseline.d);
         if size <= 0.0 {
             return Ok(());
         }
-        let (x, y) = baseline.apply(0.0, self.text.size);
+        let (x, y) = baseline.apply(0.0, font_size);
         let mut style = text_style(size)?;
         style.bold = name.windows(4).any(|w| w == b"Bold");
         let width = text_width(&text, size);
-        let advance = text.chars().count() as f64 * self.text.size * 0.6;
+        let advance = text.chars().count() as f64 * font_size * 0.6;
         let el = self.builder.push(
             bounds(x, y, width, size * 1.2)?,
             Content::Text { text, style },
@@ -663,6 +678,8 @@ impl Reader<'_, '_> {
             self.warn_once("Do image", "Only 8-bit gray or RGB images with orthogonal transforms are reconstructed; forms and masks are unsupported.");
             return Ok(());
         };
+        self.builder
+            .reserve_raster((w * h) as u64, String::from_utf8_lossy(name))?;
         let limit = (w * h) as usize * channels;
         let grayscale = match stream_bytes(stream, limit) {
             Ok(bytes) if bytes.len() == limit => {
@@ -670,13 +687,11 @@ impl Reader<'_, '_> {
                     bytes
                 } else {
                     bytes
-                        .chunks_exact(3)
-                        .map(|p| {
-                            ((u32::from(p[0]) * 2126
-                                + u32::from(p[1]) * 7152
-                                + u32::from(p[2]) * 722)
-                                / 10_000) as u8
-                        })
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(crate::raster::luminance)
                         .collect()
                 }
             }
@@ -698,11 +713,11 @@ impl Reader<'_, '_> {
         );
         el.rotation = rotation;
         el.reverse = self.graphics.reverse;
-        if el.reverse {
-            if let Content::Raster { grayscale, .. } = &mut el.content {
-                for pixel in grayscale {
-                    *pixel = 255 - *pixel;
-                }
+        if el.reverse
+            && let Content::Raster { grayscale, .. } = &mut el.content
+        {
+            for pixel in grayscale {
+                *pixel = 255 - *pixel;
             }
         }
         Ok(())

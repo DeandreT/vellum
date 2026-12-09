@@ -153,7 +153,7 @@ fn property<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
                 .filter_map(|item| item.split_once(':'))
                 .filter(|(name, _)| name.trim() == key)
                 .map(|(_, value)| value.trim())
-                .last()
+                .next_back()
         })
         .or_else(|| node.attribute(key))
 }
@@ -414,16 +414,36 @@ fn visit(
             let bytes = STANDARD
                 .decode(uri)
                 .map_err(|e| builder.error(location, e))?;
-            let content = read_png(&bytes).map_err(|e| builder.error(location, e))?;
-            let el = builder.push(
-                place(
-                    number("x", 0.0)?,
-                    number("y", 0.0)?,
-                    number("width", 0.0)?,
-                    number("height", 0.0)?,
-                )?,
-                content,
-            );
+            let (mut x, mut y) = (number("x", 0.0)?, number("y", 0.0)?);
+            let (mut w, mut h) = (number("width", 0.0)?, number("height", 0.0)?);
+            if w <= 0.0 || h <= 0.0 {
+                builder.warn(
+                    "svg_empty_image",
+                    location,
+                    "Empty image viewport was omitted.",
+                );
+                return Ok(());
+            }
+            let content = read_png(&bytes, builder, location)?;
+            let aspect = node
+                .attribute("preserveAspectRatio")
+                .unwrap_or("xMidYMid meet");
+            if aspect != "none"
+                && let Content::Raster { width, height, .. } = &content
+            {
+                if !matches!(aspect, "xMidYMid" | "xMidYMid meet") {
+                    builder.unsupported(
+                        location,
+                        "Image preserveAspectRatio variant approximated with xMidYMid meet.",
+                    );
+                }
+                let scale = (w / f64::from(*width)).min(h / f64::from(*height));
+                let (fitted_w, fitted_h) = (f64::from(*width) * scale, f64::from(*height) * scale);
+                x += (w - fitted_w) / 2.0;
+                y += (h - fitted_h) / 2.0;
+                (w, h) = (fitted_w, fitted_h);
+            }
+            let el = builder.push(place(x, y, w, h)?, content);
             el.rotation = rotation;
             el
         }

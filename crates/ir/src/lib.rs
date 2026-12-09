@@ -17,6 +17,7 @@ pub use values::{
 
 pub const SCHEMA_VERSION: u16 = 1;
 pub const MAX_PIXELS: usize = 16_000_000;
+pub const MAX_RETAINED_PIXELS: usize = MAX_PIXELS;
 
 #[derive(Debug, Error)]
 pub enum Invalid {
@@ -32,6 +33,8 @@ pub enum Invalid {
     ElementId(String),
     #[error("invalid geometry for element {0}")]
     Geometry(String),
+    #[error("template exceeds the total retained raster pixel limit")]
+    RasterBudget,
     #[error("invalid variable declaration: {0}")]
     Variable(String),
     #[error("element {element} references undeclared field {field}")]
@@ -362,6 +365,7 @@ impl Template {
             }
         }
         let mut ids = BTreeSet::new();
+        let mut retained_pixels = 0;
         for element in &self.elements {
             if element.id.trim().is_empty() || !ids.insert(&element.id) {
                 return Err(Invalid::ElementId(element.id.clone()));
@@ -371,6 +375,12 @@ impl Template {
                 || !element.content.valid()
             {
                 return Err(Invalid::Geometry(element.id.clone()));
+            }
+            if let Content::Raster { grayscale, .. } = &element.content {
+                retained_pixels += grayscale.len();
+                if retained_pixels > MAX_RETAINED_PIXELS {
+                    return Err(Invalid::RasterBudget);
+                }
             }
             if let Some(expression) = element.content.expression() {
                 let mut unknown = None;

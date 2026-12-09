@@ -9,27 +9,24 @@ const SET_B: char = 'Ɓ';
 const SET_C: char = 'Ć';
 const FNC1: char = 'Ź';
 
-type Linear = (Vec<u8>, [usize; 4], String);
-
-pub(super) fn encode(symbology: Symbology, data: &str) -> Result<Linear, BarcodeError> {
+pub(super) fn encode(symbology: Symbology, data: &str) -> Result<(Vec<u8>, String), BarcodeError> {
     let invalid = |reason| BarcodeError::Invalid { symbology, reason };
-    let default_quiet = [0, 10, 0, 10];
-    let (bars, quiet, hri) = match symbology {
-        Symbology::Code128 => (code128(data, false)?, default_quiet, data.to_owned()),
+    let (bars, hri) = match symbology {
+        Symbology::Code128 => (code128(data, false)?, data.to_owned()),
         Symbology::Gs1128 => {
             let gs1 = Gs1Data::parse_hri(data)?;
             let wire = gs1.wire();
             if wire.len() > 48 {
                 return Err(invalid("GS1-128 maximum data length exceeded"));
             }
-            (code128(&wire, true)?, default_quiet, gs1.hri())
+            (code128(&wire, true)?, gs1.hri())
         }
         Symbology::Code39 => {
             if data.contains('*') {
                 return Err(invalid("asterisk is reserved for start and stop"));
             }
             let code = Code39::new(data).map_err(|_| invalid("expected Code 39 characters"))?;
-            (code.encode(), default_quiet, data.to_owned())
+            (code.encode(), data.to_owned())
         }
         Symbology::Itf14 | Symbology::Ean13 | Symbology::Ean8 | Symbology::Upca => {
             let length = match symbology {
@@ -40,24 +37,17 @@ pub(super) fn encode(symbology: Symbology, data: &str) -> Result<Linear, Barcode
             };
             let gtin = validate_gtin(data, length)
                 .ok_or_else(|| invalid("incorrect digit count or check digit"))?;
-            let (bars, quiet) = match symbology {
-                Symbology::Itf14 => (Ok(itf14(&gtin)), default_quiet),
-                Symbology::Ean13 => (EAN13::new(&gtin).map(|v| v.encode()), [0, 7, 0, 11]),
-                Symbology::Ean8 => (EAN8::new(&gtin).map(|v| v.encode()), [0, 7, 0, 7]),
-                _ => (
-                    EAN13::new(format!("0{gtin}")).map(|v| v.encode()),
-                    [0, 9, 0, 9],
-                ),
+            let bars = match symbology {
+                Symbology::Itf14 => Ok(itf14(&gtin)),
+                Symbology::Ean13 => EAN13::new(&gtin).map(|v| v.encode()),
+                Symbology::Ean8 => EAN8::new(&gtin).map(|v| v.encode()),
+                _ => EAN13::new(format!("0{gtin}")).map(|v| v.encode()),
             };
-            (
-                bars.map_err(|_| invalid("cannot encode GTIN"))?,
-                quiet,
-                gtin,
-            )
+            (bars.map_err(|_| invalid("cannot encode GTIN"))?, gtin)
         }
         _ => return Err(invalid("not a linear symbology")),
     };
-    Ok((bars, quiet, hri))
+    Ok((bars, hri))
 }
 
 fn itf14(gtin: &str) -> Vec<u8> {
@@ -76,7 +66,7 @@ fn itf14(gtin: &str) -> Vec<u8> {
         [1, 3, 1, 3, 1],
     ];
     let mut modules = vec![1, 0, 1, 0];
-    for pair in gtin.as_bytes().chunks_exact(2) {
+    for pair in gtin.as_bytes().as_chunks::<2>().0 {
         let black = WIDTHS[usize::from(pair[0] - b'0')];
         let white = WIDTHS[usize::from(pair[1] - b'0')];
         for (black, white) in black.into_iter().zip(white) {

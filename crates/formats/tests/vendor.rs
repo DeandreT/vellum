@@ -146,6 +146,39 @@ fn glabels_imports_xml_and_gzip_with_text_and_geometry() {
 }
 
 #[test]
+fn glabels_keeps_line_breaks_and_uses_fitting_modules_without_changing_checksum_semantics() {
+    let source = br#"<Glabels-document>
+     <Template><Label-rectangle id="0" width="100mm" height="60mm"/></Template>
+     <Objects id="0" rotate="False">
+       <Object-text x="4mm" y="4mm" w="50mm" h="12mm" a0="1.0" a1="0" a2="0" a3="1" a4="0" a5="0" shadow="False"><Span>Dock<NL/>Seven</Span></Object-text>
+       <Object-barcode id="retail" x="4mm" y="20mm" w="36mm" h="20mm" style="EAN-13" data="4006381333931"/>
+       <Object-barcode id="checksummed" x="45mm" y="20mm" w="50mm" h="20mm" style="Code39" data="DOCK" checksum="True"/>
+     </Objects></Glabels-document>"#;
+    let doc = import(InputFormat::Glabels, source, &ImportOptions::default()).unwrap();
+    assert_eq!(doc.template.elements.len(), 2);
+    assert!(
+        matches!(&doc.template.elements[0].content, Content::Text { text, .. } if text == "Dock\nSeven")
+    );
+    assert!(
+        doc.diagnostics
+            .iter()
+            .all(|d| !d.message.contains("affine"))
+    );
+    assert!(
+        doc.diagnostics
+            .iter()
+            .any(|d| d.location == "checksummed" && d.severity == Severity::Unsupported)
+    );
+    formats::compile(
+        &doc.template,
+        &ir::Record::new(),
+        formats::OutputFormat::Png,
+        Default::default(),
+    )
+    .unwrap();
+}
+
+#[test]
 fn nicelabel_reads_standard_objects_and_switches_to_requested_capture() {
     let source = r#"<LabelDefinition><Label name="SKU stock"><Size Width="100000" Height="45000"/>
       <Variables><Variable><Name>lot</Name><DataType>Text</DataType><DefaultValue>LOT77</DefaultValue></Variable>

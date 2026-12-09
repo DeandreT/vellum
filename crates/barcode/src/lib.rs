@@ -73,12 +73,24 @@ impl Modules {
     }
 }
 
+/// Top, right, bottom and left quiet zones, independent of the payload.
+pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
+    match symbology {
+        Symbology::Qr => [4; 4],
+        Symbology::DataMatrix => [1; 4],
+        Symbology::Ean13 => [0, 7, 0, 11],
+        Symbology::Ean8 => [0, 7, 0, 7],
+        Symbology::Upca => [0, 9, 0, 9],
+        _ => [0, 10, 0, 10],
+    }
+}
+
 pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError> {
     let invalid = |reason| BarcodeError::Invalid { symbology, reason };
     if data.is_empty() || data.len() > 4096 {
         return Err(invalid("empty payload or capacity exceeded"));
     }
-    let (width, height, bits, quiet, hri) = match symbology {
+    let (width, height, bits, hri) = match symbology {
         Symbology::Qr => {
             let code = if data.is_ascii() {
                 QrCode::encode_text(data, QrCodeEcc::Medium)
@@ -95,7 +107,7 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
             for y in 0..size {
                 bits.extend((0..size).map(|x| code.get_module(x, y)));
             }
-            (size as usize, size as usize, bits, [4; 4], data.to_owned())
+            (size as usize, size as usize, bits, data.to_owned())
         }
         Symbology::DataMatrix => {
             let matrix = DataMatrixBuilder::new()
@@ -107,17 +119,15 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
                 image.width(),
                 image.height(),
                 image.bits().to_vec(),
-                [1; 4],
                 data.to_owned(),
             )
         }
         _ => {
-            let (data, quiet, hri) = linear::encode(symbology, data)?;
+            let (data, hri) = linear::encode(symbology, data)?;
             (
                 data.len(),
                 1,
                 data.into_iter().map(|bit| bit != 0).collect(),
-                quiet,
                 hri,
             )
         }
@@ -126,7 +136,7 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
         width,
         height,
         bits,
-        quiet,
+        quiet: quiet_zones(symbology),
         hri,
     })
 }

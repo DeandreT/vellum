@@ -195,23 +195,18 @@ impl DeviceReader<'_> {
         } else {
             0.0
         };
-        let (left, top, width, height) = match &value {
+        let [top, right, bottom, left] = barcode::quiet_zones(style.symbology);
+        let (width, height) = match &value {
             Expr::Literal(text) => {
                 let modules = barcode::encode(style.symbology, text)
                     .map_err(|e| self.builder.error(location, e))?;
-                let [top, right, bottom, left] = modules.quiet();
                 let width = (modules.width() + right + left) as f64 * style.module;
                 let h = if matrix {
                     (modules.height() + top + bottom) as f64 * style.module
                 } else {
                     style.height + bearer
                 };
-                (
-                    left as f64 * style.module,
-                    top as f64 * style.module,
-                    width,
-                    h + hri,
-                )
+                (width, h + hri)
             }
             _ => {
                 let width = self.builder.template.stock.width.mm() * dot_scale(self.dpi);
@@ -223,19 +218,10 @@ impl DeviceReader<'_> {
                 } else {
                     style.height + bearer + hri
                 };
-                (
-                    if matrix {
-                        style.module * 4.0
-                    } else {
-                        style.module * 10.0
-                    },
-                    0.0,
-                    size,
-                    height,
-                )
+                (size, height)
             }
         };
-        origin = origin.translate(-left, -top);
+        origin = origin.translate(-(left as f64) * style.module, -(top as f64) * style.module);
         if origin.x < 0.0 || origin.y < 0.0 {
             self.builder.warn(
                 "quiet_zone",
@@ -327,22 +313,27 @@ impl DeviceReader<'_> {
     }
 }
 
-fn symbology(raw: &str) -> Option<Symbology> {
+fn symbology(format: InputFormat, raw: &str) -> Option<Symbology> {
     match raw
         .trim()
         .to_ascii_lowercase()
         .replace(['-', '_', ' '], "")
         .as_str()
     {
-        "128" | "1" | "1a" | "1b" | "1c" | "code128" => Some(Symbology::Code128),
-        "gs1128" | "ean128" | "ucc128" | "128m" => Some(Symbology::Gs1128),
-        "39" | "3" | "code39" | "code3of9" => Some(Symbology::Code39),
-        "itf14" | "i2of5" | "i2of5c" | "25" | "2" | "i2of5c14" => Some(Symbology::Itf14),
-        "ean13" | "e30" => Some(Symbology::Ean13),
-        "ean8" | "e80" => Some(Symbology::Ean8),
-        "upca" | "ua0" | "upc" => Some(Symbology::Upca),
+        "128" | "code128" => Some(Symbology::Code128),
+        "gs1128" | "ean128" | "ucc128" => Some(Symbology::Gs1128),
+        "39" | "code39" | "code3of9" => Some(Symbology::Code39),
+        "itf14" | "i2of5c14" => Some(Symbology::Itf14),
+        "ean13" => Some(Symbology::Ean13),
+        "ean8" => Some(Symbology::Ean8),
+        "upca" | "upc" => Some(Symbology::Upca),
         "qr" | "qrcode" => Some(Symbology::Qr),
         "dm" | "dmatrix" | "datamatrix" => Some(Symbology::DataMatrix),
+        "1" | "1a" | "1b" | "1c" if format == InputFormat::Epl => Some(Symbology::Code128),
+        "3" if format == InputFormat::Epl => Some(Symbology::Code39),
+        "e30" if format == InputFormat::Epl => Some(Symbology::Ean13),
+        "e80" if format == InputFormat::Epl => Some(Symbology::Ean8),
+        "ua0" if format == InputFormat::Epl => Some(Symbology::Upca),
         _ => None,
     }
 }

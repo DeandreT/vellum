@@ -123,7 +123,76 @@ fn svg_reconstructs_editable_text_vectors_and_inline_raster_without_network() {
                 .iter()
                 .any(|el| el.content == miniature.elements[0].content)
         );
+        if source == InputFormat::Svg {
+            let svg = String::from_utf8(rendered.bytes).unwrap();
+            let svg = svg.replace(" preserveAspectRatio=\"none\"", "");
+            let fit = import(InputFormat::Svg, svg.as_bytes(), &options).unwrap();
+            let el = fit
+                .template
+                .elements
+                .iter()
+                .find(|el| matches!(el.content, Content::Raster { .. }))
+                .unwrap();
+            assert_eq!(
+                el.bounds.height.mm(),
+                miniature.elements[0].bounds.height.mm()
+            );
+            assert_eq!(el.bounds.width, el.bounds.height);
+            assert!(el.bounds.x > miniature.elements[0].bounds.x);
+        }
     }
+}
+
+#[test]
+fn pdf_q_restores_text_parameters_without_restoring_text_position() {
+    let mut template = Template::from_json(CARTON).unwrap();
+    template.elements.clear();
+    let rendered = compile(
+        &template,
+        &Record::new(),
+        OutputFormat::Pdf,
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let mut pdf = lopdf::Document::load_mem(&rendered.bytes).unwrap();
+    let page = pdf.get_pages()[&1];
+    let content = pdf.add_object(lopdf::Stream::new(
+        lopdf::Dictionary::new(),
+        b"BT /F0 8 Tf 1 0 0 1 30 380 Tm (Small) Tj q /F0 24 Tf (large) Tj Q (small again) Tj ET"
+            .to_vec(),
+    ));
+    pdf.get_object_mut(page)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("Contents", content);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    let recovered = import(InputFormat::Pdf, &bytes, &ImportOptions::default()).unwrap();
+    let [small, large, after] = recovered.template.elements.as_slice() else {
+        panic!("expected three text runs");
+    };
+    let Content::Text {
+        style: small_style, ..
+    } = &small.content
+    else {
+        panic!("expected PDF text");
+    };
+    let Content::Text {
+        style: large_style, ..
+    } = &large.content
+    else {
+        panic!("expected PDF text");
+    };
+    let Content::Text {
+        style: after_style, ..
+    } = &after.content
+    else {
+        panic!("expected PDF text");
+    };
+    assert_eq!(small_style.size, after_style.size);
+    assert!(large_style.size > after_style.size);
+    assert!(after.bounds.x > large.bounds.x && large.bounds.x > small.bounds.x);
 }
 
 #[test]

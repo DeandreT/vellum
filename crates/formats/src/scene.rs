@@ -1,6 +1,6 @@
 use barcode::{Modules, encode};
 use expr::Bindings;
-use ir::{Align, Content, Dpi, Element, Record, Rotation, Symbology, Template, TextStyle, Unit};
+use ir::{Align, Content, Dpi, Element, Record, Rotation, Symbology, Template, TextStyle};
 
 use crate::{Diagnostic, FormatError, OutputFormat};
 
@@ -10,6 +10,32 @@ pub(crate) struct Rect {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+}
+
+impl Rect {
+    pub fn on_page(self, element: &Element) -> Self {
+        let b = element.bounds;
+        let (x, y, w, h) = (self.x, self.y, self.w, self.h);
+        let (x, y, w, h) = match element.rotation {
+            Rotation::None => (x, y, w, h),
+            Rotation::Degree90 => (-y - h, x, h, w),
+            Rotation::Degree180 => (-x - w, -y - h, w, h),
+            Rotation::Degree270 => (y, -x - w, h, w),
+        };
+        Self {
+            x: x + b.x.mm(),
+            y: y + b.y.mm(),
+            w,
+            h,
+        }
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
 }
 
 pub(crate) enum Resolved {
@@ -114,21 +140,18 @@ impl<'a> Scene<'a> {
 }
 
 fn outside_page(element: &Element, width: f64, height: f64) -> bool {
-    let bounds = element.bounds;
-    let (x, y, w, h) = (
-        bounds.x.mm(),
-        bounds.y.mm(),
-        bounds.width.mm(),
-        bounds.height.mm(),
-    );
-    let (l, t, r, b) = match element.rotation {
-        Rotation::None => (x, y, x + w, y + h),
-        Rotation::Degree90 => (x - h, y, x, y + w),
-        Rotation::Degree180 => (x - w, y - h, x, y),
-        Rotation::Degree270 => (x, y - w, x + h, y),
-    };
+    let Rect { x, y, w, h } = local_bounds(element).on_page(element);
     let slack = 0.000_01;
-    l < -slack || t < -slack || r > width + slack || b > height + slack
+    x < -slack || y < -slack || x + w > width + slack || y + h > height + slack
+}
+
+fn local_bounds(el: &Element) -> Rect {
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        w: el.bounds.width.mm(),
+        h: el.bounds.height.mm(),
+    }
 }
 
 pub(crate) struct BarcodeLayout<'a> {
@@ -138,6 +161,37 @@ pub(crate) struct BarcodeLayout<'a> {
 }
 
 impl Item<'_> {
+    pub fn paint_bounds(&self) -> Rect {
+        let el = self.element;
+        let mut rect = local_bounds(el);
+        let stroke = match &el.content {
+            Content::Line { end, stroke } => {
+                rect.x = end.x.mm().min(0.0);
+                rect.y = end.y.mm().min(0.0);
+                rect.w = end.x.mm().abs();
+                rect.h = end.y.mm().abs();
+                stroke.mm()
+            }
+            Content::Rectangle { style }
+            | Content::Ellipse { style }
+            | Content::Vector { style, .. } => style.stroke.mm(),
+            _ => 0.0,
+        };
+        if let Resolved::Text(text, style) = &self.resolved {
+            for (line, x, baseline) in text_lines(text, *style, el.bounds.width.mm()) {
+                let right = (rect.x + rect.w).max(x + estimate_width(&line, style.size.mm()));
+                rect.x = rect.x.min(x);
+                rect.w = right - rect.x;
+                rect.h = rect.h.max(baseline);
+            }
+        }
+        rect.x -= stroke / 2.0;
+        rect.y -= stroke / 2.0;
+        rect.w += stroke;
+        rect.h += stroke;
+        rect.on_page(el)
+    }
+
     pub fn barcode(&self, dpi: Option<Dpi>) -> Result<BarcodeLayout<'_>, FormatError> {
         let Resolved::Barcode { modules, .. } = &self.resolved else {
             return Err(FormatError::render(&self.element.id, "not a barcode"));
@@ -159,7 +213,8 @@ impl Item<'_> {
             }
             module = 25.4 * f64::from(dots) / f64::from(dpi.get());
         }
-        let [top, right, bottom, left] = modules.quiet().map(|n| n as f64 * module);
+        let [qt, qr, qb, ql] = modules.quiet();
+        let [top, right, bottom, left] = [qt, qr, qb, ql].map(|n| n as f64 * module);
         let bounds = self.element.bounds;
         let width = modules.width() as f64 * module + left + right;
         let linear = modules.height() == 1;
@@ -180,8 +235,10 @@ impl Item<'_> {
         } else {
             modules.height() as f64 * module + top + bottom + hri_space
         };
-        // Imports round dots into nanometres. Allow that rounding at exactly fitting edges.
-        let slack = 0.000_01;
+        // A stored module and its enclosing bounds are independently rounded.
+        // Account for up to half a nanometre per module plus the bound itself.
+        let longest_axis = (modules.width() + ql + qr).max(modules.height() + qt + qb);
+        let slack = (longest_axis as f64 + 1.0) * 0.000_000_5 + f64::EPSILON;
         if width > bounds.width.mm() + slack
             || height > bounds.height.mm() + slack
             || bar_height <= 0.0
@@ -272,8 +329,5 @@ pub(crate) fn text_lines(
 }
 
 pub(crate) fn dot_scale(dpi: Dpi) -> f64 {
-    ir::Length::new(1.0, Unit::In)
-        .map_or(25.4, ir::Length::mm)
-        .recip()
-        * f64::from(dpi.get())
+    f64::from(dpi.get()) / 25.4
 }

@@ -3,7 +3,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    fs::OpenOptions,
+    fs::{FileType, OpenOptions},
     io::{self, Write},
     net::{Shutdown, SocketAddr, TcpStream},
     path::PathBuf,
@@ -29,6 +29,8 @@ pub enum PrintError {
     EdgePayload,
     #[error("cannot open print destination: {0}")]
     Open(#[source] io::Error),
+    #[error("USB print destination must be an OS printer device")]
+    NotDevice,
     #[error("print submission may have been partial; check the destination before retrying: {0}")]
     DeliveryUnknown(#[source] io::Error),
     #[error("queue rejected print submission: {0}")]
@@ -108,12 +110,32 @@ impl Transport for StreamTarget {
         options.write(true);
         let mut stream = match self {
             Self::NewFile(path) => options.create_new(true).open(path),
-            Self::UsbDevice(path) => options.open(path),
+            Self::UsbDevice(path) => {
+                if !usb_device(path.metadata().map_err(PrintError::Open)?.file_type()) {
+                    return Err(PrintError::NotDevice);
+                }
+                let file = options.open(path).map_err(PrintError::Open)?;
+                if !usb_device(file.metadata().map_err(PrintError::Open)?.file_type()) {
+                    return Err(PrintError::NotDevice);
+                }
+                Ok(file)
+            }
         }
         .map_err(PrintError::Open)?;
         submit_stream(&mut stream, bytes)?;
         Ok(job.receipt())
     }
+}
+
+#[cfg(unix)]
+fn usb_device(kind: FileType) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    kind.is_char_device()
+}
+
+#[cfg(not(unix))]
+fn usb_device(kind: FileType) -> bool {
+    !kind.is_file() && !kind.is_dir()
 }
 
 pub fn write_raw(job: &PrintJob<'_>, stream: &mut impl Write) -> Result<Receipt, PrintError> {
@@ -298,6 +320,10 @@ mod tests {
         let compiled = compiled(OutputFormat::Png, b"\x89PNG\r\n\x1a\n");
         let job = PrintJob::new(&compiled).unwrap();
         let edge = EdgePayload::new(&job, "carton:17".into(), 2).unwrap();
+        let wire = serde_json::to_string(&edge).unwrap();
+        assert!(wire.contains(
+            r#""device_command":{"device_class":"printer","command":{"operation":"print_document","#
+        ));
         let json = serde_json::to_value(edge).unwrap();
         assert_eq!(json["device_command"]["device_class"], "printer");
         let command = &json["device_command"]["command"];
@@ -314,5 +340,23 @@ mod tests {
             write_raw(&job, &mut Vec::new()),
             Err(PrintError::Format(OutputFormat::Png))
         ));
+    }
+
+    #[test]
+    fn neither_usb_nor_new_file_transport_overwrites_a_regular_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"retain these bytes").unwrap();
+        let compiled = compiled(OutputFormat::Zpl, b"^XA^XZ");
+        let job = PrintJob::new(&compiled).unwrap();
+        let path = file.path().to_path_buf();
+        assert!(matches!(
+            StreamTarget::UsbDevice(path.clone()).submit(&job),
+            Err(PrintError::NotDevice)
+        ));
+        assert!(matches!(
+            StreamTarget::NewFile(path).submit(&job),
+            Err(PrintError::Open(_))
+        ));
+        assert_eq!(std::fs::read(file.path()).unwrap(), b"retain these bytes");
     }
 }

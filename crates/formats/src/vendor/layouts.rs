@@ -131,9 +131,9 @@ fn dymo_legacy(root: Node<'_, '_>, dpi: Dpi) -> Result<Imported, FormatError> {
     if inferred {
         w = if w > 0.0 { w } else { max_w.max(1.0) };
         h = if h > 0.0 { h } else { max_h.max(1.0) };
-    } else if property(root, &["PaperOrientation"]) == Some("Landscape") && w < h {
-        (w, h) = (h, w);
-    } else if property(root, &["PaperOrientation"]) == Some("Portrait") && w > h {
+    } else if matches!(property(root, &["PaperOrientation"]), Some("Landscape")) && w < h
+        || matches!(property(root, &["PaperOrientation"]), Some("Portrait")) && w > h
+    {
         (w, h) = (h, w);
     }
     let mut builder = Builder::new(format, name, w, h)?;
@@ -270,7 +270,7 @@ fn dymo_object(
                 });
             let caption =
                 property(node, &["TextPosition"]).is_some_and(|p| !p.eq_ignore_ascii_case("none"));
-            style.add_barcode(builder, data, symbol, None, caption)
+            style.add_barcode(builder, data, symbol, None, caption, layout.dpi)
         }
         "ShapeObject" | "LineObject" => {
             let kind = match property(node, &["ShapeType", "Shape"])
@@ -299,8 +299,9 @@ fn dymo_object(
             let png = STANDARD
                 .decode(cleaned)
                 .ok()
-                .and_then(|bytes| read_png(&bytes).ok());
-            if let Some(content) = png {
+                .filter(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            if let Some(bytes) = png {
+                let content = read_png(&bytes, builder, location)?;
                 style.push(builder, content)
             } else {
                 builder.unsupported(location, "Only embedded PNG images are imported.");
@@ -446,6 +447,7 @@ pub(super) fn brother(
                         symbol,
                         None,
                         caption,
+                        layout.dpi,
                     )?;
                 }
                 "rect" | "rectangle" | "line" | "ellipse" => style.add_shape(
@@ -576,11 +578,21 @@ fn glabels_object(
     let location = super::name(node);
     let layout = Layout { location, ..layout };
     let (x, y, mut w, mut h) = layout.region(node)?;
-    if attr(
-        node,
-        &["a0", "a1", "a2", "a3", "affine", "matrix", "shadow"],
-    )
-    .is_some()
+    let transformed = [
+        ("a0", 1.0),
+        ("a1", 0.0),
+        ("a2", 0.0),
+        ("a3", 1.0),
+        ("a4", 0.0),
+        ("a5", 0.0),
+    ]
+    .iter()
+    .any(|(key, identity)| {
+        attr(node, &[key]).is_some_and(|value| value.parse::<f64>().ok() != Some(*identity))
+    });
+    if transformed
+        || attr(node, &["affine", "matrix"]).is_some()
+        || attr(node, &["shadow"]).is_some_and(is_true)
     {
         builder.unsupported(
             location,
@@ -648,6 +660,16 @@ fn glabels_object(
             style.add_shape(builder, kind, fill, stroke(node, layout)?)
         }
         "Object-barcode" => {
+            let symbol = property(node, &["style", "type"]).unwrap_or("unknown");
+            if vendor_symbology(symbol) == Some(Symbology::Code39)
+                && property(node, &["checksum"]).is_some_and(is_true)
+            {
+                builder.unsupported(
+                    location,
+                    "Code 39 with a gLabels Mod-43 check character was omitted.",
+                );
+                return Ok(());
+            }
             let text = property(node, &["data", "value"]).unwrap_or_default();
             let value = property(node, &["data_field", "field"])
                 .filter(|n| !n.trim().is_empty())
@@ -655,9 +677,8 @@ fn glabels_object(
                     || Expr::Literal(text.to_owned()),
                     |name| field(builder, name, None),
                 );
-            let symbol = property(node, &["style", "type"]).unwrap_or("unknown");
             let caption = property(node, &["text", "show_text"]).is_some_and(is_true);
-            style.add_barcode(builder, value, symbol, None, caption)
+            style.add_barcode(builder, value, symbol, None, caption, layout.dpi)
         }
         _ => {
             builder.unsupported(
@@ -678,7 +699,9 @@ fn fragments_to_expr(
     if depth > 64 {
         return Err(builder.error("text", "text markup exceeds the supported nesting depth"));
     }
-    if is(node, &["field", "var", "variable"]) {
+    if is(node, &["NL"]) {
+        output.push(Expr::Literal("\n".into()));
+    } else if is(node, &["field", "var", "variable"]) {
         if let Some(name) = property(node, &["name", "key"]).filter(|n| !n.trim().is_empty()) {
             output.push(field(builder, name, None));
         } else {

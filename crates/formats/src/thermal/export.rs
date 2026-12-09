@@ -6,7 +6,7 @@ use ir::{Align, Content, Dpi, Ink, Rotation, Symbology};
 use crate::{
     Diagnostic, FormatError, OutputFormat,
     raster::{self, Canvas},
-    scene::{Item, Rect, Resolved, Scene, dot_scale},
+    scene::{BarcodeLayout, Item, Rect, Resolved, Scene, dot_scale},
 };
 
 pub(crate) fn compile(
@@ -41,14 +41,27 @@ pub(crate) fn compile(
 
     let mut native = String::new();
     let mut fallback = Vec::new();
+    let mut painted: Vec<Rect> = Vec::new();
     let mut device_fonts = false;
     for item in &scene.items {
-        match emit_native(item, format, dpi, scene.width, scene.height)? {
+        let layout = matches!(item.resolved, Resolved::Barcode { .. })
+            .then(|| item.barcode(Some(dpi)))
+            .transpose()?;
+        let area = layout.as_ref().map_or_else(
+            || item.paint_bounds(),
+            |layout| layout.mask.on_page(item.element),
+        );
+        if layout.is_some() && painted.iter().any(|region| region.overlaps(area)) {
+            fallback.push((&item.element.id, "Rendered as a printer graphic to clear earlier paint from barcode spaces and quiet zones."));
+            continue;
+        }
+        match emit_native(item, format, dpi, scene.width, scene.height, layout.as_ref())? {
             Some(command) => {
                 device_fonts |= matches!(item.resolved, Resolved::Text(..));
+                if !command.is_empty() { painted.push(area); }
                 native.push_str(&command);
             }
-            None => fallback.push(item.element.id.clone()),
+            None => fallback.push((&item.element.id, "Rendered the page as a monochrome printer graphic to preserve unsupported native geometry, styling or data.")),
         }
     }
     if fallback.is_empty() {
@@ -57,9 +70,11 @@ pub(crate) fn compile(
             scene.diagnostics.push(Diagnostic::warning("device_font", "label", "Native text uses printer-resident fonts; font metrics may differ from vector or raster exports."));
         }
     } else {
-        scene.diagnostics.extend(fallback.into_iter().map(|id| Diagnostic::warning(
-            "thermal_raster", id, "Rendered the page as a monochrome printer graphic to preserve unsupported native geometry, styling or data.",
-        )));
+        scene.diagnostics.extend(
+            fallback
+                .into_iter()
+                .map(|(id, message)| Diagnostic::warning("thermal_raster", id, message)),
+        );
         let canvas = raster::render(scene, dpi)?;
         write_graphic(&mut output, format, &canvas);
     }
@@ -87,6 +102,7 @@ fn emit_native(
     dpi: Dpi,
     page_width: f64,
     page_height: f64,
+    barcode_layout: Option<&BarcodeLayout<'_>>,
 ) -> Result<Option<String>, FormatError> {
     let el = item.element;
     let dots = |v: f64| (v * dot_scale(dpi)).round() as i32;
@@ -147,14 +163,14 @@ fn emit_native(
             };
         }
         Resolved::Barcode { value, .. } => {
-            let Content::Barcode { style, .. } = el.content else {
+            let (Content::Barcode { style, .. }, Some(layout)) = (&el.content, barcode_layout)
+            else {
                 return Ok(None);
             };
-            let layout = item.barcode(Some(dpi))?;
             // Native commands are limited to forms with a known data contract. All
             // other symbols use the exact validated module geometry.
             if format == OutputFormat::Zpl
-                && let Some(command) = native_zpl_barcode(item, x, y, dpi)?
+                && let Some(command) = native_zpl_barcode(item, x, y, dpi, layout)?
             {
                 return Ok(Some(command));
             }
@@ -175,17 +191,16 @@ fn emit_native(
                 } else {
                     "3"
                 };
+                let wide = m * 2;
                 let command = match format {
                     OutputFormat::Epl => Some(format!(
-                        "B{start},{y},0,{epl},{m},{},{h},N,\"{value}\"\r\n",
-                        m * 3
+                        "B{start},{y},0,{epl},{m},{wide},{h},N,\"{value}\"\r\n"
                     )),
                     OutputFormat::Tspl => Some(format!(
-                        "BARCODE {start},{y},\"{sym}\",{h},0,0,{m},{},\"{value}\"\r\n",
-                        m * 3
+                        "BARCODE {start},{y},\"{sym}\",{h},0,0,{m},{wide},\"{value}\"\r\n"
                     )),
                     OutputFormat::Cpcl if value == value.trim() => {
-                        Some(format!("BARCODE {sym} {m} 30 {h} {start} {y} {value}\r\n"))
+                        Some(format!("BARCODE {sym} {m} 20 {h} {start} {y} {value}\r\n"))
                     }
                     _ => None,
                 };
@@ -231,7 +246,7 @@ fn emit_native(
             {
                 return Ok(None);
             }
-            for rect in layout.black {
+            for &rect in &layout.black {
                 let Rect {
                     x: left,
                     y: top,
@@ -335,6 +350,7 @@ fn native_zpl_barcode(
     x: i32,
     y: i32,
     dpi: Dpi,
+    layout: &BarcodeLayout<'_>,
 ) -> Result<Option<String>, FormatError> {
     let (Resolved::Barcode { value, modules }, Content::Barcode { style, .. }) =
         (&item.resolved, &item.element.content)
@@ -347,7 +363,6 @@ fn native_zpl_barcode(
     let m = style.module.dots(dpi);
     let [top, _, _, left] = modules.quiet().map(|v| v as i32 * m);
     let (x, y) = (x + left, y + top);
-    let layout = item.barcode(Some(dpi))?;
     let h = layout
         .black
         .first()
@@ -372,7 +387,7 @@ fn native_zpl_barcode(
             format!("^BY{m}^BCN,{h},{show},N,N,N^FD>;>8{wire}")
         }
         Symbology::Code39 if m <= 10 => {
-            format!("^BY{m},3.0^B3N,N,{h},{show},N^FH_^FD{}", zpl_data(value))
+            format!("^BY{m},2.0^B3N,N,{h},{show},N^FH_^FD{}", zpl_data(value))
         }
         Symbology::Ean13 if m <= 10 => format!(
             "^BY{m}^BEN,{h},{show},N^FD{}",

@@ -57,6 +57,86 @@ fn zpl_golden_round_trip_preserves_stock_text_gs1_and_box() {
     assert_eq!(compiled.bytes, ZPL_GOLDEN.as_bytes());
     let recovered = import(InputFormat::Zpl, &compiled.bytes, &ImportOptions::default()).unwrap();
     assert_eq!(recovered.template, parsed.template);
+    for target in [OutputFormat::Svg, OutputFormat::Html, OutputFormat::Pdf] {
+        compile(
+            &recovered.template,
+            &record,
+            target,
+            CompileOptions::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn thermal_code39_uses_validated_ratio_and_clears_underlying_ink() {
+    let input = b"^XA^PW812^LL1218^FO100,100^BY2,2^B3N,N,100,N,N^FDAB12345^FS^XZ";
+    let mut imported = import(InputFormat::Zpl, input, &ImportOptions::default())
+        .unwrap()
+        .template;
+    let options = CompileOptions::default();
+    let data = Record::new();
+    let printed = compile(&imported, &data, OutputFormat::Zpl, options).unwrap();
+    assert!(
+        std::str::from_utf8(&printed.bytes)
+            .unwrap()
+            .contains("^BY2,2.0^B3")
+    );
+
+    let block = import(
+        InputFormat::Zpl,
+        b"^XA^PW812^LL1218^FO60,80^GB400,140,140^FS^XZ",
+        &ImportOptions::default(),
+    )
+    .unwrap()
+    .template
+    .elements
+    .remove(0);
+    imported.elements[0].id = "barcode".into();
+    imported.elements.insert(0, block);
+    let printed = compile(&imported, &data, OutputFormat::Zpl, options).unwrap();
+    assert!(
+        printed
+            .diagnostics
+            .iter()
+            .any(|d| d.location == "barcode" && d.message.contains("quiet zones"))
+    );
+    let recovered = import(InputFormat::Zpl, &printed.bytes, &ImportOptions::default()).unwrap();
+    let Content::Raster {
+        width, grayscale, ..
+    } = &recovered.template.elements[0].content
+    else {
+        panic!("expected printer graphic");
+    };
+    let pixel = |x: usize, y: usize| grayscale[y * *width as usize + x];
+    assert_eq!(pixel(65, 102), 0);
+    assert_eq!(pixel(85, 102), 255);
+    assert_eq!(pixel(100, 102), 0);
+}
+
+#[test]
+fn token_mapping_keeps_matrix_origins_and_other_barcode_types_are_diagnosed() {
+    let options = ImportOptions {
+        tokens: [("%VAL%".into(), "value".into())].into(),
+        ..Default::default()
+    };
+    let data = Record::from([("value".into(), Value::Text("DOCK17".into()))]);
+    let source =
+        b"^XA^PW812^LL1218^FO60,100^BQN,2,3^FDMA,%VAL%^FS^FO60,400^BXN,3,200^FD%VAL%^FS^XZ";
+    let doc = import(InputFormat::Prn, source, &options).unwrap().template;
+    let printed = compile(&doc, &data, OutputFormat::Zpl, CompileOptions::default()).unwrap();
+    let printed = std::str::from_utf8(&printed.bytes).unwrap();
+    assert!(printed.contains("^FO60,100^BQ"));
+    assert!(printed.contains("^FO60,400^BX"));
+
+    let source = b"SIZE 4,6\nCLS\nBARCODE 50,75,\"128M\",50,0,0,2,4,\"12345678\"\nPRINT 1\n";
+    let doc = import(InputFormat::Tspl, source, &options).unwrap();
+    assert!(doc.template.elements.is_empty());
+    assert!(doc.diagnostics.iter().any(|d| d.message.contains("128M")));
+    let source = b"! 0 200 200 600 1\nB I2OF5 2 30 50 100 100 12345678\nPRINT\n";
+    let doc = import(InputFormat::Cpcl, source, &options).unwrap();
+    assert!(doc.template.elements.is_empty());
+    assert!(doc.diagnostics.iter().any(|d| d.message.contains("I2OF5")));
 }
 
 #[test]

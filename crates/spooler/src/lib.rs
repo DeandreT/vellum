@@ -15,9 +15,13 @@ use ir::Sha256Digest;
 use serde::Serialize;
 use thiserror::Error;
 
-pub use formats::edge::{ContentEncoding, EdgeDeviceCommand, EdgeFormat, Receipt};
-
 pub const RAW_PORT: u16 = 9100;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Receipt {
+    pub bytes: usize,
+    pub sha256: Sha256Digest,
+}
 
 #[derive(Debug, Error)]
 pub enum PrintError {
@@ -25,8 +29,6 @@ pub enum PrintError {
     Format(OutputFormat),
     #[error("payload is empty or does not match its SHA-256 digest")]
     Digest,
-    #[error("invalid EdgeAgent document ID, copies, encoding or content size")]
-    EdgePayload,
     #[error("cannot open print destination: {0}")]
     Open(#[source] io::Error),
     #[error("USB print destination must be an OS printer device")]
@@ -188,35 +190,9 @@ pub struct Queued {
     pub payload: Receipt,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-pub struct EdgePayload(formats::edge::EdgePayload);
-
-impl EdgePayload {
-    pub fn new(job: &PrintJob<'_>, document_id: String, copies: u16) -> Result<Self, PrintError> {
-        use formats::edge::EdgeError;
-        formats::edge::EdgePayload::from_compiled(job.compiled, document_id, copies)
-            .map(Self)
-            .map_err(|error| match error {
-                EdgeError::Format(format) => PrintError::Format(format),
-                EdgeError::Digest => PrintError::Digest,
-                EdgeError::Payload => PrintError::EdgePayload,
-            })
-    }
-}
-
-impl std::ops::Deref for EdgePayload {
-    type Target = formats::edge::EdgePayload;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::{
         io::Read,
         net::{Ipv4Addr, TcpListener},
@@ -259,26 +235,9 @@ mod tests {
     }
 
     #[test]
-    fn edge_receipt_hashes_raw_document_and_embeds_wire_command() {
+    fn raw_transport_rejects_non_thermal_output() {
         let compiled = compiled(OutputFormat::Png, b"\x89PNG\r\n\x1a\n");
         let job = PrintJob::new(&compiled).unwrap();
-        let edge = EdgePayload::new(&job, "carton:17".into(), 2).unwrap();
-        let wire = serde_json::to_string(&edge).unwrap();
-        assert!(wire.contains(
-            r#""device_command":{"device_class":"printer","command":{"operation":"print_document","#
-        ));
-        let json = serde_json::to_value(edge).unwrap();
-        assert_eq!(json["device_command"]["device_class"], "printer");
-        let command = &json["device_command"]["command"];
-        assert_eq!(command["operation"], "print_document");
-        assert_eq!(command["format"], "png");
-        assert_eq!(
-            STANDARD
-                .decode(command["content"].as_str().unwrap())
-                .unwrap(),
-            compiled.bytes
-        );
-        assert_eq!(json["payload"]["sha256"], compiled.sha256.as_str());
         assert!(matches!(
             write_raw(&job, &mut Vec::new()),
             Err(PrintError::Format(OutputFormat::Png))

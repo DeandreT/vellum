@@ -17,7 +17,7 @@ use formats::{
 };
 use ir::{Dpi, Record, RevisionPackage, Template};
 use serde_json::json;
-use spooler::{EdgePayload, PrintError, PrintJob, RAW_PORT, Tcp9100, Transport};
+use spooler::{PrintError, PrintJob, RAW_PORT, Tcp9100, Transport};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -71,10 +71,6 @@ enum Command {
         dry_run: bool,
         #[arg(long, value_name = "HOST[:PORT]")]
         tcp: Option<String>,
-        #[arg(long, requires = "dry_run")]
-        edge_document_id: Option<String>,
-        #[arg(long, requires = "edge_document_id", default_value_t = 1)]
-        copies: u16,
         #[command(flatten)]
         render: Render,
     },
@@ -240,8 +236,6 @@ fn run(command: Command) -> Result<()> {
             input,
             format,
             tcp,
-            edge_document_id,
-            copies,
             render,
             ..
         } => {
@@ -260,9 +254,6 @@ fn run(command: Command) -> Result<()> {
                 stdout(
                     &json!({ "status": "sent_to_stream", "format": compiled.format, "payload": receipt }),
                 )
-            } else if let Some(document) = edge_document_id {
-                let envelope = EdgePayload::new(&job, document, copies)?;
-                stdout(&envelope)
             } else {
                 stdout(
                     &json!({ "status": "dry_run", "format": compiled.format, "payload": job.receipt() }),

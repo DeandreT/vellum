@@ -28,7 +28,6 @@ enum Field {
     Variable(String),
     Property(Property),
     Dpi,
-    EdgeId,
 }
 
 pub struct Desktop {
@@ -40,7 +39,6 @@ pub struct Desktop {
     pub fallback: Entity<InputLine>,
     pub tokens: Entity<InputLine>,
     pub dpi_field: Entity<InputLine>,
-    pub edge_id: Entity<InputLine>,
     pub export: Entity<InputLine>,
     pub printer: Entity<InputLine>,
     pub entering_import: bool,
@@ -65,12 +63,10 @@ impl Desktop {
             cx,
         );
         let dpi_field = field(Field::Dpi, studio.dpi.get().to_string(), "203", cx);
-        let edge_id = field(Field::EdgeId, studio.document_id.clone(), "Document ID", cx);
         let mut view = Self {
             studio,
             search,
             dpi_field,
-            edge_id,
             properties: Vec::new(),
             variables: Vec::new(),
             input: box_field("Local label file path", cx),
@@ -296,10 +292,6 @@ impl Desktop {
                 }
                 None => self.notice = "DPI must be a whole number in 1–4800.".into(),
             },
-            Field::EdgeId => {
-                self.studio.document_id.clone_from(text);
-                self.refresh_output();
-            }
             _ => (),
         }
         cx.notify();

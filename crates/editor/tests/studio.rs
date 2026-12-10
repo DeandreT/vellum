@@ -75,7 +75,7 @@ fn extracts_editable_properties_and_stages_bad_barcode_data_without_exporting_it
 }
 
 #[test]
-fn imports_capture_tokens_and_produces_a_real_edge_command() {
+fn imports_capture_tokens_and_keeps_imported_draft() {
     assert_eq!(token_map("{{DOCK}}=location\n%SKU%=sku").unwrap().len(), 2);
     assert!(token_map("A=a\nA=b").is_err());
     let mut studio = Studio::new(Sample::Bin).unwrap();
@@ -89,12 +89,12 @@ fn imports_capture_tokens_and_produces_a_real_edge_command() {
         .unwrap();
     assert!(studio.sample.is_none());
     studio.set_variable("location", "DOCK-11").unwrap();
-    studio.output = Output::Edge;
-    let edge = studio.artifact().unwrap();
-    let text = edge.text(Output::Edge).unwrap();
-    assert!(text.find("\"device_class\"").unwrap() < text.find("\"command\"").unwrap());
-    assert!(text.find("\"operation\"").unwrap() < text.find("\"content\"").unwrap());
-    assert!(text.contains("DOCK-11"));
+    let zpl = studio.artifact().unwrap();
+    assert!(
+        zpl.text(Output::Render(OutputFormat::Zpl))
+            .unwrap()
+            .contains("DOCK-11")
+    );
 
     let revision = studio.revision().unwrap();
     studio.open_sample(Sample::Bin).unwrap();

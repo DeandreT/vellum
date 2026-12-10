@@ -4,7 +4,6 @@ use std::{collections::BTreeMap, path::Path};
 
 use formats::{
     CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
-    edge::{EdgeError, EdgePayload},
 };
 use ir::{
     Content, Dpi, Element, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
@@ -81,11 +80,10 @@ pub enum Output {
     Template,
     Manifest,
     Package,
-    Edge,
 }
 
 impl Output {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 11] = [
         Self::Render(OutputFormat::Zpl),
         Self::Render(OutputFormat::Epl),
         Self::Render(OutputFormat::Tspl),
@@ -97,14 +95,6 @@ impl Output {
         Self::Template,
         Self::Manifest,
         Self::Package,
-        Self::Edge,
-    ];
-
-    pub const EDGE_FORMATS: [OutputFormat; 4] = [
-        OutputFormat::Zpl,
-        OutputFormat::Pdf,
-        OutputFormat::Png,
-        OutputFormat::Html,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -120,7 +110,6 @@ impl Output {
             Self::Template => "Canonical .vellum",
             Self::Manifest => "Revision manifest",
             Self::Package => "Revision package",
-            Self::Edge => "EdgeAgent",
         }
     }
 
@@ -137,7 +126,6 @@ impl Output {
             Self::Template => "vellum",
             Self::Manifest => "manifest",
             Self::Package => "vpack",
-            Self::Edge => "edge",
         }
     }
 
@@ -147,7 +135,7 @@ impl Output {
 
     pub fn filename(self) -> String {
         match self {
-            Self::Manifest | Self::Edge => format!("label-{}.json", self.id()),
+            Self::Manifest => format!("label-{}.json", self.id()),
             _ => format!("label.{}", self.id()),
         }
     }
@@ -158,7 +146,7 @@ impl Output {
             Self::Render(OutputFormat::Html) => "text/html",
             Self::Render(OutputFormat::Pdf) => "application/pdf",
             Self::Render(OutputFormat::Png) => "image/png",
-            Self::Template | Self::Manifest | Self::Package | Self::Edge => "application/json",
+            Self::Template | Self::Manifest | Self::Package => "application/json",
             _ => "application/octet-stream",
         }
     }
@@ -214,8 +202,6 @@ pub enum StudioError {
     Invalid(#[from] Invalid),
     #[error(transparent)]
     Format(#[from] FormatError),
-    #[error(transparent)]
-    Edge(#[from] EdgeError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -274,9 +260,6 @@ pub struct Studio {
     pub grid: bool,
     pub zoom: u16,
     pub output: Output,
-    pub edge_format: OutputFormat,
-    pub document_id: String,
-    pub copies: u16,
     pub save_defaults: bool,
     drafts: BTreeMap<Sample, Draft>,
     imported: Option<(String, Draft)>,
@@ -293,9 +276,6 @@ impl Studio {
             grid: true,
             zoom: 100,
             output: Output::ALL[0],
-            edge_format: OutputFormat::Zpl,
-            document_id: "vellum-draft-label".into(),
-            copies: 1,
             save_defaults: true,
             drafts: BTreeMap::new(),
             imported: None,
@@ -660,24 +640,16 @@ impl Studio {
 
     pub fn artifact(&self) -> Result<Artifact, StudioError> {
         self.check_variables()?;
-        let mut diagnostics = Vec::new();
         let bytes = match self.output {
             Output::Render(format) => return Ok(self.render(format)?.into()),
             Output::Template => self.editor.template().canonical_json()?,
             Output::Manifest => serde_json::to_vec_pretty(self.revision()?.manifest())?,
             Output::Package => serde_json::to_vec(&self.revision()?)?,
-            Output::Edge => {
-                let compiled = self.render(self.edge_format)?;
-                let envelope =
-                    EdgePayload::from_compiled(&compiled, self.document_id.clone(), self.copies)?;
-                diagnostics = compiled.diagnostics;
-                serde_json::to_vec_pretty(&envelope)?
-            }
         };
         Ok(Artifact {
             sha256: Sha256Digest::of(&bytes),
             bytes,
-            diagnostics,
+            diagnostics: Vec::new(),
         })
     }
 }

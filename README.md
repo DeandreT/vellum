@@ -2,8 +2,8 @@
 
 Vellum is a standalone warehouse label template and rendering studio.
 The **GPUI** desktop, **Leptos** web studio, and CLI use the same Rust templates,
-bindings, barcodes and format compilers. They run without vendor
-runtimes, or an online rendering service.
+bindings, barcodes and format compilers. They run without vendor runtimes or an
+online rendering service.
 
 See [Releases](RELEASING.md) for the prebuilt Linux and browser studios, the
 Linux CLI, and how to verify the downloads.
@@ -58,8 +58,8 @@ vellum print carton.vpack --data examples/carton-data.json --dry-run
 
 `compile` also supports `epl`, `tspl`, `cpcl`, `svg`, `html`, `pdf`, and `png`.
 `print --tcp HOST[:PORT]` submits a compiled thermal payload (port 9100 by
-default); the receipt confirms stream delivery. `print --dry-run
---edge-document-id ID` emits the custody receipt and EdgeAgent print command.
+default); the receipt confirms stream delivery. `print --dry-run` reports the
+payload's byte count and SHA-256 without sending it.
 `inspect` and `import` accept both thermal source and vendor layout files;
 `import --strict` refuses any import with unsupported-feature diagnostics.
 Output files are written atomically without overwriting existing files.
@@ -91,5 +91,5 @@ preserve leading zeros.
   converts captured text and barcode fields using exact tokens such as
   `{"{{CARTON_ID}}":"carton_id","%ORDER%":"order"}`. Direct `.btw` import is refused.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for format boundaries,
-revision integrity, and print delivery. Vellum is licensed **GPL-3.0-only**; see [LICENSE](LICENSE).
+See [ARCHITECTURE.md](ARCHITECTURE.md) for format boundaries, revision packages
+and transport behavior. Vellum is licensed **GPL-3.0-only**; see [LICENSE](LICENSE).

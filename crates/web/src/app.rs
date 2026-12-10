@@ -344,22 +344,6 @@ fn outputs(studio: State, status: Status) -> impl IntoView {
                     {Output::ALL.into_iter().map(|o| view! { <option value=o.id()>{o.title()}</option> }).collect_view()}
                 </select>
             </label>
-            <Show when=move || format() == Output::Edge>
-                <div class="property-grid edge-options">
-                    <label><span>"Edge format"</span>
-                        <select prop:value=move || studio.with(|s| Output::Render(s.edge_format).id())
-                            on:change=move |e| {
-                                if let Some(Output::Render(value)) = Output::find(&event_target_value(&e)) {
-                                    mutate(studio,status, |s| { s.edge_format=value; Ok(()) });
-                                }
-                            }>
-                            {Output::EDGE_FORMATS.into_iter().map(|f| { let o=Output::Render(f); view! { <option value=o.id()>{o.title()}</option> } }).collect_view()}
-                        </select>
-                    </label>
-                    <label><span>"Document ID"</span><input prop:value=move || studio.with(|s| s.document_id.clone())
-                        on:input=move |e| mutate(studio,status, |s| { s.document_id=event_target_value(&e); Ok(()) }) /></label>
-                </div>
-            </Show>
             <div class="output-code">
                 <p class="output-info" data-testid="output-info">{move || artifact.with(|a| a.as_ref().map_or_else(
                     |_| "INVALID DRAFT".to_owned(),

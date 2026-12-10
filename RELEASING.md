@@ -1,0 +1,52 @@
+# Vellum releases
+
+Each stable release includes a Linux x86-64 tarball with `vellum`,
+`vellum-desktop`, and example labels, and a static browser-studio tarball with
+HTML, CSS, JavaScript, and WebAssembly. The Linux executables are built on
+Ubuntu 24.04 with glibc. The desktop studio needs X11 or Wayland, the XKB and
+fontconfig libraries, and a working Vulkan driver. Other native platforms and
+older Linux distributions are not qualified by this workflow. Serve the web
+archive over HTTP; it can be mounted at a subpath.
+
+## Verify a download
+
+Use a current GitHub CLI, authenticated with `gh auth login`, and Cosign 3.
+Download the archive and its matching `.sigstore.json` bundle from the
+[GitHub release](https://github.com/DeandreT/vellum/releases). Get the verification
+script from the reviewed source repository. For example, for the Linux archive:
+
+```sh
+tag=v0.1.0
+asset="vellum-$tag-linux-x86_64.tar.gz"
+gh release download "$tag" -R DeandreT/vellum -p "$asset" -p "$asset.sigstore.json"
+sha=$(gh api "repos/DeandreT/vellum/commits/refs/tags/$tag" --jq .sha)
+bash scripts/verify-release-asset.sh "$asset" "refs/tags/$tag" "$sha"
+tar -xzf "$asset"
+./vellum --version
+```
+
+For the browser studio, use `vellum-$tag-web.tar.gz` as `asset`. Both
+checks must succeed before extracting a download: the native GitHub attestation
+must match the bytes, repository, release workflow, ref, and source commit;
+the Cosign bundle must match those same bytes and the exact GitHub Actions
+workflow identity/ref and OIDC issuer. `SHA256SUMS` is also attested and signed.
+Verify it the same way before using `sha256sum --check --strict SHA256SUMS`
+with both tarballs.
+
+## Rehearse or release
+
+CI packages and smoke-tests archives on pushes and pull requests. An authorized
+maintainer can rehearse the full signing pipeline without a release tag: push a
+branch under `ci/release-rehearsal/`, or manually run **Release** after the
+workflow is on `main`. The run uploads a `verified-` artifact containing the
+archives, checksum file and Cosign bundles. Verify an asset as above, passing
+the rehearsal ref (`refs/heads/...`) and the triggering commit instead of a tag.
+GitHub and Cosign use public Sigstore for these public-repository runs.
+
+For a release, the tag `vMAJOR.MINOR.PATCH` must match the Cargo workspace version
+and point to a commit on `main`. Push the tag only after qualifying that commit.
+A tag push invokes **Release**: a build job packages and runs the deliverables,
+a separate job attests, signs and verifies the exact assets, and a final job
+verifies the downloaded assets again before publishing them. Branch runs and
+manual dispatches do not publish. If a check fails, resolve it before retrying
+the failed run; there is no unsigned release path.

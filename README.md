@@ -8,10 +8,9 @@ online rendering service.
 See [Releases](RELEASING.md) for the prebuilt Linux and browser studios, the
 Linux CLI, and how to verify the downloads.
 
-The [0.2.0 compatibility pilot](PILOT.md) defines the supported carton workflow
-and the limits of software print verification. See the
-[0.9.0 candidate targets](PILOT.md#090-candidate-targets) for downloaded-release
-compatibility and upgrade and rollback checks.
+The [installation and compatibility guide](PILOT.md) covers verified
+downloads, the tested environments, the reference carton workflow, and
+switching releases without changing your label files.
 
 ## Studio
 

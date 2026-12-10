@@ -49,6 +49,7 @@ workspace version and pointing to a commit on `main`. Use the annotation for
 the Vellum release notes. Push the tag only after qualifying that commit.
 A tag push invokes **Release**: a build job packages and runs the deliverables,
 a separate job attests, signs and verifies the exact assets, and a final job
-verifies the downloaded assets again before publishing them. Branch runs and
-manual dispatches do not publish. If a check fails, resolve it before retrying
-the failed run; there is no unsigned release path.
+verifies the downloaded assets again before publishing them. Versions before
+1.0.0 are marked as prereleases and do not become the latest stable release.
+Branch runs and manual dispatches do not publish. If a check fails, resolve it
+before retrying the failed run; there is no unsigned release path.

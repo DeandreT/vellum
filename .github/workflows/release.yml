@@ -154,5 +154,9 @@ jobs:
           done
           (cd dist && sha256sum --check --strict SHA256SUMS)
           [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
+          release_flags=()
+          if [[ $VERSION == 0.* ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vellum $GITHUB_REF_NAME" \
-            --notes-from-tag "${files[@]}"
+            --notes-from-tag "${release_flags[@]}" "${files[@]}"

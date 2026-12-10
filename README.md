@@ -5,6 +5,9 @@ The **GPUI** desktop, **Leptos** web studio, and CLI use the same Rust templates
 bindings, barcodes and format compilers. They run without vendor runtimes or an
 online rendering service.
 
+See [Releases](RELEASING.md) for the prebuilt Linux and browser studios, the
+Linux CLI, and how to verify the downloads.
+
 The [0.2.0 compatibility pilot](PILOT.md) defines the supported carton workflow
 and the limits of software print verification.
 

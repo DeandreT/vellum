@@ -22,7 +22,11 @@ use spooler::{PrintError, PrintJob, RAW_PORT, Tcp9100, Transport};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Parser)]
-#[command(version, about = "Design, import, compile, and print warehouse labels")]
+#[command(
+    name = "vellum",
+    version,
+    about = "Design, import, compile, and print warehouse labels"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

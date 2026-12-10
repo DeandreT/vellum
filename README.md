@@ -8,6 +8,9 @@ online rendering service.
 See [Releases](RELEASING.md) for the prebuilt Linux and browser studios, the
 Linux CLI, and how to verify the downloads.
 
+The [0.2.0 compatibility pilot](PILOT.md) defines the supported carton workflow
+and the limits of software print verification.
+
 ## Studio
 
 Install a Rust toolchain and the `wasm32-unknown-unknown` target for the web

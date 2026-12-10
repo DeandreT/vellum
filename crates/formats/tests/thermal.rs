@@ -5,7 +5,7 @@ use ir::{Content, Dpi, Expr, Record, Rotation, Symbology, Value};
 
 // Original fixtures based on public command reference syntax.
 const ZPL: &[u8] = b"^XA\n^PW812^LL1218^LH0,0^CI28\n\
-^FXSynthetic fixture^FS\n\
+^FXVellum test fixture^FS\n\
 ^FO40,48^A0N,24,14^FH_^FDDock _5E7^FS\n\
 ^FO88,104^BY4^BCN,264,N,N,N,N^FD>;>800000123456789012343^FS\n\
 ^FO48,400^GB120,4,4,B,0^FS\n\

@@ -412,30 +412,6 @@ fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         .on_click(cx.listener(move |view, _, _, cx| view.select_output(kind, cx)))
                 })),
         )
-        .when(selected == Output::Edge, |panel| {
-            panel
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.0))
-                        .children(Output::EDGE_FORMATS.into_iter().map(|format| {
-                            let kind = Output::Render(format);
-                            button(
-                                (ElementId::from("edge"), kind.id()),
-                                kind.title(),
-                                format == view.studio.edge_format,
-                            )
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.studio.edge_format = format;
-                                    view.refresh_output();
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                )
-                .child(label("Document ID", view.edge_id.clone()))
-        })
         .child(
             div()
                 .flex()

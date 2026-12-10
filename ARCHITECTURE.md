@@ -30,7 +30,7 @@ SVG uses a millimetre viewBox and searchable text. HTML wraps that SVG with an
 exact `@page`. PDF uses a physical page box, real WinAnsi text and vector paths.
 PNG is grayscale and quantizes barcode modules to whole target dots.
 
-## Format import boundaries
+## Import and export boundaries
 
 Importers implement public file/command structure and observable interchange
 semantics. Tests use original warehouse data and independently authored
@@ -62,18 +62,13 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   characters, calendar dates and non-predefined-length separators are checked.
   This is an application-identifier subset, with errors for unrecognized AIs.
 
-## Template revisions and print delivery
+## Revision and print contracts
 
-`TemplatePackageManifest.template_sha256` pins an immutable template revision
-to the lowercase digest of the exact canonical `.vellum` JSON bytes. A `.vpack` contains those
-bytes and a versioned manifest; verification checks canonical form, byte count,
-schema version and the digest. Runtime data is bound separately when compiling.
+A `.vpack` contains the exact canonical `.vellum` JSON bytes and a versioned
+manifest. `TemplatePackageManifest.template_sha256` is the lowercase digest of
+those bytes. Verification checks canonical form, byte count, schema version and
+digest. Runtime data is bound separately when compiling.
 
-`EdgeAgent` accepts pre-rendered ZPL, PDF, PNG and HTML. Vellum returns
-each format's exact bytes and SHA-256. The pure `formats::edge` envelope
-serializer keeps the digest and byte count as custody metadata and builds the
-nested `printer`/`print_document` command. The web preview and native spooler
-share that serializer. Text formats use UTF-8; binary formats use base64 in the
-command's `content` field. Custody hashes the raw bytes before transport encoding.
-The caller owns device selection, scope, retries and document IDs. Raw TCP sends
-do not assert physical print success or retry ambiguous writes.
+The CLI dry run and raw TCP send report the exact payload's byte count and
+SHA-256. The dry run does not contact a printer. A raw TCP send confirms stream
+delivery, without verifying a physical print or retrying an ambiguous write.

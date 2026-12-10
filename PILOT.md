@@ -76,41 +76,68 @@ available under the pilot's limits.
 
 ### Install and switch downloaded releases
 
-Use the verification instructions in `RELEASING.md` to verify the native and
-web tarballs against their own release ref and source commit before extraction.
-Use the real published 0.2.0 and 0.9.0 downloads for a distribution result.
-Source installs and workflow rehearsal archives can exercise the procedure
-before publication.
+Follow [Verify a download](https://github.com/DeandreT/vellum/blob/main/RELEASING.md#verify-a-download)
+to obtain the archives, `SHA256SUMS` and the matching `.sigstore.json` bundles.
+Keep each version's downloads in its own directory (for example,
+`downloads/0.2.0`). Use `scripts/verify-release-asset.sh` from the reviewed
+release tooling checkout. The example resolves each tag to its source commit,
+verifies staged copies and only then extracts and runs them. Use the real
+published 0.2.0 and 0.9.0 downloads for a distribution result.
 
-Put the verified archives for both versions in `downloads`. Extract into
-separate version directories under a new test prefix:
+```bash
+downloads=/absolute/path/to/downloads
+verifier=/absolute/path/to/reviewed-vellum/scripts/verify-release-asset.sh
 
-```sh
-downloads=/absolute/path/to/verified-downloads
-prefix=$(mktemp -d)
-mkdir "$prefix/versions" "$prefix/site"
-ln -s ../current/web "$prefix/site/studio"
-
-stage_version() {
-    local version=$1 slot="$prefix/versions/$1"
-    mkdir "$slot" && mkdir "$slot/native" "$slot/web" &&
-        tar -xzf "$downloads/vellum-v$version-linux-x86_64.tar.gz" -C "$slot/native" &&
-        tar -xzf "$downloads/vellum-v$version-web.tar.gz" -C "$slot/web" &&
-        test "$("$slot/native/vellum" --version)" = "vellum $version" &&
-        test -f "$slot/web/index.html"
+init_prefix() {
+    local dir
+    dir=$(mktemp -d) &&
+        mkdir "$dir/versions" "$dir/site" &&
+        ln -s ../current/web "$dir/site/studio" &&
+        printf '%s\n' "$dir"
 }
 
-activate_version() {
-    local stage
-    test -x "$prefix/versions/$1/native/vellum" &&
-        test -f "$prefix/versions/$1/web/index.html" || return 1
-    stage=$(mktemp -d "$prefix/.activate.XXXXXXXX") || return 1
+stage_version() (
+    version=$1 sha=$2
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+    slot="$prefix/versions/$version"
+    test ! -e "$slot" && test ! -L "$slot" || exit 1
+    stage=$(mktemp -d "$prefix/versions/.stage.XXXXXXXX") || exit 1
+    trap 'rm -r -- "$stage"' EXIT
+    mkdir "$stage/downloads" "$stage/release" \
+        "$stage/release/native" "$stage/release/web" || exit 1
+    cd "$stage/downloads" || exit 1
+
+    native="vellum-v$version-linux-x86_64.tar.gz"
+    web="vellum-v$version-web.tar.gz"
+    for asset in SHA256SUMS "$native" "$web"; do
+        cp "$downloads/$version/$asset" "$downloads/$version/$asset.sigstore.json" . &&
+            bash "$verifier" "$asset" "refs/tags/v$version" "$sha" || exit 1
+    done
+    sha256sum --strict --check SHA256SUMS &&
+        tar -xzf "$native" -C "$stage/release/native" &&
+        tar -xzf "$web" -C "$stage/release/web" &&
+        test "$("$stage/release/native/vellum" --version)" = "vellum $version" &&
+        test -f "$stage/release/web/index.html" &&
+        touch "$stage/release/.complete" &&
+        mv -T "$stage/release" "$slot"
+)
+
+activate_version() (
+    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    test -f "$prefix/versions/$1/.complete" || exit 1
+    stage=$(mktemp -d "$prefix/.activate.XXXXXXXX") || exit 1
+    trap 'rm -f -- "$stage/current"; rmdir -- "$stage"' EXIT
     ln -s "versions/$1" "$stage/current" &&
-        mv -Tf "$stage/current" "$prefix/current" &&
-        rmdir "$stage"
-}
+        mv -Tf "$stage/current" "$prefix/current"
+)
 
-stage_version 0.2.0 && stage_version 0.9.0 && activate_version 0.2.0
+test -r "$verifier" &&
+    pilot_sha=$(gh api repos/DeandreT/vellum/commits/refs/tags/v0.2.0 --jq .sha) &&
+    candidate_sha=$(gh api repos/DeandreT/vellum/commits/refs/tags/v0.9.0 --jq .sha) &&
+    prefix=$(init_prefix) &&
+    stage_version 0.2.0 "$pilot_sha" &&
+    stage_version 0.9.0 "$candidate_sha" &&
+    activate_version 0.2.0
 ```
 
 Use `$prefix/current/native/vellum` and `$prefix/current/native/vellum-desktop`.

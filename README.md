@@ -5,6 +5,9 @@ The **GPUI** desktop, **Leptos** web studio, and CLI use the same Rust templates
 bindings, barcodes and format compilers. They run without vendor runtimes or an
 online rendering service.
 
+See [Releases](RELEASING.md) for the prebuilt Linux and browser studios, the
+Linux CLI, and how to verify the downloads.
+
 ## Studio
 
 Install a Rust toolchain and the `wasm32-unknown-unknown` target for the web

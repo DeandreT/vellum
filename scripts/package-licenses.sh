@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+output=$(realpath -m "${1:?Usage: package-licenses.sh OUTPUT_DIR TARGET CRATE...}")
+target=${2:?Specify a Rust target triple}
+shift 2
+(( $# > 0 ))
+temp=$(mktemp -d)
+trap 'rm -r -- "$temp"' EXIT
+reports=()
+for crate in "$@"; do
+  report="$temp/$crate.json"
+  cargo-about generate --locked --fail --target "$target" --manifest-path "crates/$crate/Cargo.toml" \
+    --config scripts/release-licenses.toml --format json > "$report"
+  reports+=("$report")
+done
+
+mkdir -- "$output"
+jq -ers '
+  [ .[].licenses[] | {
+      id, text,
+      crates: [.used_by[].crate | select(.source != null) | "\(.name) \(.version)"]
+    } | select(.crates | length > 0) ]
+  | group_by([.id, .text])
+  | map({id: .[0].id, text: .[0].text, crates: (map(.crates) | add | unique)})
+  | sort_by(.crates[0], .id, .text)[]
+  | "=== \(.crates | join(", ")) (\(.id)) ===\n\n\(.text)\n"
+' "${reports[@]}" > "$output/LICENSES.txt"
+
+# Keep the verbatim notices from the same resolved crate sources as well.
+jq -ers '
+  [ .[].licenses[].used_by[].crate | select(.source != null)
+    | [.name, .version, .manifest_path] ]
+  | unique[] | @tsv
+' "${reports[@]}" > "$temp/crates.tsv"
+shopt -s nullglob
+while IFS=$'\t' read -r crate version manifest; do
+  source_dir=${manifest%/*}
+  crate_dir="$output/$crate-$version"
+  notices=("$source_dir"/{LICENSE*,NOTICE*,COPYING*,COPYRIGHT*})
+  if (( ${#notices[@]} )); then
+    mkdir -- "$crate_dir"
+    cp -R -- "${notices[@]}" "$crate_dir/"
+  fi
+  case "$crate" in
+    font8x8)
+      cp -- "$source_dir/README.md" "$crate_dir/GLYPH-ATTRIBUTION.md"
+      ;;
+    freetype-sys)
+      # The binding can fall back to linking its bundled FreeType C library.
+      (
+        cd "$source_dir/freetype2"
+        year=$(sed -En '1s/.*\(([0-9]{4})-.*/\1/p' docs/CHANGES)
+        [[ $year =~ ^[0-9]{4}$ ]]
+        mkdir -- "$crate_dir/freetype2"
+        cp --parents LICENSE.TXT docs/FTL.TXT docs/GPLv2.TXT src/bdf/README src/pcf/README \
+          "$crate_dir/freetype2/"
+        printf 'Portions of this software are copyright © %s The FreeType Project (www.freetype.org). All rights reserved.\n' \
+          "$year" > "$crate_dir/freetype2/NOTICE.txt"
+        awk '{print} /\*\// {exit}' src/gzip/zlib.h > "$crate_dir/freetype2/ZLIB-NOTICE.txt"
+        awk '{print} /\*\// {exit}' src/autofit/ft-hb.c > "$crate_dir/freetype2/HARFBUZZ-NOTICE.txt"
+      )
+      ;;
+  esac
+done < "$temp/crates.tsv"
+
+rust_docs="$(rustc --print sysroot)/share/doc/rust"
+mkdir -- "$output/rust-standard-library"
+cp -R -- "$rust_docs/COPYRIGHT-library.html" "$rust_docs/licenses" "$output/rust-standard-library/"

@@ -1,0 +1,17 @@
+# Cargo About fails packaging on license requirements it cannot resolve.
+accepted = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "MPL-2.0",
+  "GPL-3.0-only",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+workarounds = ["bitvec", "clap", "linux-raw-sys", "prost", "ring", "rustix", "rustls", "unicode-ident"]

@@ -2,7 +2,7 @@ name: Set up Vellum on Linux
 description: Install the Rust toolchain and Linux studio build and smoke-test dependencies.
 inputs:
   web:
-    description: Install the wasm target and Trunk.
+    description: Install the WASM target, Trunk, and the release notice generator.
     default: 'false'
 runs:
   using: composite
@@ -23,5 +23,6 @@ runs:
         if [[ $BUILD_WEB == true ]]; then
           rustup target add wasm32-unknown-unknown --toolchain "$RUSTUP_TOOLCHAIN"
           bash scripts/ci-tool.sh trunk "$RUNNER_TEMP/vellum-bin"
+          bash scripts/ci-tool.sh cargo-about "$RUNNER_TEMP/vellum-bin"
           echo "$RUNNER_TEMP/vellum-bin" >> "$GITHUB_PATH"
         fi

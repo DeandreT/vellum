@@ -8,6 +8,11 @@ fontconfig libraries, and a working Vulkan driver. Other native platforms and
 older Linux distributions are not qualified by this workflow. Serve the web
 archive over HTTP; it can be mounted at a subpath.
 
+Both archives include Vellum's `LICENSE` and `THIRD-PARTY-NOTICES/`. The latter
+contains license texts for the locked Rust dependencies of each target,
+upstream notice and copyright files, and Rust standard library notices. The
+web archive also includes the license for the Trunk bootstrap in `index.html`.
+
 ## Verify a download
 
 Use a current GitHub CLI, authenticated with `gh auth login`, and Cosign 3.
@@ -16,18 +21,22 @@ Download the archive and its matching `.sigstore.json` bundle from the
 script from the reviewed source repository. For example, for the Linux archive:
 
 ```sh
-tag=v0.2.0
-asset="vellum-$tag-linux-x86_64.tar.gz"
-gh release download "$tag" -R DeandreT/vellum -p "$asset" -p "$asset.sigstore.json"
-sha=$(gh api "repos/DeandreT/vellum/commits/refs/tags/$tag" --jq .sha)
-bash scripts/verify-release-asset.sh "$asset" "refs/tags/$tag" "$sha"
-mkdir vellum
-tar -xzf "$asset" -C vellum
-./vellum/vellum --version
+(
+  set -eu
+  tag=v0.2.0
+  asset="vellum-$tag-linux-x86_64.tar.gz"
+  gh release download "$tag" -R DeandreT/vellum -p "$asset" -p "$asset.sigstore.json"
+  sha=$(gh api "repos/DeandreT/vellum/commits/refs/tags/$tag" --jq .sha)
+  bash scripts/verify-release-asset.sh "$asset" "refs/tags/$tag" "$sha"
+  mkdir vellum
+  tar -xzf "$asset" -C vellum
+  ./vellum/vellum --version
+)
 ```
 
-For the browser studio, use `vellum-$tag-web.tar.gz` as `asset`. Both
-checks must succeed before extracting a download: the native GitHub attestation
+For the browser studio, use `vellum-$tag-web.tar.gz` as `asset` and serve the
+extracted files instead of running the CLI. Both checks must succeed before
+extracting a download: the native GitHub attestation
 must match the bytes, repository, release workflow, ref, and source commit;
 the Cosign bundle must match those same bytes and the exact GitHub Actions
 workflow identity/ref and OIDC issuer. `SHA256SUMS` is also attested and signed.
@@ -52,4 +61,8 @@ a separate job attests, signs and verifies the exact assets, and a final job
 verifies the downloaded assets again before publishing them. Versions before
 1.0.0 are marked as prereleases and do not become the latest stable release.
 Branch runs and manual dispatches do not publish. If a check fails, resolve it
-before retrying the failed run; there is no unsigned release path.
+before retrying the run; there is no unsigned release path. Unsigned workflow
+artifacts expire after one day and verified workflow artifacts after seven,
+while GitHub allows reruns for up to 30 days. If a required artifact expired,
+rerun **all jobs** so the workflow rebuilds and signs fresh artifacts;
+rerunning failed jobs alone can reuse expired artifact IDs.

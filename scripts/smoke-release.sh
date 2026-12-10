@@ -15,9 +15,22 @@ mkdir -p "$temp/native" "$temp/site/studio"
 )
 tar -xzf "$output/$name-linux-x86_64.tar.gz" -C "$temp/native"
 tar -xzf "$output/$name-web.tar.gz" -C "$temp/site/studio"
+for bundle in "$temp/native" "$temp/site/studio"; do
+  notices="$bundle/THIRD-PARTY-NOTICES"
+  grep -Fq 'GNU GENERAL PUBLIC LICENSE' "$bundle/LICENSE"
+  grep -Fq 'Redistributions in binary form must reproduce' "$notices"/tiny-skia-*/LICENSE
+  grep -Fq 'International Business Machines' "$notices"/font8x8-*/GLYPH-ATTRIBUTION.md
+  test -s "$notices/rust-standard-library/COPYRIGHT-library.html"
+  test -s "$notices/LICENSES.txt"
+done
+test -s "$temp/site/studio/THIRD-PARTY-NOTICES/trunk-LICENSE-MIT"
 (
   cd "$temp/native"
-  for doc in RELEASING.md ARCHITECTURE.md; do
+  docs=(RELEASING.md ARCHITECTURE.md)
+  if grep -Fq '(PILOT.md)' README.md; then
+    docs+=(PILOT.md)
+  fi
+  for doc in "${docs[@]}"; do
     if [[ ! -s $doc ]]; then
       printf 'Missing README link target: %s\n' "$doc" >&2
       exit 1

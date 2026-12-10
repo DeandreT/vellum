@@ -18,6 +18,9 @@ cargo build --locked --release -p cli -p desktop --target-dir "$target"
 mkdir -p "$stage/native"
 install -m 0755 "$target/release/vellum" "$target/release/vellum-desktop" "$stage/native"
 cp LICENSE README.md RELEASING.md ARCHITECTURE.md "$stage/native/"
+if [[ -f PILOT.md ]]; then
+  cp PILOT.md "$stage/native/"
+fi
 cp -R examples "$stage/native/"
 
 # Trunk invokes Cargo itself; keep its target files in the same checkout's build area.
@@ -26,9 +29,13 @@ cp -R examples "$stage/native/"
   CARGO_TARGET_DIR="$target" trunk build --release --locked --public-url ./ --dist "$stage/web"
 )
 cp LICENSE "$stage/web/"
+bash scripts/package-licenses.sh "$stage/native/THIRD-PARTY-NOTICES" x86_64-unknown-linux-gnu cli desktop
+bash scripts/package-licenses.sh "$stage/web/THIRD-PARTY-NOTICES" wasm32-unknown-unknown web
+# The served index contains the Trunk v0.22.2 JavaScript bootstrap.
+cp scripts/release-notices/trunk-LICENSE-MIT "$stage/web/THIRD-PARTY-NOTICES/"
 
-tar -czf "$output/$name-linux-x86_64.tar.gz" -C "$stage/native" .
-tar -czf "$output/$name-web.tar.gz" -C "$stage/web" .
+tar --sort=name -czf "$output/$name-linux-x86_64.tar.gz" -C "$stage/native" .
+tar --sort=name -czf "$output/$name-web.tar.gz" -C "$stage/web" .
 (
   cd "$output"
   sha256sum "$name-linux-x86_64.tar.gz" "$name-web.tar.gz" > SHA256SUMS

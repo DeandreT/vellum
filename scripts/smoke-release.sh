@@ -17,6 +17,12 @@ tar -xzf "$output/$name-linux-x86_64.tar.gz" -C "$temp/native"
 tar -xzf "$output/$name-web.tar.gz" -C "$temp/site/studio"
 (
   cd "$temp/native"
+  for doc in RELEASING.md ARCHITECTURE.md; do
+    if [[ ! -s $doc ]]; then
+      printf 'Missing README link target: %s\n' "$doc" >&2
+      exit 1
+    fi
+  done
   cli_version=$(./vellum --version)
   if [[ ${cli_version##* } != "$version" ]]; then
     printf 'Unexpected CLI version: %s (expected %s)\n' "$cli_version" "$version" >&2

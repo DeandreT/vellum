@@ -17,7 +17,7 @@ trap 'rm -r -- "$stage"' EXIT
 cargo build --locked --release -p cli -p desktop --target-dir "$target"
 mkdir -p "$stage/native"
 install -m 0755 "$target/release/vellum" "$target/release/vellum-desktop" "$stage/native"
-cp LICENSE README.md "$stage/native/"
+cp LICENSE README.md RELEASING.md ARCHITECTURE.md "$stage/native/"
 cp -R examples "$stage/native/"
 
 # Trunk invokes Cargo itself; keep its target files in the same checkout's build area.

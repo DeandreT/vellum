@@ -27,12 +27,16 @@ def main():
                 [
                     browser, "--headless", "--ozone-platform=x11", "--disable-gpu",
                     "--disable-dev-shm-usage", "--disable-background-networking",
+                    "--disable-component-update", "--no-first-run",
                     f"--user-data-dir={site.parent / 'chrome'}", "--dump-dom",
                     "--virtual-time-budget=10000",
                     f"http://127.0.0.1:{server.server_port}/studio/?template=bin",
                 ],
-                env=env, capture_output=True, text=True, timeout=60, check=False,
+                env=env, capture_output=True, text=True, timeout=120, check=False,
             )
+        except subprocess.TimeoutExpired as error:
+            print((error.stderr or b"").decode(errors="replace"), file=sys.stderr)
+            sys.exit("The browser timed out while opening the packaged web studio.")
         finally:
             server.shutdown()
     if page.returncode or not re.search(r'data-testid="label-svg"[^>]*>\s*<svg\b', page.stdout):

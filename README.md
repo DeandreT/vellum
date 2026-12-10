@@ -9,7 +9,9 @@ See [Releases](RELEASING.md) for the prebuilt Linux and browser studios, the
 Linux CLI, and how to verify the downloads.
 
 The [0.2.0 compatibility pilot](PILOT.md) defines the supported carton workflow
-and the limits of software print verification.
+and the limits of software print verification. See the
+[0.9.0 candidate targets](PILOT.md#090-candidate-targets) for downloaded-release
+compatibility and upgrade and rollback checks.
 
 ## Studio
 

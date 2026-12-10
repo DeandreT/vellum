@@ -41,10 +41,23 @@ jobs:
         run: |
           version=$(bash scripts/release-version.sh)
           if [[ $GITHUB_REF == refs/tags/* ]]; then
-            [[ $GITHUB_REF_NAME == "v$version" ]]
-            [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
+            if [[ $GITHUB_REF_NAME != "v$version" ]]; then
+              echo "::error::The tag must match workspace version v$version."
+              exit 1
+            fi
+            if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.type) != tag ]]; then
+              echo "::error::Use an annotated tag with the release notes."
+              exit 1
+            fi
+            if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha) != "$GITHUB_SHA" ]]; then
+              echo "::error::The remote tag does not resolve to this run's source commit."
+              exit 1
+            fi
             status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
-            [[ $status == identical || $status == ahead ]]
+            if [[ $status != identical && $status != ahead ]]; then
+              echo "::error::The tagged commit must be on main."
+              exit 1
+            fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
@@ -141,4 +154,5 @@ jobs:
           done
           (cd dist && sha256sum --check --strict SHA256SUMS)
           [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${files[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vellum $GITHUB_REF_NAME" \
+            --notes-from-tag "${files[@]}"

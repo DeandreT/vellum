@@ -16,13 +16,14 @@ Download the archive and its matching `.sigstore.json` bundle from the
 script from the reviewed source repository. For example, for the Linux archive:
 
 ```sh
-tag=v0.1.0
+tag=v0.2.0
 asset="vellum-$tag-linux-x86_64.tar.gz"
 gh release download "$tag" -R DeandreT/vellum -p "$asset" -p "$asset.sigstore.json"
 sha=$(gh api "repos/DeandreT/vellum/commits/refs/tags/$tag" --jq .sha)
 bash scripts/verify-release-asset.sh "$asset" "refs/tags/$tag" "$sha"
-tar -xzf "$asset"
-./vellum --version
+mkdir vellum
+tar -xzf "$asset" -C vellum
+./vellum/vellum --version
 ```
 
 For the browser studio, use `vellum-$tag-web.tar.gz` as `asset`. Both
@@ -43,8 +44,9 @@ archives, checksum file and Cosign bundles. Verify an asset as above, passing
 the rehearsal ref (`refs/heads/...`) and the triggering commit instead of a tag.
 GitHub and Cosign use public Sigstore for these public-repository runs.
 
-For a release, the tag `vMAJOR.MINOR.PATCH` must match the Cargo workspace version
-and point to a commit on `main`. Push the tag only after qualifying that commit.
+For a release, create an annotated `vMAJOR.MINOR.PATCH` tag matching the Cargo
+workspace version and pointing to a commit on `main`. Use the annotation for
+the Vellum release notes. Push the tag only after qualifying that commit.
 A tag push invokes **Release**: a build job packages and runs the deliverables,
 a separate job attests, signs and verifies the exact assets, and a final job
 verifies the downloaded assets again before publishing them. Branch runs and

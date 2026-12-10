@@ -17,23 +17,36 @@ tar -xzf "$output/$name-linux-x86_64.tar.gz" -C "$temp/native"
 tar -xzf "$output/$name-web.tar.gz" -C "$temp/site/studio"
 (
   cd "$temp/native"
-  [[ $(./vellum --version) == "vellum $version" ]]
+  cli_version=$(./vellum --version)
+  if [[ ${cli_version##* } != "$version" ]]; then
+    printf 'Unexpected CLI version: %s (expected %s)\n' "$cli_version" "$version" >&2
+    exit 1
+  fi
   ./vellum compile examples/carton-4x6.vellum --data examples/carton-data.json \
     --format zpl --dpi 203 --output "$temp/carton.zpl"
-  grep -Fxq '^XA' "$temp/carton.zpl"
+  grep -Fx '^XA' "$temp/carton.zpl"
 )
 
+# Xvfb cannot present through a hardware Vulkan driver on hosted runners.
+mesa_drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+if [[ ! -f ${mesa_drivers[0]} ]]; then
+  printf 'Install Mesa Lavapipe to smoke-test the desktop studio.\n' >&2
+  exit 1
+fi
 env -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR -u XDG_SESSION_TYPE -u DBUS_SESSION_BUS_ADDRESS \
-  xvfb-run -a bash -euo pipefail -c '
-    "$1" > "$2" 2>&1 &
-    desktop=$!
-    trap '\''kill "$desktop" 2>/dev/null || true; wait "$desktop" 2>/dev/null || true'\'' EXIT
-    if ! timeout 30 xdotool search --sync --onlyvisible --name "^Vellum Desktop"; then
-      cat "$2" >&2
-      exit 1
-    fi
-    kill -0 "$desktop"
-  ' bash "$temp/native/vellum-desktop" "$temp/desktop.log"
+  VK_DRIVER_FILES="${mesa_drivers[0]}" MESA_VK_WSI_DEBUG=sw \
+  xvfb-run -a -s '-screen 0 1600x1000x24' \
+    bash -euo pipefail -s -- "$temp/native/vellum-desktop" "$temp/desktop.log" <<'BASH'
+"$1" > "$2" 2>&1 &
+desktop=$!
+trap 'kill "$desktop" 2>/dev/null || true; wait "$desktop" 2>/dev/null || true' EXIT
+if ! timeout 30 xdotool search --sync --onlyvisible --name "^Vellum Desktop" ||
+  ! kill -0 "$desktop"; then
+  printf 'The packaged desktop studio did not open its window.\n' >&2
+  cat "$2" >&2
+  exit 1
+fi
+BASH
 
 # Mount under a subpath so root-relative Trunk URLs fail this check.
 python3 scripts/smoke-web.py "$temp/site"

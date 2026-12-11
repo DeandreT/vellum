@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=infra/azure-target.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+operation=${1:?Usage: fence-target.sh close|drain|open}
+if [[ $operation == close ]]; then require_target; else require_live_target; fi
+: "${PGUSER:?Use the DB print-fence principal, not an application role}"
+PGHOST=$(foundation_output postgresHost)
+[[ $PGHOST =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]] || fail 'Invalid foundation database hostname.'
+if [[ -n ${FENCE_SANDBOX_SECRET:-} ]]; then
+  [[ $STAGE == sandbox && $FENCE_SANDBOX_SECRET =~ ^[a-f0-9]{32}$ ]] ||
+    fail 'A database fence password is only supported in a disposable sandbox.'
+fi
+verify_artifact vellum-operations "${FENCE_IMAGE_DIGEST:?}"
+
+case "$operation" in
+  close) [[ ${EXPECTED_EPOCH:-} =~ $uuid ]] || fail 'Provide the expected current epoch.' ;;
+  drain)
+    : "${EXPECTED_EPOCH:?}" "${CLAIM_EPOCH:?}"
+    [[ $EXPECTED_EPOCH =~ $uuid && $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$EXPECTED_EPOCH" && $CLAIM_EPOCH != "$nil" ]] ||
+      fail 'Specify a different, non-nil epoch for the rollout.'
+    ;;
+  open)
+    : "${CLAIM_EPOCH:?}" "${IMAGE_DIGEST:?}"
+    require_artifact
+    [[ $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]]
+    recovery=false
+    [[ $(foundation_output postgresMode) != recovered ]] || recovery=true
+    jq -e --arg instance "$INSTANCE" --arg epoch "$CLAIM_EPOCH" --argjson recovery "$recovery" \
+      --arg source "$SOURCE_COMMIT" --arg image "$IMAGE_DIGEST" --arg ops "$FENCE_IMAGE_DIGEST" '
+      .instance == $instance and .epoch == $epoch and .source == $source and
+      .image == $image and .operations == $ops and .journalsReconciled == true and
+      (.evidence | strings | startswith("https://")) and
+      .recovery == $recovery and
+      (if $recovery then .restoredBlobsVerified == true else true end)
+    ' <<< "${PRINT_APPROVAL:?Protected print release evidence is required}" >/dev/null ||
+      fail 'Print release evidence is missing or does not bind this instance, epoch and artifact.'
+    verify_artifact
+    expected_image="$SERVER/vellum-service@$IMAGE_DIGEST"
+    for role in api agent worker; do
+      app=$(az containerapp show -g "$GROUP" -n "$VELLUM_NAME-$role" --only-show-errors -o json)
+      revision=$(jq -er '.properties.latestReadyRevisionName | strings | select(length > 0)' <<< "$app")
+      runtime=$(az containerapp revision show -g "$GROUP" -n "$VELLUM_NAME-$role" \
+        --revision "$revision" --only-show-errors -o json)
+      jq -e --arg role "$role" --arg image "$expected_image" --arg epoch "$CLAIM_EPOCH" '
+        .properties.active and
+        (if $role == "worker" then .properties.runningState == "Running" and .properties.replicas >= 1
+         else .properties.healthState == "Healthy" end) and
+        any(.properties.template.containers[]; .name == "vellum" and .image == $image and
+          .args == [$role] and
+          ($role != "agent" or any(.env[]; .name == "VELLUM_CLAIM_EPOCH" and .value == $epoch)))
+      ' <<< "$runtime" >/dev/null || fail "Unqualified $role revision."
+      if [[ $role == api ]]; then
+        jq -e --arg rev "$revision" '
+          [.properties.configuration.ingress.traffic[] | select(.weight > 0)] |
+          length == 1 and .[0].revisionName == $rev and .[0].weight == 100
+        ' <<< "$app" >/dev/null || fail 'Explicitly promote the qualified API revision first.'
+      fi
+    done
+    ;;
+  *) fail 'Unknown print operation.' ;;
+esac
+
+tags=$(jq -cn --arg stage "$STAGE" --arg owner "$OWNER" --arg id "$INSTANCE" --arg expires "$EXPIRES" \
+  '{project:"vellum", stage:$stage, owner:$owner, instanceId:$id, expiresOn:$expires}')
+az deployment group create -g "$GROUP" -n "vellum-fence-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" \
+  --template-file fence.bicep --mode Incremental --only-show-errors -o none \
+  --parameters "name=$VELLUM_NAME" "location=$REGION" "tags=$tags" "registryServer=$SERVER" \
+  "imageDigest=$FENCE_IMAGE_DIGEST" "postgresHost=$PGHOST" "postgresUser=$PGUSER" \
+  "sandboxSecretVersion=${FENCE_SANDBOX_SECRET:-}" \
+  "expectedEpoch=${EXPECTED_EPOCH:-}" "claimEpoch=${CLAIM_EPOCH:-}"
+override=$(mktemp)
+trap 'rm -f -- "$override"' EXIT
+az containerapp job show -g "$GROUP" -n "$VELLUM_NAME-fence" \
+  --query properties.template --only-show-errors -o json |
+  jq -e --arg operation "$operation" --arg image "$SERVER/vellum-operations@$FENCE_IMAGE_DIGEST" '
+    select(.containers | length == 1 and .[0].name == "fence" and .[0].image == $image and .[0].args == ["status"])
+    | .containers[0].args = [$operation]
+  ' > "$override" || fail 'Fence job template does not match the signed operations digest.'
+run_job "$VELLUM_NAME-fence" 180 --yaml "$override"
+if [[ $operation == drain ]]; then
+  printf 'epoch=%s\ninstance=%s\n' "$CLAIM_EPOCH" "$INSTANCE" >> "${GITHUB_OUTPUT:?}"
+fi

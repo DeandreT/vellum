@@ -1,0 +1,84 @@
+name: Azure service image
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: azure-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: azure-image
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { repository: vellum-service, file: service/Dockerfile }
+          - { repository: vellum-operations, file: infra/Dockerfile }
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      GROUP: ${{ vars.VELLUM_RESOURCE_GROUP }}
+      VELLUM_NAME: ${{ vars.VELLUM_NAME }}
+      REGION: ${{ vars.VELLUM_REGION }}
+      STAGE: registry
+      INSTANCE: ${{ vars.VELLUM_INSTANCE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Authorize the build registry
+        id: registry
+        shell: bash
+        env:
+          IMAGE_REPOSITORY: ${{ matrix.repository }}
+        run: |
+          source infra/azure-target.sh
+          require_live_target
+          registry_target
+          az acr login -n "$REGISTRY" --subscription "$REGISTRY_SUB" --only-show-errors -o none
+          printf 'image=%s/%s\n' "$SERVER" "$IMAGE_REPOSITORY" >> "$GITHUB_OUTPUT"
+          printf 'epoch=%s\n' "$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: image
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.registry.outputs.epoch }}
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          outputs: type=image,push=true,rewrite-timestamp=true
+          provenance: false
+          tags: ${{ steps.registry.outputs.image }}:git-${{ github.sha }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ${{ steps.registry.outputs.image }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+      - name: Sign the same OCI digest
+        shell: bash
+        env:
+          IMAGE: ${{ steps.registry.outputs.image }}@${{ steps.image.outputs.digest }}
+        run: |
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign
+          "$RUNNER_TEMP/vellum-bin/cosign" sign --yes "$IMAGE"
+          printf 'Image: `%s`\n\nSource: `%s`\n' "$IMAGE" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

@@ -219,6 +219,11 @@ fn content_name(content: &ir::Content) -> &'static str {
     match content {
         Text { .. } => "Text",
         Field { .. } => "Bound text",
+        ShapedText {
+            value: ir::Expr::Literal(_),
+            ..
+        } => "OpenType text",
+        ShapedText { .. } => "Bound OpenType text",
         Barcode { .. } => "Barcode",
         Rectangle { .. } => "Rectangle",
         Line { .. } => "Line",

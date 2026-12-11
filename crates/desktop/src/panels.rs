@@ -295,16 +295,21 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                 .flex_col()
                 .gap(px(4.0))
                 .child(eyebrow("ADD LAYER"))
-                .child(div().flex().flex_wrap().gap(px(4.0)).children(
-                    InsertKind::ALL.into_iter().map(|kind| {
-                        button(("add-layer", kind.id()), kind.title(), false).on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.panel = SidePanel::Inspector;
-                                view.edit(cx, |studio| studio.insert(kind));
-                            },
-                        ))
-                    }),
-                )),
+                .child(
+                    div().flex().flex_wrap().gap(px(4.0)).children(
+                        InsertKind::ALL
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, kind)| {
+                                button(("add-layer", index), kind.title(), false).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.panel = SidePanel::Inspector;
+                                        view.edit(cx, |studio| studio.insert(kind));
+                                    }),
+                                )
+                            }),
+                    ),
+                ),
         )
         .child(
             div()

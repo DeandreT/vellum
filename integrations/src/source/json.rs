@@ -11,6 +11,39 @@ use crate::{BatchError, Client, ItemReport, Mapping, SourceValue};
 
 use super::{Batch, MAX_ROW_BYTES};
 
+const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DOCUMENT_RECORDS: usize = 100_000;
+
+/// Submit a complete UTF-8 JSON array, preserving item order. A document
+/// syntax or framing error prevents all submissions, including earlier items.
+pub fn submit_json(
+    client: &Client,
+    mapping: &Mapping,
+    input: impl Read,
+    report: impl FnMut(ItemReport) -> io::Result<()>,
+) -> Result<bool, BatchError> {
+    let mut text = String::new();
+    input
+        .take((MAX_DOCUMENT_BYTES + 1) as u64)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_DOCUMENT_BYTES {
+        return Err(BatchError::JsonShape("document exceeds 16 MiB"));
+    }
+    // Keep raw slices so a valid JSON number outside the mapped numeric
+    // range is a row error, without rounding it or rejecting the document.
+    let JsonRecords(records) = serde_json::from_str(&text)?;
+    let mut batch = Batch::new(client, mapping, report);
+    for (index, record) in records.into_iter().enumerate() {
+        let ordinal = index as u64 + 1;
+        if record.get().len() > MAX_ROW_BYTES {
+            batch.item(ordinal, |_| None, Some("JSON item exceeds 64 KiB"))?;
+        } else {
+            submit_item(&mut batch, ordinal, record.get().as_bytes())?;
+        }
+    }
+    Ok(batch.all_admitted())
+}
+
 /// Submit a file or stream containing one JSON object per line.
 pub fn submit_json_lines(
     client: &Client,
@@ -39,24 +72,60 @@ pub fn submit_json_lines(
             batch.item(ordinal, |_| None, Some("JSON line exceeds 64 KiB"))?;
             continue;
         }
-        match serde_json::from_slice::<JsonRecord>(&line) {
-            Ok(JsonRecord(fields)) => {
-                batch.item(
-                    ordinal,
-                    |name| fields.get(name).map(JsonScalar::as_source_value),
-                    None,
-                )?;
-            }
-            Err(_) => {
-                batch.item(
-                    ordinal,
-                    |_| None,
-                    Some("expected a flat JSON object with unique fields and scalar values"),
-                )?;
-            }
-        }
+        submit_item(&mut batch, ordinal, &line)?;
     }
     Ok(batch.all_admitted())
+}
+
+fn submit_item(
+    batch: &mut Batch<'_, impl FnMut(ItemReport) -> io::Result<()>>,
+    ordinal: u64,
+    item: &[u8],
+) -> Result<(), BatchError> {
+    match serde_json::from_slice::<JsonRecord>(item) {
+        Ok(JsonRecord(fields)) => batch.item(
+            ordinal,
+            |name| fields.get(name).map(JsonScalar::as_source_value),
+            None,
+        ),
+        Err(_) => batch.item(
+            ordinal,
+            |_| None,
+            Some("expected a flat JSON object with unique fields and scalar values"),
+        ),
+    }
+}
+
+struct JsonRecords<'a>(Vec<&'a RawValue>);
+
+impl<'de> Deserialize<'de> for JsonRecords<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = JsonRecords<'de>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an array of JSON records")
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                mut array: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut records = Vec::new();
+                while let Some(item) = array.next_element::<&RawValue>()? {
+                    if records.len() == MAX_DOCUMENT_RECORDS {
+                        return Err(de::Error::custom("JSON array exceeds 100,000 items"));
+                    }
+                    records.push(item);
+                }
+                Ok(JsonRecords(records))
+            }
+        }
+
+        deserializer.deserialize_seq(Visitor)
+    }
 }
 
 enum JsonScalar {

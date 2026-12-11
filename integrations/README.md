@@ -101,7 +101,14 @@ row without stopping later rows. Blank rows are skipped. Input archives are
 bounded to 16 MiB compressed, 64 MiB expanded and 500,000 cells in the
 selected worksheet.
 
-## Ingest JSON Lines or join database records
+## Ingest JSON documents or JSON Lines
+
+Use `submit-json --mapping mapping.json orders.json` for a complete UTF-8
+JSON array of records. The command validates document syntax and the outer
+array before submitting anything. The limit is 16 MiB and 100,000 items.
+Each array element has a one-based report ordinal. Non-record elements, invalid
+field values and items over 64 KiB fail individually. Validate item IDs as text
+in the same mapping used by other sources.
 
 Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON
 objects, one per line. Use `-` for standard input. Each object can contain
@@ -112,6 +119,8 @@ mapped value, duplicate JSON key or malformed line is reported without
 stopping later lines. Archive delivered events before reading them from
 standard input if the upstream sender cannot replay them. The command
 does not subscribe to or settle deliveries with a message broker.
+
+## Join database records
 
 Use `submit-sqlite` with a read-only SQLite database or a consistent,
 versioned source snapshot. The connector uses bundled SQLite 3.54.1.
@@ -224,6 +233,35 @@ request. An existing snapshot is preserved; use `submit-csv` with that
 retained file, mapping and service actor for safe replay. Use the scheduler's
 private intake directory and distinct snapshot path for each external batch.
 
+## Submit a scheduled local or SFTP export
+
+Schedule one invocation per delivered CSV. The producer must close the
+export and atomically rename it to its ready name on the same filesystem.
+Schedule `submit-file` against that ready name; it does not discover or
+follow files in a directory. For an SFTP export, the remote sender must
+publish the ready name the same way.
+
+```sh
+vellum-integrations submit-file --mapping mapping.json \
+  --snapshot retained/shift-42.csv ready/shift-42.csv
+vellum-integrations submit-sftp --mapping mapping.json \
+  --snapshot retained/shift-43.csv --user wms --host-sha256 "$SFTP_HOST_SHA256" \
+  sftp://source.example/exports/shift-43.csv
+```
+
+For SFTP, install a `curl` build that supports SFTP and SHA-256 host-key
+verification, provide a task-scoped SSH private-key file via `VELLUM_SFTP_KEY`
+and configure the server key's base64 SHA-256 digest (with its trailing `=`).
+The CLI uses the explicit key without interactive prompts, does not read a
+curl config, and does not use an SSH agent or a proxy.
+
+Both commands publish the complete CSV at a fresh private snapshot path
+before starting job admission. A transfer error leaves no published snapshot.
+The input is capped at 64 MiB. Use the existing `submit-csv` command with
+the retained mapping, actor and snapshot to retry without contacting the
+source. A scheduler should retain reports from exit code `2` for per-record
+handling and retry `unconfirmed` items according to the recorded retry delay.
+
 ## Run the local contract fixture
 
 ```sh
@@ -238,6 +276,11 @@ corrected records, conflicts and rollback. The fixture's capture status and
 digest are synthetic responses; these tests do not render or contact a printer.
 The first input row maps to the repository's `examples/carton-data.json`
 for use with the service's independent 203 dpi capture test.
+
+Set `VELLUM_TEST_SFTP=1` for the opt-in SFTP case on Linux with OpenSSH and a
+matching `curl`. The test starts its own loopback server with generated keys,
+checks that missing, oversized and wrong-host-key transfers admit nothing,
+and replays the retained CSV after the server stops.
 
 In a checkout that also contains the service's disposable runner, use its
 fixture hook to admit those same records through the real service:

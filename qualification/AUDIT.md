@@ -159,3 +159,37 @@ does not qualify the hosted API, service-to-agent job, live WMS, or hardware.
 release decisions, exact retained package comparison, publication lifecycle
 rules, and selecting historical records by their original identity. This
 does not qualify hosted approval or external identity enforcement.
+
+### Linux managed agent
+
+[PR #14](https://github.com/DeandreT/vellum/pull/14) landed at
+`1a4dab9cdee52455a4eb8254c9d0e93da7bd577c`, identical to the joined tree
+tested with the Linux CLI and spooler. The
+[loopback fixture](../scripts/check-managed-print.py) reproduced the exact
+carton, preserved claim/receipt identity across lost responses, denied
+corrupt payloads and bounded a slow handoff. An interrupted handoff stayed
+uncertain without a second printer connection. The joined tests also
+covered the migrated CLI entry points and the printing guide's packaging
+contract. This is not the combined service stack, Windows runtime, a live
+CUPS backend, or physical output.
+
+### Windows installation helper
+
+[PR #75](https://github.com/DeandreT/vellum/pull/75) landed at
+`1b6278d7557e2898c74d58e6d7d51ef612400156`. PowerShell on Linux verified the
+actual signed Windows rehearsal ZIP before staging, preserved retained
+data, and denied tampered input and unavailable rollback. This does not
+establish Windows execution or upgrade/rollback between two released
+Windows versions.
+
+### Synthetic production sources
+
+[PR #74](https://github.com/DeandreT/vellum/pull/74) landed at
+`2071b1a7173c8eba93898ffb21b88ba418f79f2f`. The [integration fixture](../integrations/tests/wms_contract.py)
+exercises read-only parameterized SQLite joins and local mapped jobs.
+JSON Lines rejects unsupported shapes, out-of-range integer tokens and
+nonfinite decimal tokens without submitting those records. Later genuine
+records, both signed integer boundaries and finite decimals are accepted.
+The SQLite client refuses a query containing an embedded NUL before SQLite
+opens the database. This covers synthetic adapters only, not real ERP/WMS/MES
+connections, production drivers or the combined service path.

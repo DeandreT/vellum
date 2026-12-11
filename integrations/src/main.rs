@@ -12,7 +12,8 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json_lines, submit_sqlite,
+    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json_lines, submit_sqlite, submit_tsv,
+    submit_xml,
 };
 
 #[derive(Parser)]
@@ -28,6 +29,18 @@ struct Options {
 enum Command {
     /// Map a complete CSV file and emit one JSON report per source row
     SubmitCsv {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map a complete tab-delimited file and emit one JSON report per source row
+    SubmitTsv {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map the flat record elements of a complete UTF-8 XML document
+    SubmitXml {
         #[arg(long)]
         mapping: PathBuf,
         input: PathBuf,
@@ -80,6 +93,14 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
         Command::SubmitCsv { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_csv(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitTsv { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_tsv(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitXml { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_xml(&client, &mapping, open_input(&input)?, report)?
         }
         Command::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;

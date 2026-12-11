@@ -647,15 +647,15 @@ impl<'b> Reader<'_, 'b> {
             .resource(b"XObject", name)
             .and_then(|v| v.as_stream().ok())
         else {
-            self.builder.migration_blocker(
-                REQUIRED_ARTWORK,
-                location,
-                "Missing or unsupported PDF external object.",
-            );
+            self.warn_once("Do", "Missing or unsupported external object.");
             return Ok(());
         };
         let dict = &stream.dict;
         let prop = |key| dict.get(key).ok();
+        if prop(b"Subtype").and_then(|v| v.as_name().ok()) != Some(b"Image") {
+            self.warn_once("Do image", "Non-image PDF external objects were omitted.");
+            return Ok(());
+        }
         let dimensions = prop(b"Width")
             .and_then(|v| v.as_i64().ok())
             .zip(prop(b"Height").and_then(|v| v.as_i64().ok()));
@@ -682,7 +682,6 @@ impl<'b> Reader<'_, 'b> {
                 && *h > 0
                 && w.saturating_mul(*h) <= MAX_PIXELS as i64
                 && channels != 0
-                && prop(b"Subtype").and_then(|v| v.as_name().ok()) == Some(b"Image")
                 && standard_decode
                 && prop(b"ImageMask").is_none_or(|v| v.as_bool().ok() == Some(false))
                 && ![b"Mask".as_slice(), b"SMask"]

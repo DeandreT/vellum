@@ -381,13 +381,58 @@ fn explicitly_mapped_svg_artwork_renders_identically_after_package_relocation() 
     assert!(!dir.join("label.vellum").exists());
 
     let remote_key = "https://example.invalid/original.png";
-    fs::write(dir.join("label.svg"), svg.replace("asset.png", remote_key)).unwrap();
     fs::create_dir(dir.join("maps")).unwrap();
     fs::write(
         dir.join("maps/labels.json"),
         json!({(remote_key): "../asset.png"}).to_string(),
     )
     .unwrap();
+    let attributes = r#"x="5" y="10" width="20" height="20""#;
+    let inline_geometry = r#"style="x:5px;y:10px;width:20px;height:20px""#;
+    let css_only = svg
+        .replace("asset.png", remote_key)
+        .replace(attributes, inline_geometry);
+    fs::write(dir.join("css-only.svg"), &css_only).unwrap();
+    let report = success(
+        dir,
+        &[
+            "inspect",
+            "css-only.svg",
+            "--asset-map",
+            "maps/labels.json",
+            "--report",
+        ],
+    );
+    let expected_bounds = json!({"x": 5.0, "y": 10.0, "width": 20.0, "height": 20.0});
+    assert_eq!(report["template"]["elements"][0]["bounds"], expected_bounds);
+
+    fs::write(
+        dir.join("zero.svg"),
+        svg.replace(attributes, r#"style="x:5px;y:10px;width:0;height:20px""#),
+    )
+    .unwrap();
+    let empty = success(
+        dir,
+        &[
+            "import",
+            "zero.svg",
+            "--strict",
+            "--report",
+            "-o",
+            "zero.vellum",
+        ],
+    );
+    assert_eq!(empty["migration"]["objects"], json!([]));
+    assert_eq!(
+        empty["migration"]["diagnostics"][0]["code"],
+        "svg_empty_image"
+    );
+
+    let conflicting = css_only.replace(
+        inline_geometry,
+        &format!(r#"x="99" y="99" width="1" height="2" {inline_geometry}"#),
+    );
+    fs::write(dir.join("label.svg"), conflicting).unwrap();
     let mapped = success(
         dir,
         &[
@@ -418,10 +463,7 @@ fn explicitly_mapped_svg_artwork_renders_identically_after_package_relocation() 
     success(dir, &["package", "label.vellum", "-o", "label.vpack"]);
     let template = success(dir, &["inspect", "label.vpack"]);
     let image = &template["template"]["elements"][0];
-    assert_eq!(
-        image["bounds"],
-        json!({"x": 5.0, "y": 10.0, "width": 20.0, "height": 20.0})
-    );
+    assert_eq!(image["bounds"], expected_bounds);
     assert_eq!(image["content"]["width"], 203);
     assert_eq!(image["content"]["grayscale"][0], 0);
     assert_eq!(image["content"]["grayscale"][202], 255);

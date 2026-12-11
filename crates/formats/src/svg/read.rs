@@ -234,8 +234,12 @@ fn visit(
 
     // Parse geometry before mutably borrowing the document builder.
     let number = |key, default| {
-        node.attribute(key)
-            .map(length)
+        let raw = if tag == "image" {
+            property(node, key)
+        } else {
+            node.attribute(key)
+        };
+        raw.map(length)
             .unwrap_or(Ok(default))
             .map_err(|m| FormatError::parse(InputFormat::Svg, location, format!("{key}: {m}")))
     };

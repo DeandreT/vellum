@@ -272,6 +272,29 @@ fn pdf_recovers_one_bit_artwork_with_row_padding_and_inverted_decode() {
             .to_string()
             .contains("/F05")
     );
+
+    let form = Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+        },
+        b"0 0 1 1 re f".to_vec(),
+    );
+    pdf.objects.insert(photo, form.into());
+    pdf.objects.insert(
+        commands,
+        Stream::new(dictionary! {}, b"/F05 Do 30 50 10 10 re f".to_vec()).into(),
+    );
+    bytes.clear();
+    pdf.save_to(&mut bytes).unwrap();
+    let with_form = import(InputFormat::Pdf, &bytes, &ImportOptions::default()).unwrap();
+    assert_eq!(with_form.template.elements.len(), 1);
+    with_form.require_conversion(false).unwrap();
+    assert!(matches!(
+        with_form.require_conversion(true),
+        Err(formats::FormatError::StrictImport)
+    ));
 }
 
 #[test]

@@ -81,4 +81,4 @@ jobs:
         run: |
           bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign
           "$RUNNER_TEMP/vellum-bin/cosign" sign --yes "$IMAGE"
-          printf 'Image: `%s`\n\nSource: `%s`\n' "$IMAGE" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf "Image: \`%s\`\n\nSource: \`%s\`\n" "$IMAGE" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

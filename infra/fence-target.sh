@@ -16,6 +16,13 @@ if [[ -n ${FENCE_SANDBOX_SECRET:-} ]]; then
 fi
 verify_artifact vellum-operations "${FENCE_IMAGE_DIGEST:?}"
 
+activation_epoch=''
+initial_restore=false
+if [[ $postgres_mode == recovered && ( $operation == drain || $operation == open ) ]]; then
+  activation_epoch=$(az containerapp list -g "$GROUP" --only-show-errors -o json | restore_activation_epoch "$PGHOST")
+  [[ -n $activation_epoch ]] || initial_restore=true
+fi
+
 record_fence=false
 case "$operation" in
   close) [[ ${EXPECTED_EPOCH:-} =~ $uuid ]] || fail 'Provide the expected current epoch.' ;;
@@ -33,7 +40,7 @@ case "$operation" in
     : "${EXPECTED_EPOCH:?}" "${CLAIM_EPOCH:?}"
     [[ $EXPECTED_EPOCH =~ $uuid && $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]] ||
       fail 'Invalid rollout epochs.'
-    if [[ $postgres_mode == recovered ]]; then
+    if [[ $initial_restore == true ]]; then
       [[ $EXPECTED_EPOCH == "$CLAIM_EPOCH" ]] || fail 'Use the same prepared restore epoch through first rollout.'
       operation=check-restore
     else
@@ -46,7 +53,8 @@ case "$operation" in
     require_artifact
     [[ $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]]
     recovery=false
-    if [[ $postgres_mode == recovered ]]; then
+    if [[ $initial_restore == true ]] ||
+      { [[ $activation_epoch == "$CLAIM_EPOCH" ]] && jq -e '.recovery == true' <<< "${PRINT_APPROVAL:-}" >/dev/null; }; then
       recovery=true
       operation=open-restore
     fi
@@ -95,7 +103,7 @@ az deployment group create -g "$GROUP" -n "vellum-fence-${GITHUB_RUN_ID:?}-${GIT
   --parameters "name=$VELLUM_NAME" "location=$REGION" "tags=$tags" "registryServer=$SERVER" \
   "imageDigest=$FENCE_IMAGE_DIGEST" "postgresHost=$PGHOST" "postgresUser=$PGUSER" \
   "sandboxSecretVersion=${FENCE_SANDBOX_SECRET:-}" \
-  "expectedEpoch=${EXPECTED_EPOCH:-}" "claimEpoch=${CLAIM_EPOCH:-}"
+  "expectedEpoch=${EXPECTED_EPOCH:-}" "claimEpoch=${CLAIM_EPOCH:-}" "restoreActivationEpoch=$activation_epoch"
 override=$(mktemp)
 trap 'rm -f -- "$override"' EXIT
 az containerapp job show -g "$GROUP" -n "$VELLUM_NAME-fence" \

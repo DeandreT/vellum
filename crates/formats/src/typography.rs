@@ -461,22 +461,19 @@ mod tests {
             "rtl",
         )
         .unwrap();
-        let visible_ids: Vec<_> = line.glyphs.iter().map(|glyph| glyph.id).collect();
-        let latin = "A12—0042"
+        let latin_ids: Vec<_> = "A12—0042"
             .chars()
-            .map(|c| fonts[0].face.glyph_index(c).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(&visible_ids[..latin.len()], latin);
-        let unjoined: Vec<_> = "مقر"
-            .chars()
-            .map(|c| fonts[1].face.glyph_index(c).unwrap())
+            .map(|c| fonts[0].face.glyph_index(c).unwrap().0)
             .collect();
-        let joined = &visible_ids[latin.len()..];
-        assert_eq!(joined.len(), unjoined.len());
-        assert_ne!(joined[0], unjoined[0], "meem must use a joining form");
-        assert_ne!(joined[1], unjoined[1], "qaf must use a joining form");
-        assert_eq!(joined[2], unjoined[2], "isolated reh is at the right");
-        assert!(line.glyphs.windows(2).all(|pair| pair[0].x < pair[1].x));
+        let (latin, arabic) = line.glyphs.split_at(latin_ids.len());
+        let ids = |glyphs: &[Glyph<'_>]| glyphs.iter().map(|glyph| glyph.id.0).collect::<Vec<_>>();
+        assert_eq!(ids(latin), latin_ids);
+        // The pinned Arabic face uses final meem, the two qaf dots, the
+        // initial qaf body, then isolated reh. Marks share their base cluster.
+        assert_eq!(ids(arabic), [21, 24, 9, 6]);
+        assert_eq!(arabic[3].id, fonts[1].face.glyph_index('ر').unwrap(),);
+        assert!(latin.windows(2).all(|pair| pair[0].x < pair[1].x));
+        assert!(latin[latin.len() - 1].x < arabic[0].x && arabic[0].x < arabic[3].x);
     }
 
     #[test]

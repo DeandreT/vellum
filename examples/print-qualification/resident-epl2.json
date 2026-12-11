@@ -1,0 +1,11 @@
+{
+  "format": "epl",
+  "dpi": 203,
+  "output": {
+    "mode": "resident_recall",
+    "dialect": "epl2_page_mode",
+    "form": "DOCK1",
+    "field_widths": {"dock": 6, "shift": 2},
+    "graphics": {"mark": "MARK1"}
+  }
+}

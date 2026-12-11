@@ -6,12 +6,14 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
 
 REPO = Path(__file__).resolve().parents[1]
 CARTON_HASH = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2"
+RESIDENT = REPO / "examples/print-qualification"
 
 
 def write_json(path, value):
@@ -75,6 +77,9 @@ def run(vellum, font_path, subset_path, root):
     carton_data = REPO / "examples/carton-data.json"
     reference = compile_label("carton", "zpl", carton, carton_data, profile("zpl", "native"))
     assert len(reference) == 544 and hashlib.sha256(reference).hexdigest() == CARTON_HASH
+    default = root / "carton-default.zpl"
+    cli("carton-default", "compile", carton, "--data", carton_data, "--format", "zpl", "-o", default)
+    assert default.read_bytes() == reference
     native_markers = {"zpl": b"^A0N", "epl": b'\r\nA', "tspl": b"\r\nTEXT ", "cpcl": b"\r\nTEXT "}
     packed = None
     for language, marker in native_markers.items():
@@ -166,6 +171,120 @@ def run(vellum, font_path, subset_path, root):
         "--journal", root / "journal.jsonl", "--job-id", "resident-1")
     assert (captured / "resident-1.print").read_bytes() == recall_bytes
 
+    check_line_profiles(root, cli, compile_label)
+
+
+def check_line_profiles(root, cli, compile_label):
+    records = json.loads((RESIDENT / "resident-records.json").read_text())
+    captured = root / "resident-capture"
+    captured.mkdir()
+    destinations = {lang: {
+        "format": lang, "destination": {"type": "capture_file", "directory": str(captured)},
+    } for lang in ("tspl", "epl", "cpcl")}
+    routes = write_json(root / "resident-routes.json", destinations)
+    reference_forms = {
+        "tspl": (
+            b'DOWNLOAD "DOCK1.BAS"\r\nIF LOF("DOCK1.DAT")<>8 THEN\r\nEND\r\nENDIF\r\n'
+            b'OPEN "DOCK1.DAT",0\r\nSEEK 0,0\r\nV00$=FREAD$(0,6)\r\nV01$=FREAD$(0,2)\r\n'
+            b'CLOSE 0\r\nSIZE 25.4 mm,25.4 mm\r\nGAP 2.5 mm,0 mm\r\nDIRECTION 0,0\r\nCLS\r\n'
+            b'TEXT 16,24,"1",0,1,1,V00$\r\nTEXT 16,48,"1",0,1,1,V01$\r\n'
+            b'PUTBMP 16,96,"MARK1.BMP"\r\nPRINT 1,1\r\nEOP\r\n'
+        ),
+        "epl": (
+            b'FS"DOCK1"\r\nV00,6,N,""\r\nV01,2,N,""\r\n'
+            b'A16,24,0,1,1,1,N,V00\r\nA16,48,0,1,1,1,N,V01\r\nGG16,96,"MARK1"\r\nFE\r\n'
+        ),
+        "cpcl": (
+            b'! DF DOCK1.FMT\r\n! 0 200 200 203 1\r\nPAGE-WIDTH 203\r\n'
+            b'TEXT 0 0 16 24 \\\\\r\nTEXT 0 0 16 48 \\\\\r\nFORM\r\nPRINT\r\n'
+        ),
+    }
+    for lang, profile_name, form, graphic in (
+        ("tspl", "tspl2", "DOCK1.BAS", "MARK1.BMP"),
+        ("epl", "epl2", "DOCK1", "MARK1"),
+        ("cpcl", "cpcl", "DOCK1.FMT", None),
+    ):
+        profile = RESIDENT / f"resident-{profile_name}.json"
+        template = RESIDENT / ("resident-graphic.vellum" if graphic else "resident-text.vellum")
+        download = root / f"provision.{lang}"
+        inventory = cli(f"provision-{lang}", "thermal-provision", template,
+                        "--thermal-profile", profile, "-o", download)
+        data = download.read_bytes()
+        form_bytes = reference_forms[lang]
+        assert data.endswith(form_bytes)
+        expected = {form: hashlib.sha256(form_bytes).hexdigest()}
+        if graphic:
+            if lang == "tspl":
+                header = b'DOWNLOAD "MARK1.BMP",70,'
+                image = data[len(header):len(header)+70]
+                assert image[:2] == b"BM" and len(image) == 70
+                assert struct.unpack_from("<III", image, 2) == (70, 0, 62)
+                assert struct.unpack_from("<IIHH", image, 18) == (8, 2, 1, 1)
+                assert image[54:62] == b'\xff\xff\xff\x00\x00\x00\x00\x00'
+                assert image[62:] == b'\x5a\0\0\0\xa5\0\0\0'
+                (root / graphic).write_bytes(image)
+            else:
+                header = b'GK"MARK1"\r\nGK"MARK1"\r\nGM"MARK1"134\r\n'
+                image = data[len(header):len(header)+134]
+                assert image[:4] == b'\x0a\x05\x01\x01'
+                assert struct.unpack_from("<HH", image, 8) == (7, 1)
+                assert image[65:70] == b'\x01\x02\x00\x01\x00'
+                assert image[16:22] == b'\x00\x00\x00\xff\xff\xff'
+                assert image[128:] == b'\x5a\xc1\xff\xa5\xc1\xff'
+                (root / "MARK1.PCX").write_bytes(image)
+            assert data == header + image + b"\r\n" + form_bytes
+            expected[graphic] = hashlib.sha256(image).hexdigest()
+        else:
+            assert data == form_bytes
+        assert inventory == {"assets": expected}
+        verified = write_json(root / f"verified-{lang}.json", inventory)
+
+        for index, ((dock, shift), record) in enumerate(zip(
+            (("000042", "01"), ("000107", "02")), records,
+        )):
+            name = f"{lang}-recall-{index}"
+            data_file = write_json(root / f"{name}.record", record)
+            recall = compile_label(name, lang, template, data_file, profile,
+                                   "--resident-inventory", verified)
+            commands = {
+                "tspl": f'KILL "DOCK1.DAT"\r\nDOWNLOAD "DOCK1.DAT",8,{dock}{shift}\r\nRUN "DOCK1.BAS"\r\n',
+                "epl": f'\r\nN\r\nq203\r\nQ203,20\r\nFR"DOCK1"\r\n?\r\n{dock}\r\n{shift}\r\nP1\r\n',
+                "cpcl": f'! UF DOCK1.FMT\r\n{dock}\r\n{shift}\r\n',
+            }
+            assert recall == commands[lang].encode(), recall
+            receipt = cli(f"capture-{name}", "print", template, "--format", lang,
+                          "--data", data_file, "--thermal-profile", profile,
+                          "--resident-inventory", verified, "--route", lang, "--routes",
+                          routes, "--journal", root / "resident-journal.jsonl", "--job-id", name)
+            assert receipt["outcome"]["evidence"]["kind"] == "capture_file"
+            assert (captured / f"{name}.print").read_bytes() == recall
+
+        absent = dict(expected)
+        del absent[graphic or form]
+        empty_inventory = write_json(root / f"missing-{lang}.json", {"assets": absent})
+        record = root / f"{lang}-recall-0.record"
+        compile_label(f"{lang}-missing", lang, template, record, profile, "--resident-inventory",
+                      empty_inventory, error="required resident asset is missing")
+        stale = write_json(root / f"stale-{lang}.json", {"assets": dict(expected, **{form: "f"*64})})
+        compile_label(f"{lang}-stale", lang, template, record, profile, "--resident-inventory",
+                      stale, error="resident asset SHA-256 differs")
+        for case, value in (("command", "00\r\nP1"), ("short", "0042")):
+            bad = write_json(root / f"{lang}-{case}.record", dict(records[0], dock={
+                "type": "text", "value": value,
+            }))
+            compile_label(f"{lang}-{case}-refused", lang, template, bad, profile,
+                          "--resident-inventory", verified, error="requires exactly 6 ASCII")
+
+        cli(f"{lang}-unsupported-font", "thermal-provision", template, "--thermal-profile",
+            profile, "--font-file", root / "wrong.ttf", "-o", root / "unsupported.out",
+            error="font download is unsupported")
+        assert not (root / "unsupported.out").exists()
+
+    cli("cpcl-unsupported-graphic", "thermal-provision", RESIDENT / "resident-graphic.vellum",
+        "--thermal-profile", RESIDENT / "resident-cpcl.json", "-o", root / "unsupported.out",
+        error="CPCL resident graphics are unsupported")
+    assert not (root / "unsupported.out").exists()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -177,7 +296,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="thermal-", dir=args.scratch.resolve(strict=True)))
     print(f"Thermal software receipts: {root}", flush=True)
     run(args.vellum.resolve(strict=True), args.font.resolve(strict=True), args.subset_font, root)
-    print("PASS: four native/raster languages, exact F01, ZPL assets and variable recall")
+    print("PASS: four native/raster languages, exact F01, and resident provision/recall captures")
 
 
 if __name__ == "__main__":

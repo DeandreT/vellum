@@ -94,6 +94,42 @@ grade. Measure and record the actual count, stock dimensions, registration,
 scanned data and any required grade on that station. Software decodes and
 dimensions do not provide those measurements or exclude variants.
 
+## Resident thermal fixtures
+
+Use [`resident-graphic.vellum`](resident-graphic.vellum) with the
+[TSPL2 BASIC](resident-tspl2.json) or [EPL2 page-mode](resident-epl2.json)
+profile. Use [`resident-text.vellum`](resident-text.vellum) with the
+[CPCL format-file](resident-cpcl.json) profile. The two
+[records](resident-records.json) contain `000042`/`01` and `000107`/`02`.
+The 203-dpi layouts are 203 × 203 dots, with fields at `(16,24)` and `(16,48)`;
+the TSPL2 and EPL2 graphic is an 8 × 2-dot mark at `(16,96)`.
+
+For an offline example using TSPL2, run from the repository root with a
+fresh, private work directory:
+
+```sh
+set -eu
+work=$(mktemp -d)
+fixtures=examples/print-qualification
+vellum thermal-provision "$fixtures/resident-graphic.vellum" \
+  --thermal-profile "$fixtures/resident-tspl2.json" \
+  --output "$work/provision.tspl" > "$work/expected-inventory.json"
+for index in 0 1; do
+  jq -e --argjson index "$index" '.[$index]' "$fixtures/resident-records.json" \
+    > "$work/$index.json"
+  vellum compile "$fixtures/resident-graphic.vellum" --format tspl \
+    --thermal-profile "$fixtures/resident-tspl2.json" \
+    --resident-inventory "$work/expected-inventory.json" --data "$work/$index.json" \
+    --output "$work/recall-$index.tspl"
+done
+```
+
+The expected inventory is used here as a software test input. On a physical
+station, use independently confirmed inventory and record the named firmware
+and route. The existing [`check-thermal-profiles.py`](../../scripts/check-thermal-profiles.py)
+fixture checks the download and recall bytes and captures both jobs for each
+dialect without printing.
+
 ## F08-RFID-SSCC96
 
 [`carton-sscc96.json`](carton-sscc96.json) fixes the printed identifier and the

@@ -157,7 +157,9 @@ enum Outcome {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Evidence {
-    CaptureFile { path: PathBuf },
+    CaptureFile {
+        path: PathBuf,
+    },
     LocalStream,
     QueueAccepted {
         spool_id: String,

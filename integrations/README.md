@@ -162,9 +162,9 @@ binds the key as Unicode text. It compares each selected lookup key again
 as exact text before admission. The command only accepts simple, unquoted
 ASCII identifiers, with an optional schema qualifier for the view. The
 result must name the mapping columns exactly; unused columns are ignored.
-Define identifiers as character
-columns, calendar dates as SQL `DATE` or ISO text, and numeric and Boolean
-columns using native SQL types.
+Define identifiers as character columns and numeric and Boolean columns
+using native SQL types. Native SQL `DATE` is accepted only by a date
+binding; ISO `YYYY-MM-DD` text also works with a date binding.
 
 One lookup reads at most 1024 rows, 128 columns and 16 MiB of text in a read
 transaction before beginning job submission. A missing key, unavailable

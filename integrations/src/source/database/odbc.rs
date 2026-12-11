@@ -478,7 +478,7 @@ fn read_value(
         },
         Kind::Date => read_scalar::<Date>(stmt, column, C_TYPE_DATE).map(|date| {
             date.map(|date| {
-                Value::Text(format!(
+                Value::Date(format!(
                     "{:04}-{:02}-{:02}",
                     date.year, date.month, date.day
                 ))

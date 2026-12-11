@@ -72,6 +72,11 @@ SELECT carton_id, item_id, title, gtin, active, sscc, lot, units, total_grams,
     order_id, station, '2026-02-30'::varchar AS due, copies, source_read_only
 FROM f04.carton_lookup WHERE carton_id = 'CARTON-0044';
 
+CREATE VIEW f04.iso_date AS
+SELECT carton_id, item_id, title, gtin, active, sscc, lot, units, total_grams,
+    order_id, station, due::varchar AS due, copies, source_read_only
+FROM f04.carton_lookup;
+
 CREATE VIEW f04.missing_columns AS
 SELECT carton_id, copies FROM f04.carton_lookup;
 
@@ -89,5 +94,5 @@ CROSS JOIN (VALUES ('CARTON-0050'::varchar, 40960), ('CARTON-0051'::varchar, 655
     AS variant(carton_id, width)
 WHERE source.carton_id = 'CARTON-0042';
 
-GRANT SELECT ON f04.carton_lookup, f04.invalid_date, f04.missing_columns,
+GRANT SELECT ON f04.carton_lookup, f04.invalid_date, f04.iso_date, f04.missing_columns,
     f04.shift_lookup, f04.long_title TO vellum_reader;

@@ -118,6 +118,7 @@ fn error(message: impl Into<String>) -> BatchError {
 #[serde(rename_all = "snake_case")]
 enum Value {
     Text(String),
+    Date(String),
     Integer(i64),
     Decimal(f64),
     Boolean(bool),
@@ -127,6 +128,7 @@ impl Value {
     fn source(&self) -> SourceValue<'_> {
         match self {
             Self::Text(text) => SourceValue::Text(text),
+            Self::Date(date) => SourceValue::Date(date),
             Self::Integer(value) => SourceValue::Integer(*value),
             Self::Decimal(value) => SourceValue::Decimal(*value),
             Self::Boolean(value) => SourceValue::Boolean(*value),

@@ -287,7 +287,7 @@ internal static class OleDbBridge
         if (value is string)
             return Text((string)value, ref snapshotBytes);
         if (value is DateTime && type == OleDbType.DBDate)
-            return Text(((DateTime)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ref snapshotBytes);
+            return new { date = ((DateTime)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) };
         if (value is bool)
             return new { boolean = (bool)value };
         if (value is byte || value is sbyte || value is short || value is ushort

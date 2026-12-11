@@ -134,6 +134,24 @@ def exercise(binary, driver, work):
         require(posted["site_id"] == mapping["site_id"] and posted["revision_id"] == mapping["revision_id"]
                 and posted["printer_id"] == mapping["printer_id"], posted)
 
+        iso, = lookup("CARTON-0042", view="f04.iso_date")
+        require(iso["replayed"] and iso["job_id"] == job, iso)
+        wrong_kind = copy.deepcopy(mapping)
+        wrong_kind["fields"]["due"]["kind"] = "text"
+        mapping_path.write_text(json.dumps(wrong_kind))
+        date_as_text, = lookup("CARTON-0042", code=2)
+        require(date_as_text["status"] == "invalid_record" and "due" in date_as_text["error"], date_as_text)
+        iso_as_text, = lookup("CARTON-0042", view="f04.iso_date", code=2)
+        require(iso_as_text["status"] == "rejected" and iso_as_text["http_status"] == 409, iso_as_text)
+        require(json.loads(fixture.requests[-1][1])["data"]["due"] == {"type": "text", "value": "2026-02-03"},
+                "ISO character data did not stay text")
+        wrong_kind = {**mapping, "item_key_column": "due"}
+        mapping_path.write_text(json.dumps(wrong_kind))
+        date_as_key, = lookup("CARTON-0042", code=2)
+        require(date_as_key["status"] == "invalid_record" and date_as_key["item_id"] is None
+                and date_as_key["idempotency_key"] is None, date_as_key)
+        mapping_path.write_text(json.dumps(mapping))
+
         for item, view in [
             ("CARTON-0043", "f04.carton_lookup"), ("CARTON-0044", "f04.invalid_date"),
             ("CARTON-0045", "f04.carton_lookup"), ("CARTON-0046", "f04.carton_lookup"),
@@ -167,7 +185,7 @@ def exercise(binary, driver, work):
 
         jobs = copy.deepcopy(fixture.jobs)
         requests_count = len(fixture.requests)
-        require(requests_count == 4, f"unexpected jobs request count: {requests_count}")
+        require(requests_count == 6, f"unexpected jobs request count: {requests_count}")
         require(not lookup("CARTON-0042", dsn_name="BrokenF04", code=1, message="ODBC could not connect"),
                 "failed driver emitted rows")
         require(not lookup("CARTON-0042", dsn_name="WritableF04", code=1, message="not configured read-only"),

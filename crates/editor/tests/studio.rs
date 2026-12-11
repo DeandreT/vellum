@@ -1,6 +1,6 @@
-use editor::studio::{Output, Property, Sample, Studio, element_frame, token_map};
+use editor::studio::{InsertKind, Output, Property, Sample, Studio, element_frame, token_map};
 use formats::OutputFormat;
-use ir::Dpi;
+use ir::{Dpi, Unit, ValueType};
 
 #[test]
 fn draft_defaults_drive_preview_outputs_and_revision_and_are_undoable() {
@@ -110,4 +110,102 @@ fn imports_capture_tokens_and_keeps_imported_draft() {
             .contains("Print to File")
     );
     assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+}
+
+#[test]
+fn from_blank_preserves_physical_layout_and_live_bindings_across_both_editable_formats() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    let carton = studio.artifact().unwrap();
+    assert!(
+        studio
+            .create_blank("Bad stock", "0", "2", Unit::In)
+            .is_err()
+    );
+    assert_eq!(studio.artifact().unwrap(), carton);
+
+    studio
+        .create_blank("Item label", "4", "2", Unit::In)
+        .unwrap();
+    assert!(studio.editor.template().elements.is_empty());
+    let (width, height) = studio.editor.template().stock.page_size();
+    assert_eq!((width.mm(), height.mm()), (101.6, 50.8));
+    let mut metric = Studio::new(Sample::Carton).unwrap();
+    metric
+        .create_blank("Item label", "101.6", "50.8", Unit::Mm)
+        .unwrap();
+    assert_eq!(metric.editor.template(), studio.editor.template());
+    assert_eq!(
+        (width.dots(Dpi::THERMAL), height.dots(Dpi::THERMAL)),
+        (812, 406)
+    );
+
+    studio.insert(InsertKind::Text).unwrap();
+    studio
+        .set_property(Property::Text, "WAREHOUSE ITEM")
+        .unwrap();
+    studio.set_property(Property::Y, "3").unwrap();
+    studio.insert(InsertKind::Text).unwrap();
+    studio.set_property(Property::Y, "12").unwrap();
+    let pre_bind = studio.revision().unwrap();
+    assert!(studio.set_property(Property::Binding, "item_id").is_err());
+    assert_eq!(studio.revision().unwrap().manifest(), pre_bind.manifest());
+    studio.add_variable("item_id", ValueType::Text).unwrap();
+    assert!(studio.add_variable("item_id", ValueType::Integer).is_err());
+    studio.set_property(Property::Binding, "item_id").unwrap();
+    studio.insert(InsertKind::Barcode).unwrap();
+    studio.set_property(Property::Binding, "item_id").unwrap();
+    studio.insert(InsertKind::Line).unwrap();
+    studio.insert(InsertKind::Rectangle).unwrap();
+    studio.set_property(Property::Y, "45").unwrap();
+    studio.set_property(Property::Height, "3").unwrap();
+    assert!(studio.render(OutputFormat::Png).is_err());
+    assert_eq!(
+        studio
+            .preview(OutputFormat::Svg, Dpi::CSS)
+            .unwrap()
+            .issues
+            .len(),
+        2
+    );
+    studio.set_variable("item_id", "000042").unwrap();
+    let first = studio.render(OutputFormat::Png).unwrap();
+    let layout = studio.editor.template().clone();
+    let revision = studio.revision().unwrap();
+    studio.save_defaults = false;
+    studio.set_variable("item_id", "000107").unwrap();
+    let second = studio.render(OutputFormat::Png).unwrap();
+    assert_ne!(first.sha256, second.sha256);
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+
+    for kind in [Output::Template, Output::Package] {
+        studio.output = kind;
+        let bytes = studio.artifact().unwrap().bytes;
+        studio.import(&kind.filename(), &bytes, "", None).unwrap();
+        assert!(studio.is_imported());
+        assert_eq!(studio.editor.template(), &layout);
+        assert_eq!(studio.render(OutputFormat::Png).unwrap().bytes, first.bytes);
+        studio.set_variable("item_id", "000107").unwrap();
+        assert_eq!(
+            studio.editor.preview_value("text-2").unwrap().as_deref(),
+            Some("000107")
+        );
+        assert_eq!(
+            studio.editor.preview_value("barcode").unwrap().as_deref(),
+            Some("000107")
+        );
+        assert_eq!(
+            studio.render(OutputFormat::Png).unwrap().bytes,
+            second.bytes
+        );
+        studio.open_blank();
+        assert!(studio.is_blank());
+        assert_eq!(
+            studio.render(OutputFormat::Png).unwrap().bytes,
+            second.bytes
+        );
+    }
+    studio.open_sample(Sample::Carton).unwrap();
+    studio.output = Output::Render(OutputFormat::Zpl);
+    assert_eq!(studio.artifact().unwrap(), carton);
+    assert_eq!(carton.bytes.len(), 544);
 }

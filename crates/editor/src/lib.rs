@@ -88,6 +88,7 @@ impl Editor {
     }
 
     pub fn from_import(imported: Imported) -> Result<Self, EditError> {
+        imported.require_resolved()?;
         let mut editor = Self::new(imported.template)?;
         editor.diagnostics = imported.diagnostics;
         Ok(editor)

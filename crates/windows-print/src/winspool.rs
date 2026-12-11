@@ -7,6 +7,9 @@ use windows_sys::Win32::Graphics::Printing::{
 
 use super::RawError;
 
+mod driver;
+pub(super) use driver::submit_driver;
+
 struct Printer {
     handle: PRINTER_HANDLE,
     active: bool,
@@ -25,6 +28,27 @@ impl Drop for Printer {
     }
 }
 
+impl Printer {
+    fn open(queue: &[u16]) -> io::Result<Self> {
+        if queue.last() != Some(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue name must end in NUL",
+            ));
+        }
+        let mut handle = PRINTER_HANDLE::default();
+        // SAFETY: queue is NUL-terminated UTF-16, handle is a writable output slot,
+        // and a null defaults pointer requests the spooler's standard access.
+        if unsafe { OpenPrinterW(queue.as_ptr(), &mut handle, ptr::null()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            handle,
+            active: false,
+        })
+    }
+}
+
 pub(super) fn submit_raw(queue: &str, title: &str, bytes: &[u8]) -> Result<NonZeroU32, RawError> {
     let queue = wide_name(queue).map_err(RawError::NotSubmitted)?;
     let mut title = wide_name(title).map_err(RawError::NotSubmitted)?;
@@ -37,16 +61,7 @@ pub(super) fn submit_raw(queue: &str, title: &str, bytes: &[u8]) -> Result<NonZe
                 "RAW payload must contain between 1 and u32::MAX bytes",
             ))
         })?;
-    let mut handle = PRINTER_HANDLE::default();
-    // SAFETY: queue is NUL-terminated UTF-16, handle is a writable output slot,
-    // and a null defaults pointer requests the spooler's standard access.
-    if unsafe { OpenPrinterW(queue.as_ptr(), &mut handle, ptr::null()) } == 0 {
-        return Err(RawError::NotSubmitted(io::Error::last_os_error()));
-    }
-    let mut printer = Printer {
-        handle,
-        active: false,
-    };
+    let mut printer = Printer::open(&queue).map_err(RawError::NotSubmitted)?;
     let mut raw = [b'R' as u16, b'A' as u16, b'W' as u16, 0];
     let metadata = DOC_INFO_1W {
         pDocName: title.as_mut_ptr(),

@@ -19,7 +19,7 @@ reports=()
 for crate in "$@"; do
   report="$temp/$crate.json"
   cargo-about generate --locked --fail --target "$target" --manifest-path "crates/$crate/Cargo.toml" \
-    --config scripts/release-licenses.toml --format json > "$report"
+    --config scripts/release-licenses.toml --format json --output-file "$report"
   reports+=("$report")
 done
 

@@ -87,26 +87,27 @@ async fn claim(State(app): State<App>, headers: HeaderMap) -> Result<Response, A
     let attempt_id = match previous {
         Some(value) => value,
         None => {
-            if let Some(epoch) = app.claim_epoch {
-                // Ordered against the admin's exclusive lock in the drain /
-                // rotate transaction. Already-pinned attempts stay valid.
-                sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
-                    .execute(&mut *tx)
-                    .await?;
-                let grant = sqlx::query_scalar::<_, bool>(
-                    "SELECT enabled AND epoch = $1 FROM print_grants WHERE singleton",
-                )
-                .bind(epoch)
-                .fetch_optional(&mut *tx)
+            let epoch = app.claim_epoch.ok_or(ApiError::Unavailable)?;
+            // Ordered against the admin's exclusive lock for drain, rotation
+            // and printer assignment revocation. Already-pinned attempts stay valid.
+            sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
+                .execute(&mut *tx)
                 .await?;
-                if grant != Some(true) {
-                    return Err(ApiError::Unavailable);
-                }
+            let grant = sqlx::query_scalar::<_, bool>(
+                "SELECT enabled AND epoch = $1 FROM print_grants WHERE singleton",
+            )
+            .bind(epoch)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if grant != Some(true) {
+                return Err(ApiError::Unavailable);
             }
             let job: Option<(Uuid, String)> = sqlx::query_as(
                 "SELECT j.id, j.printer_id FROM jobs j
                  JOIN agent_printers p USING (tenant_id, site_id, printer_id)
+                 JOIN agents g ON (g.tenant_id, g.site_id, g.id) = (p.tenant_id, p.site_id, p.agent_id)
                  WHERE j.tenant_id = $1 AND j.site_id = $2 AND p.agent_id = $3 AND j.ready_at IS NOT NULL
+                   AND g.enabled
                    AND NOT EXISTS (SELECT 1 FROM attempts WHERE job_id = j.id)
                  ORDER BY j.created_at, j.id LIMIT 1",
             )

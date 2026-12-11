@@ -127,8 +127,8 @@ after interruption, record `uncertain` and hold the output for reconciliation.
 ## Service processes
 
 Build with `cargo build --locked --release --manifest-path service/Cargo.toml`.
-The same `vellum-service` executable takes one of `migrate`, `api`, `agent`, or
-`worker`. Run migrations as a dedicated role before starting or promoting a
+The `vellum-service` processes are `migrate`, `api`, `agent`, and `worker`.
+Run migrations as a dedicated role before starting or promoting a
 revision. Runtime processes need a database role with the relevant table
 privileges but no DDL access; use distinct roles and short-lived system
 credentials where available.
@@ -152,13 +152,19 @@ credentials where available.
   endpoints. Its backend must be reachable only through its Container Apps
   ingress with client certificates required, which overwrites
   `X-Forwarded-Client-Cert`. New grants also require a `VELLUM_CLAIM_EPOCH` UUID
-  matching the enabled database grant epoch.
+  matching the enabled database grant epoch. Without the epoch, both the agent
+  and local fixture surfaces allow reconciliation and receipt replay but cannot
+  grant new attempts.
 - Use Entra single-tenant v2 access tokens and include `idtyp` as an optional
   access-token claim for the app-role flow. Register the actor's `oid` in tenant
   memberships independently of Entra scopes. For agent enrollment pin the leaf
   DER SHA-256, expiry, and app principal object ID in `agent_certificates`; add
   the new pin before rotating and remove the old pin after cutover. Provision
   membership, printer and enrollment rows through authorized administration.
+  To revoke one printer's eligibility without changing history, delete that
+  `agent_printers` assignment under `pg_advisory_xact_lock(48173905)` in the
+  administration transaction. Preserve the agent row, prior attempts and
+  receipts; existing grants and receipt replays remain pinned to the agent.
 - `VELLUM_MODE=local` requires a loopback listener and loopback emulator URLs.
   `VELLUM_LOCAL_IDENTITIES` maps the hex SHA-256 of ephemeral local Bearer
   credentials to fixture actors; it has no effect in Azure mode.
@@ -184,9 +190,27 @@ the closed expected epoch to a fresh UUID matching the new agent revision, then
 enable it. Put both fields in the same update. Old replicas cannot grant new
 attempts once the epoch changes.
 
-During a restore, keep operator submission, workers and agent ingress disabled.
-Check database references against restored blob digests and reconcile with
-surviving agent journals, including attempts absent from the restored snapshot.
-Enable ingress only after switching to a fresh epoch and verifying the drain.
-Never use queue replay or an older snapshot as authority that a label was not
-handed off.
+During a restore, keep operator submission, workers and agent ingress disabled,
+then set a fresh, **closed** grant epoch on the isolated restored database.
+Reconcile surviving agent journals against the restore point, including any
+attempts absent from the snapshot. A queue message can be gone even though the
+restored database shows an outbox send and no readiness commit. For each such
+job whose journal reconciliation rules out any grant or possible output, run:
+
+```sh
+vellum-service recover-job "$job_id" "$closed_epoch" "$reviewed_payload_sha256" \
+  "$operator_id" "$journal_evidence_reference"
+```
+
+Use an independently approved operator UUID and the exact non-secret reference
+to the reviewed evidence. Run from the private restore environment with the
+`vellum_recovery` database role and Blob Reader identity. The command uses the
+same database and storage settings as the service. It verifies the expected
+closed epoch, job state, revision digest, and exact payload digest and length.
+It commits readiness and a `restore_recoveries` record with the evidence
+reference and database principal. It neither sends a queue message nor creates
+an attempt. Jobs with any possible output remain held for reconciliation.
+
+Before reopening, require the resulting recovery records and journal
+reconciliation as deployment evidence. Never use queue replay or an older
+snapshot as authority that a label was not handed off.

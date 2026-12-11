@@ -34,6 +34,7 @@ postgres=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="$pg_token" -e 
 pg_address=$(docker port "$postgres" 5432/tcp)
 export DATABASE_URL="postgresql://postgres:$pg_token@$pg_address/vellum?sslmode=disable"
 export VELLUM_TEST_IDENTITY_TOKEN="$pg_token"
+export VELLUM_TEST_POSTGRES_CONTAINER="$postgres"
 export VELLUM_TLS_DATABASE_URL="postgresql://postgres@localhost:${pg_address##*:}/vellum?sslrootcert=$fixture/ca.pem"
 address=$(docker port "$floci" 4577/tcp)
 export VELLUM_BLOB_URL="http://$address/carton/revisions"

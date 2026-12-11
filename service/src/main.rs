@@ -8,6 +8,7 @@ use vellum_service::{
     api::{App, Surface, router},
     auth::{Auth, Entra},
     database,
+    recovery::{self, VerifiedPending},
     storage::Storage,
     worker,
 };
@@ -22,9 +23,24 @@ async fn main() -> Result<()> {
         .finish()
         .try_init()
         .map_err(anyhow::Error::from_boxed)?;
-    let mode = env::args()
-        .nth(1)
-        .context("expected api, agent, worker or migrate")?;
+    let mut args = env::args().skip(1);
+    let mode = args
+        .next()
+        .context("expected api, agent, worker, migrate or recover-job")?;
+    let recovery = if mode == "recover-job" {
+        let usage = "expected recover-job JOB_UUID CLOSED_EPOCH_UUID PAYLOAD_SHA256 OPERATOR_UUID EVIDENCE_REF";
+        let options = VerifiedPending {
+            job_id: args.next().context(usage)?.parse()?,
+            closed_epoch: args.next().context(usage)?.parse()?,
+            expected_payload: args.next().context(usage)?.try_into()?,
+            operator: args.next().context(usage)?.parse()?,
+            evidence_ref: args.next().context(usage)?,
+        };
+        ensure!(args.next().is_none(), "{usage}");
+        Some(options)
+    } else {
+        None
+    };
     let local = match env::var("VELLUM_MODE")?.as_str() {
         "local" => true,
         "azure" => false,
@@ -50,6 +66,10 @@ async fn main() -> Result<()> {
         &env::var("VELLUM_QUEUE_URL")?,
         identity,
     )?;
+    if let Some(recovery) = recovery {
+        recovery::make_ready(&db, &storage, recovery).await?;
+        return Ok(());
+    }
     match mode.as_str() {
         "worker" => tokio::select! {
             () = work(&db, &storage) => {},
@@ -83,8 +103,7 @@ async fn main() -> Result<()> {
             };
             let listener = tokio::net::TcpListener::bind(address).await?;
             let claim_epoch = match surface {
-                Surface::Agent => Some(env::var("VELLUM_CLAIM_EPOCH")?.parse()?),
-                Surface::Local => env::var("VELLUM_CLAIM_EPOCH")
+                Surface::Agent | Surface::Local => env::var("VELLUM_CLAIM_EPOCH")
                     .ok()
                     .map(|value| value.parse())
                     .transpose()?,
@@ -106,7 +125,7 @@ async fn main() -> Result<()> {
             .with_graceful_shutdown(shutdown())
             .await?;
         }
-        _ => bail!("expected api, agent, worker or migrate"),
+        _ => bail!("expected api, agent, worker, migrate or recover-job"),
     }
     Ok(())
 }

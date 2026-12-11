@@ -127,7 +127,7 @@ CREATE TABLE attempts (
     claimed_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, site_id, agent_id, id),
     FOREIGN KEY (tenant_id, site_id, printer_id, job_id) REFERENCES jobs (tenant_id, site_id, printer_id, id),
-    FOREIGN KEY (tenant_id, site_id, agent_id, printer_id) REFERENCES agent_printers
+    FOREIGN KEY (tenant_id, site_id, agent_id) REFERENCES agents
 );
 
 -- A null attempt is a committed empty result, including after a restart.
@@ -147,6 +147,15 @@ CREATE TABLE receipts (
     attempt_id uuid PRIMARY KEY REFERENCES attempts,
     outcome text NOT NULL CHECK (outcome IN ('captured', 'accepted', 'uncertain')),
     recorded_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE restore_recoveries (
+    job_id uuid PRIMARY KEY REFERENCES jobs,
+    epoch uuid NOT NULL,
+    operator_id uuid NOT NULL,
+    database_principal name NOT NULL DEFAULT session_user,
+    evidence_ref text NOT NULL CHECK (char_length(evidence_ref) BETWEEN 1 AND 200),
+    recovered_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE audit (

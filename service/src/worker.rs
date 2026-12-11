@@ -47,7 +47,7 @@ pub async fn receive(storage: &Storage, visibility_seconds: i32) -> Result<Vec<R
     options.visibility_timeout = Some(visibility_seconds);
     tokio::time::timeout(STORAGE_TIMEOUT, async {
         let response = storage.queue.receive_messages(Some(options)).await?;
-        Ok(response.into_body().await?.items.unwrap_or_default())
+        Ok(response.into_model()?.items.unwrap_or_default())
     })
     .await?
 }

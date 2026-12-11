@@ -30,6 +30,8 @@ const SITE: &str = "20000000-0000-4000-8000-000000000001";
 const OTHER_SITE: &str = "20000000-0000-4000-8000-000000000002";
 const EPOCH: &str = "90000000-0000-4000-8000-000000000001";
 const NEXT_EPOCH: &str = "90000000-0000-4000-8000-000000000002";
+const RESTORE_EPOCH: &str = "90000000-0000-4000-8000-000000000003";
+const OPERATOR_ID: &str = "30000000-0000-4000-8000-000000000001";
 
 struct Service {
     _process: Process,
@@ -60,22 +62,23 @@ async fn ready<T>(mut f: impl AsyncFnMut() -> Option<T>) -> T {
 }
 
 impl Service {
-    async fn start(identities: &Value, database_url: &str, epoch: &str) -> Self {
+    async fn start(identities: &Value, database_url: &str, epoch: Option<&str>) -> Self {
         let address = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vellum-service"));
+        command
+            .arg("api")
+            .env("DATABASE_URL", database_url)
+            .env("VELLUM_LISTEN", address.to_string())
+            .env("VELLUM_LOCAL_IDENTITIES", identities.to_string());
+        match epoch {
+            Some(value) => command.env("VELLUM_CLAIM_EPOCH", value),
+            None => command.env_remove("VELLUM_CLAIM_EPOCH"),
+        };
         let service = Self {
-            _process: Process(
-                Command::new(env!("CARGO_BIN_EXE_vellum-service"))
-                    .arg("api")
-                    .env("DATABASE_URL", database_url)
-                    .env("VELLUM_CLAIM_EPOCH", epoch)
-                    .env("VELLUM_LISTEN", address.to_string())
-                    .env("VELLUM_LOCAL_IDENTITIES", identities.to_string())
-                    .spawn()
-                    .unwrap(),
-            ),
+            _process: Process(command.spawn().unwrap()),
             client: Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(20))
@@ -246,6 +249,50 @@ async fn grants(db: &sqlx::PgPool, expected: &str, next: &str, enabled: bool) {
     tx.commit().await.unwrap();
 }
 
+async fn run_postgres_tool(args: &[&str]) {
+    let mut command = tokio::process::Command::new("docker");
+    command
+        .args(["exec", &env::var("VELLUM_TEST_POSTGRES_CONTAINER").unwrap()])
+        .args(args)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(60), command.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+async fn set_printer_assignment(db: &sqlx::PgPool, enabled: bool) {
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(48173905)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let statement = if enabled {
+        "INSERT INTO agent_printers (tenant_id, site_id, agent_id, printer_id) VALUES ($1, $2, $3, 'carton-capture')"
+    } else {
+        "DELETE FROM agent_printers WHERE (tenant_id, site_id, agent_id, printer_id) = ($1, $2, $3, 'carton-capture')"
+    };
+    let result = sqlx::query(statement)
+        .bind(TENANT.parse::<Uuid>().unwrap())
+        .bind(SITE.parse::<Uuid>().unwrap())
+        .bind(
+            "40000000-0000-4000-8000-000000000001"
+                .parse::<Uuid>()
+                .unwrap(),
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL and Floci Azure fixtures"]
 async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
@@ -303,6 +350,12 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
             .await
             .is_err()
     );
+    assert!(
+        sqlx::query("DELETE FROM agent_printers")
+            .execute(&api_db)
+            .await
+            .is_err()
+    );
     let storage = Storage::new(
         &env::var("VELLUM_BLOB_URL").unwrap(),
         &env::var("VELLUM_QUEUE_URL").unwrap(),
@@ -329,7 +382,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         (digest(other_agent)): {"kind":"agent","tenant":OTHER_TENANT,"site":OTHER_SITE,"id":"40000000-0000-4000-8000-000000000002"},
         (digest(peer)): {"kind":"agent","tenant":TENANT,"site":SITE,"id":"40000000-0000-4000-8000-000000000003"}
     });
-    let app = Service::start(&identities, api_url.as_str(), EPOCH).await;
+    let app = Service::start(&identities, api_url.as_str(), Some(EPOCH)).await;
     checked(
         app.claim(agent, Uuid::new_v4()).await,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -482,7 +535,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         .await
         .unwrap();
 
-    let app = Service::start(&identities, api_url.as_str(), EPOCH).await;
+    let app = Service::start(&identities, api_url.as_str(), Some(EPOCH)).await;
     checked(app.claim(agent, empty_key).await, StatusCode::NO_CONTENT).await;
     checked(
         app.claim(other_agent, Uuid::new_v4()).await,
@@ -500,13 +553,13 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         })
     );
     drop(app);
-    let app = Service::start(&identities, api_url.as_str(), EPOCH).await;
-    grants(&db, EPOCH, EPOCH, false).await;
+    let app = Service::start(&identities, api_url.as_str(), None).await;
     checked(
         app.claim(agent, Uuid::new_v4()).await,
         StatusCode::SERVICE_UNAVAILABLE,
     )
     .await;
+    grants(&db, EPOCH, EPOCH, false).await;
     assert_eq!(
         json_value(app.claim(agent, key).await, StatusCode::OK).await,
         first_claim
@@ -567,7 +620,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     )
     .await;
     drop(app);
-    let old = Service::start(&identities, api_url.as_str(), EPOCH).await;
+    let old = Service::start(&identities, api_url.as_str(), Some(EPOCH)).await;
     grants(&db, EPOCH, NEXT_EPOCH, true).await;
     checked(
         old.claim(agent, Uuid::new_v4()).await,
@@ -575,7 +628,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     )
     .await;
     drop(old);
-    let app = Service::start(&identities, api_url.as_str(), NEXT_EPOCH).await;
+    let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
     checked(
         app.request(
             Method::PUT,
@@ -664,7 +717,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     assert!(worker::receive(&storage, 1).await.unwrap().is_empty());
 
     drop(app);
-    let app = Service::start(&identities, api_url.as_str(), NEXT_EPOCH).await;
+    let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
     assert_eq!(
         json_value(
             app.request(Method::GET, &unknown_path, operator, None, None)
@@ -718,6 +771,197 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         "missing_job"
     );
 
+    let revocation_job = json_value(
+        app.request(
+            Method::POST,
+            &submit,
+            operator,
+            Some(Uuid::new_v4()),
+            Some(&request),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert!(worker::dispatch(&worker_db, &storage).await.unwrap());
+    let message = worker::receive(&storage, 30).await.unwrap().pop().unwrap();
+    worker::consume(&worker_db, &storage, message)
+        .await
+        .unwrap();
+
+    // The pinned attempt and its receipt survive deletion of a live route
+    // assignment, while the revoked agent cannot grant new work on that route.
+    set_printer_assignment(&db, false).await;
+    checked(
+        app.claim(agent, Uuid::new_v4()).await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    checked(
+        app.request(
+            Method::PUT,
+            &receipt,
+            agent,
+            None,
+            Some(&json!({"outcome":"captured"})),
+        )
+        .await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let next = json_value(app.claim(peer, Uuid::new_v4()).await, StatusCode::OK).await;
+    assert_eq!(next["job_id"], revocation_job["job_id"]);
+    let peer_receipt = format!(
+        "/v1/agent/attempts/{}/receipt",
+        next["attempt_id"].as_str().unwrap()
+    );
+    checked(
+        app.request(
+            Method::PUT,
+            &peer_receipt,
+            peer,
+            None,
+            Some(&json!({"outcome":"captured"})),
+        )
+        .await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    set_printer_assignment(&db, true).await;
+
+    // Snapshot the sent outbox before the worker's readiness commit. Lose the
+    // queue message while leaving Floci's blobs intact. No agent has the
+    // restore fixture route, so the pending job cannot have left this service.
+    let mut restore_request = request.clone();
+    restore_request["printer_id"] = json!("carton-restore");
+    let pending = json_value(
+        app.request(
+            Method::POST,
+            &submit,
+            operator,
+            Some(Uuid::new_v4()),
+            Some(&restore_request),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let pending = pending["job_id"].as_str().unwrap();
+    assert!(worker::dispatch(&worker_db, &storage).await.unwrap());
+    run_postgres_tool(&[
+        "pg_dump",
+        "-U",
+        "postgres",
+        "-Fc",
+        "-f",
+        "/tmp/vellum-fixture.dump",
+        "vellum",
+    ])
+    .await;
+    let message = worker::receive(&storage, 30).await.unwrap().pop().unwrap();
+    worker::consume(&worker_db, &storage, message)
+        .await
+        .unwrap();
+    assert!(worker::receive(&storage, 1).await.unwrap().is_empty());
+
+    run_postgres_tool(&["createdb", "-U", "postgres", "vellum_restore_fixture"]).await;
+    run_postgres_tool(&[
+        "pg_restore",
+        "-U",
+        "postgres",
+        "-d",
+        "vellum_restore_fixture",
+        "/tmp/vellum-fixture.dump",
+    ])
+    .await;
+    let mut restore_url = reqwest::Url::parse(&database_url).unwrap();
+    restore_url.set_path("/vellum_restore_fixture");
+    let restored = database::connect(restore_url.as_str(), false, None)
+        .await
+        .unwrap();
+    grants(&restored, NEXT_EPOCH, RESTORE_EPOCH, false).await;
+    let state: (bool, bool) = sqlx::query_as(
+        "SELECT o.sent_at IS NOT NULL, j.ready_at IS NULL FROM jobs j JOIN outbox o ON o.job_id = j.id WHERE j.id = $1",
+    )
+    .bind(pending.parse::<Uuid>().unwrap())
+    .fetch_one(&restored).await.unwrap();
+    assert_eq!(state, (true, true));
+    let recovery_password = Uuid::new_v4().to_string();
+    sqlx::raw_sql(&format!(
+        "CREATE ROLE fixture_recovery LOGIN PASSWORD '{recovery_password}'; GRANT vellum_recovery TO fixture_recovery;",
+    ))
+    .execute(&restored).await.unwrap();
+    restore_url.set_username("fixture_recovery").unwrap();
+    restore_url.set_password(Some(&recovery_password)).unwrap();
+    let recover = async |job: &str, epoch: &str, hash: &str| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_vellum-service"));
+        command
+            .args([
+                "recover-job",
+                job,
+                epoch,
+                hash,
+                OPERATOR_ID,
+                "fixture/journals-reconciled",
+            ])
+            .env("DATABASE_URL", restore_url.as_str())
+            .kill_on_drop(true);
+        tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    for job in [job["job_id"].as_str().unwrap(), unknown_job] {
+        assert!(
+            !recover(job, RESTORE_EPOCH, CARTON_SHA256)
+                .await
+                .status
+                .success()
+        );
+    }
+    assert!(
+        !recover(pending, NEXT_EPOCH, CARTON_SHA256)
+            .await
+            .status
+            .success()
+    );
+    let wrong_digest = Sha256Digest::of(b"wrong output");
+    assert!(
+        !recover(pending, RESTORE_EPOCH, wrong_digest.as_str())
+            .await
+            .status
+            .success()
+    );
+    let recovered = recover(pending, RESTORE_EPOCH, CARTON_SHA256).await;
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    assert!(
+        !recover(pending, RESTORE_EPOCH, CARTON_SHA256)
+            .await
+            .status
+            .success()
+    );
+    let completion: (Uuid, String, bool) = sqlx::query_as(
+        "SELECT r.job_id, r.evidence_ref, (j.ready_at IS NOT NULL)
+         FROM restore_recoveries r JOIN jobs j ON j.id = r.job_id WHERE r.epoch = $1",
+    )
+    .bind(RESTORE_EPOCH.parse::<Uuid>().unwrap())
+    .fetch_one(&restored)
+    .await
+    .unwrap();
+    assert_eq!(
+        completion,
+        (
+            pending.parse().unwrap(),
+            "fixture/journals-reconciled".into(),
+            true
+        )
+    );
+    assert!(worker::receive(&storage, 1).await.unwrap().is_empty());
+
     if let Some(hook) = env::var_os("VELLUM_FIXTURE_HOOK") {
         let _worker = Process(
             Command::new(env!("CARGO_BIN_EXE_vellum-service"))
@@ -731,6 +975,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
             "DATABASE_URL",
             "VELLUM_TLS_DATABASE_URL",
             "VELLUM_TEST_IDENTITY_TOKEN",
+            "VELLUM_TEST_POSTGRES_CONTAINER",
         ] {
             hook.env_remove(key);
         }

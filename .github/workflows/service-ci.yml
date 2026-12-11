@@ -3,10 +3,10 @@ name: Service CI
 on:
   pull_request:
     branches: [main]
-    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', '.github/workflows/service-ci.yml']
+    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', '.github/workflows/service-ci.yml']
   push:
     branches: [main]
-    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', '.github/workflows/service-ci.yml']
+    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', '.github/workflows/service-ci.yml']
 
 permissions:
   contents: read

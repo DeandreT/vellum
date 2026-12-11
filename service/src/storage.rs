@@ -4,10 +4,14 @@ use anyhow::{Result, ensure};
 use axum::body::Bytes;
 use azure_core::{
     credentials::TokenCredential,
+    error::ErrorKind,
     http::{StatusCode, Url},
 };
 use azure_identity::{ManagedIdentityCredential, ManagedIdentityCredentialOptions, UserAssignedId};
-use azure_storage_blob::{BlobContainerClient, models::BlockBlobClientUploadOptions};
+use azure_storage_blob::{
+    BlobContainerClient,
+    models::{BlobClientDownloadOptions, BlockBlobClientUploadOptions, HttpRange},
+};
 use azure_storage_queue::{
     QueueClient,
     models::{QueueClientSendMessageOptions, QueueMessage},
@@ -20,8 +24,8 @@ pub const MAX_CONTENT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Storage {
-    pub blobs: BlobContainerClient,
-    pub queue: QueueClient,
+    pub blobs: Arc<BlobContainerClient>,
+    pub queue: Arc<QueueClient>,
 }
 
 impl Storage {
@@ -48,8 +52,12 @@ impl Storage {
             })
             .transpose()?;
         Ok(Self {
-            blobs: BlobContainerClient::new(blob_url, credential.clone(), None)?,
-            queue: QueueClient::new(queue_url, credential, None)?,
+            blobs: Arc::new(BlobContainerClient::new(
+                blob_url,
+                credential.clone(),
+                None,
+            )?),
+            queue: Arc::new(QueueClient::new(queue_url, credential, None)?),
         })
     }
 
@@ -68,7 +76,14 @@ impl Storage {
         .await?;
         match result {
             Ok(_) => Ok(()),
-            Err(error) if error.http_status() == Some(StatusCode::PreconditionFailed) => {
+            Err(error)
+                if error.http_status() == Some(StatusCode::PreconditionFailed)
+                    || matches!(
+                        error.kind(),
+                        ErrorKind::HttpResponse { status: StatusCode::Conflict, error_code, .. }
+                            if error_code.as_deref() == Some("BlobAlreadyExists")
+                    ) =>
+            {
                 ensure!(
                     self.read(name, digest).await? == bytes,
                     "stored object differs"
@@ -82,14 +97,21 @@ impl Storage {
     pub async fn read(&self, name: &str, digest: &Sha256Digest) -> Result<Bytes> {
         let blob = self.blobs.blob_client(name);
         tokio::time::timeout(STORAGE_TIMEOUT, async {
-            let download = blob.download(None).await?;
+            let mut options = BlobClientDownloadOptions::default();
+            options.range = Some(HttpRange::new(0, MAX_CONTENT as u64 + 1));
+            let download = blob.download(Some(options)).await?;
             ensure!(
                 download
+                    .properties
                     .content_length
                     .is_some_and(|length| length <= MAX_CONTENT as u64),
                 "stored object exceeds service limit"
             );
             let bytes = download.body.collect().await?;
+            ensure!(
+                bytes.len() <= MAX_CONTENT,
+                "stored object exceeds service limit"
+            );
             ensure!(Sha256Digest::of(&bytes) == *digest, "stored digest differs");
             Ok(bytes)
         })

@@ -12,6 +12,9 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vellum_worker') THEN
         CREATE ROLE vellum_worker NOLOGIN;
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vellum_recovery') THEN
+        CREATE ROLE vellum_recovery NOLOGIN;
+    END IF;
 END
 $roles$;
 GRANT USAGE ON SCHEMA public TO vellum_api, vellum_agent, vellum_worker;
@@ -23,4 +26,8 @@ GRANT SELECT ON outbox TO vellum_worker;
 GRANT SELECT (id, ready_at), UPDATE (ready_at) ON jobs TO vellum_worker;
 GRANT UPDATE (failures, due_at, sent_at, failed_at) ON outbox TO vellum_worker;
 GRANT INSERT ON failed_messages TO vellum_worker;
+GRANT USAGE ON SCHEMA public TO vellum_recovery;
+GRANT SELECT ON print_grants, jobs, outbox, attempts, revisions TO vellum_recovery;
+GRANT UPDATE (ready_at) ON jobs TO vellum_recovery;
+GRANT INSERT ON restore_recoveries, audit TO vellum_recovery;
 COMMIT;

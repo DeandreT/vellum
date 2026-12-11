@@ -756,7 +756,7 @@ fn glabels_fonts(builder: &mut Builder, node: Node<'_, '_>, location: &str, font
         .filter(Node::is_element)
         .filter_map(|part| attr(part, &["font_family", "font-family"]))
         .map(str::trim)
-        .filter(|family| !family.is_empty() && !family.eq_ignore_ascii_case("monospace"))
+        .filter(|family| !family.is_empty())
         .collect::<std::collections::BTreeSet<_>>();
     for family in families {
         match fonts.get(family) {

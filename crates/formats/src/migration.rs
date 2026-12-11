@@ -105,7 +105,7 @@ impl Imported {
             .template
             .elements
             .iter()
-            .find(|element| crate::scene::outside_page(element, width.mm(), height.mm()))
+            .find(|element| crate::scene::paint_crosses_page(element, width.mm(), height.mm()))
         {
             let location = if element.name.is_empty() {
                 &element.id

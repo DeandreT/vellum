@@ -13,8 +13,8 @@ fonts and every fallback used are reported with their SHA-256, and missing
 glyph coverage without a usable fallback blocks export. Studio can change the
 face and fallback order on a shaped element using retained filenames or
 digests, and can change its direction, alignment, size and overflow policy.
-Use only font files you have permission to embed and redistribute with the
-label.
+Choose the weight you want in the font file itself. Use only font files you
+have permission to embed and redistribute with the label.
 
 `--direction auto` uses the first strong character in each line. `ltr` and
 `rtl` set the base direction; alignment is a separate physical placement.

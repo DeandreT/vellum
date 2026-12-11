@@ -41,11 +41,11 @@ script from the reviewed source repository. For example, for the Linux archive:
 ```
 
 For the browser studio, use `vellum-$tag-web.tar.gz` as `asset` and serve the
-extracted files instead of running the CLI. On Windows, use Bash (such as Git
-Bash), `gh`, and Cosign to verify `vellum-$tag-windows-x86_64.zip` and its
-bundle. Once verified, extract the ZIP using Explorer or PowerShell's
-`Expand-Archive` and run `.\vellum.exe --version` or `.\vellum-desktop.exe`
-from that folder in PowerShell.
+extracted files instead of running the CLI. For a manual Windows install, use
+Bash (such as Git Bash), `gh`, and Cosign to verify
+`vellum-$tag-windows-x86_64.zip` and its bundle. Once verified, extract the ZIP
+using Explorer or PowerShell's `Expand-Archive` and run
+`.\vellum.exe --version` or `.\vellum-desktop.exe` from that folder.
 
 Both checks must succeed before extracting a download: the native GitHub attestation
 must match the bytes, repository, release workflow, ref, and source commit;
@@ -53,6 +53,35 @@ the Cosign bundle must match the same bytes, GitHub Actions workflow identity,
 OIDC issuer, repository, ref, and source commit. `SHA256SUMS` is also attested
 and signed. Verify it the same way before using
 `sha256sum --check --strict SHA256SUMS` with every archive listed in it.
+
+## Stage and switch Windows ZIPs
+
+For releases that include the Windows x64 ZIP, keep the ZIP, `SHA256SUMS`,
+and their matching `.sigstore.json` bundles together. With PowerShell 7.4+,
+GitHub CLI and Cosign on PATH, use `scripts/install-windows.ps1` from the
+reviewed source. Set `$version` to the release version without `v`, and
+`$downloads` to the directory containing the four files:
+
+```powershell
+$helper = 'C:\path\to\reviewed-vellum\scripts\install-windows.ps1'
+$root = Join-Path $env:LOCALAPPDATA 'Vellum\Install'
+& $helper -Action Stage -InstallRoot $root -Version $version -Downloads $downloads &&
+    & $helper -Action Activate -InstallRoot $root -Version $version
+$active = & $helper -Action Current -InstallRoot $root
+& (Join-Path $active 'vellum.exe') --version
+```
+
+Staging verifies both signed files against the release tag and commit and
+checks the exact ZIP checksum before extracting. Staging never switches the
+active version. Close the studios before switching; to roll back, use
+`Activate` with a previously verified and staged version. `Current` resolves
+the active directory for the CLI and `vellum-desktop.exe`. Keep user labels
+and revision packages outside `versions`; switching does not rewrite or
+remove any installed version or user file.
+
+For a nonpublishing rehearsal, use a separate install root and pass its
+actual `-RehearsalRef` and `-RehearsalCommit` to `Stage`. An existing staged
+version is never overwritten.
 
 ## Rehearse or release
 

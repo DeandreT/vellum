@@ -488,3 +488,263 @@ fn explicitly_mapped_svg_artwork_renders_identically_after_package_relocation() 
         expected
     );
 }
+
+#[test]
+fn explicit_font_and_stock_maps_reopen_without_source_dependencies() {
+    const LABEL: &str = include_str!("fixtures/font-stock-label.xml");
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    fs::write(dir.join("source.glabels"), LABEL).unwrap();
+    let original = success(dir, &["inspect", "source.glabels", "--report"]);
+    assert_eq!(original["migration"]["blocked"], true);
+    let font = &original["migration"]["diagnostics"][0];
+    assert_eq!(font["code"], "migration_required_font");
+    assert_eq!(font["location"], "caption");
+
+    let stock = &original["template"]["stock"];
+    let target = json!({
+        "width": 101.6, "height": 76.2, "gap": 2.0,
+        "margins": {"top": 4.0, "right": 4.0, "bottom": 4.0, "left": 4.0}
+    });
+    fs::write(
+        dir.join("stock.json"),
+        json!({"from": stock, "to": target}).to_string(),
+    )
+    .unwrap();
+    let refused = run(
+        dir,
+        &[
+            "import",
+            "source.glabels",
+            "--stock-map",
+            "stock.json",
+            "-o",
+            "refused.vellum",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!dir.join("refused.vellum").exists());
+
+    fs::write(
+        dir.join("fonts.json"),
+        r#"{"Legacy Warehouse Sans":"monospace"}"#,
+    )
+    .unwrap();
+    for (name, replacement, detail) in [
+        (
+            "small",
+            json!({"from":stock, "to":{"width":70.0,"height":76.2}}),
+            "replacement stock edge",
+        ),
+        (
+            "wrong",
+            json!({"from":{"width":120.0,"height":100.0}, "to":target}),
+            "does not match",
+        ),
+    ] {
+        let map = format!("{name}.json");
+        let output = format!("{name}.vellum");
+        fs::write(dir.join(&map), replacement.to_string()).unwrap();
+        let refused = run(
+            dir,
+            &[
+                "import",
+                "source.glabels",
+                "--font-map",
+                "fonts.json",
+                "--stock-map",
+                &map,
+                "-o",
+                &output,
+            ],
+        );
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(detail));
+        assert!(!dir.join(output).exists());
+    }
+    let mapped = success(
+        dir,
+        &[
+            "import",
+            "source.glabels",
+            "--font-map",
+            "fonts.json",
+            "--stock-map",
+            "stock.json",
+            "--strict",
+            "--report",
+            "-o",
+            "remapped.vellum",
+        ],
+    );
+    assert_eq!(mapped["migration"]["blocked"], false);
+    let diagnostics = mapped["migration"]["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.iter().any(|item| {
+        item["code"] == "migration_font_mapped"
+            && item["location"] == "caption"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("Legacy Warehouse Sans")
+    }));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item["code"] == "migration_stock_mapped")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("source.glabels")).unwrap(),
+        LABEL
+    );
+
+    success(dir, &["package", "remapped.vellum", "-o", "remapped.vpack"]);
+    let reopened = tempfile::tempdir().unwrap();
+    fs::copy(
+        dir.join("remapped.vpack"),
+        reopened.path().join("remapped.vpack"),
+    )
+    .unwrap();
+    fixture.close().unwrap();
+    let dir = reopened.path();
+    let inspection = success(dir, &["inspect", "remapped.vpack"]);
+    let converted = &inspection["template"];
+    assert_eq!(converted["stock"]["width"], 101.6);
+    assert_eq!(converted["stock"]["height"], 76.2);
+    assert_eq!(converted["stock"]["gap"], 2.0);
+    assert_eq!(converted["stock"]["margins"], target["margins"]);
+    assert_eq!(converted["elements"], original["template"]["elements"]);
+    success(
+        dir,
+        &[
+            "compile",
+            "remapped.vpack",
+            "-f",
+            "svg",
+            "-o",
+            "reopened.svg",
+        ],
+    );
+    let svg = fs::read_to_string(dir.join("reopened.svg")).unwrap();
+    assert!(svg.contains(r#"viewBox="0 0 101.6 76.2""#));
+    assert!(svg.contains(r#"font-family="monospace""#));
+    assert!(svg.contains(">RECEIVING 000042</text>"));
+}
+
+#[test]
+fn stock_mapping_checks_transformed_line_footprint() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let source = r#"<Glabels-document>
+      <Template><Label-rectangle id="0" width="120mm" height="100mm"/></Template>
+      <Objects id="0"><Object-line id="edge" x="80mm" y="30mm" dx="-20mm" dy="10mm"
+                rotation="180" line_width="1pt"/></Objects>
+    </Glabels-document>"#;
+    fs::write(dir.join("line.glabels"), source).unwrap();
+    let original = success(dir, &["inspect", "line.glabels"]);
+    for (name, width) in [("narrow", 90), ("fitting", 105)] {
+        fs::write(
+            dir.join(format!("{name}.json")),
+            json!({"from": original["template"]["stock"], "to": {"width": width, "height": 100}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let failure = run(
+        dir,
+        &[
+            "import",
+            "line.glabels",
+            "--stock-map",
+            "narrow.json",
+            "-o",
+            "narrow.vellum",
+        ],
+    );
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("migration blocked at edge"));
+    assert!(!dir.join("narrow.vellum").exists());
+
+    success(
+        dir,
+        &[
+            "import",
+            "line.glabels",
+            "--stock-map",
+            "fitting.json",
+            "--strict",
+            "-o",
+            "fitting.vellum",
+        ],
+    );
+    let control = success(dir, &["inspect", "fitting.vellum"]);
+    assert_eq!(control["template"]["stock"]["width"], 105.0);
+    assert_eq!(
+        control["template"]["elements"],
+        original["template"]["elements"]
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("line.glabels")).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn explicitly_named_monospace_requires_a_map_but_unnamed_fonts_keep_the_default() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let source = include_str!("fixtures/font-stock-label.xml");
+    let named = source.replace("Legacy Warehouse Sans", "Monospace");
+    fs::write(dir.join("named.glabels"), &named).unwrap();
+    let refusal = run(
+        dir,
+        &[
+            "import",
+            "named.glabels",
+            "--strict",
+            "-o",
+            "refused.vellum",
+        ],
+    );
+    assert_eq!(refusal.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("requires an explicit font map"));
+    assert!(!dir.join("refused.vellum").exists());
+    fs::write(dir.join("fonts.json"), r#"{"Monospace":"monospace"}"#).unwrap();
+    let mapped = success(
+        dir,
+        &[
+            "import",
+            "named.glabels",
+            "--font-map",
+            "fonts.json",
+            "--strict",
+            "--report",
+            "-o",
+            "named.vellum",
+        ],
+    );
+    assert!(
+        mapped["migration"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["code"] == "migration_font_mapped"
+                    && item["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("source font \"Monospace\"")
+            })
+    );
+    let absent = source.replace(r#"font_family="Legacy Warehouse Sans" "#, "");
+    fs::write(dir.join("default.glabels"), absent).unwrap();
+    success(
+        dir,
+        &[
+            "import",
+            "default.glabels",
+            "--strict",
+            "-o",
+            "default.vellum",
+        ],
+    );
+}

@@ -13,7 +13,7 @@ use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
     Client, Mapping, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot, submit_csv,
-    submit_json_lines, submit_sqlite, submit_tsv, submit_xml,
+    submit_json, submit_json_lines, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -41,6 +41,20 @@ enum Command {
     },
     /// Map the flat record elements of a complete UTF-8 XML document
     SubmitXml {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map literal workbook cells from a named XLSX worksheet
+    SubmitXlsx {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        sheet: String,
+        input: PathBuf,
+    },
+    /// Map a complete JSON array from a file or standard input (-)
+    SubmitJson {
         #[arg(long)]
         mapping: PathBuf,
         input: PathBuf,
@@ -124,6 +138,18 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
         Command::SubmitXml { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xml(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitXlsx {
+            mapping,
+            sheet,
+            input,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_xlsx(&client, &mapping, open_input(&input)?, &sheet, report)?
+        }
+        Command::SubmitJson { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_json(&client, &mapping, open_input(&input)?, report)?
         }
         Command::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;

@@ -95,6 +95,19 @@ Mapped artwork is embedded as grayscale pixels, so the package renders
 without access to the SVG, map, or PNG. The report records the source PNG's
 digest; these objects have no recovered field bindings.
 
+For gLabels layouts with a named source font, pass `--font-map fonts.json`,
+for example `{"Legacy Label Sans":"monospace"}`. The report names each
+substitution. Vellum uses its built-in text style; it does not load the
+source font or preserve its metrics. Unmapped named fonts block conversion.
+
+Use `--stock-map stock.json` to change single-label stock without moving or
+scaling objects. The map's `from` value must match the normalized `stock`
+from `inspect`; its `to` value uses the same schema and millimetres. A
+replacement that puts any object bounds outside the stock is refused
+before output. The new
+stock and built-in text can reopen in a normal Vellum package; keep the
+source and conversion report for font and stock provenance.
+
 For an external merge with supported text and barcode fields, pass
 `--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every
 referenced merge field (use an identity mapping to keep its name), then pass

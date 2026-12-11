@@ -89,6 +89,8 @@ action.
 
 ## Run a connected site agent
 
+For a persistent Linux service, see the [systemd site-agent profile](deploy/site-agent/README.md).
+
 Start one agent journal per service enrollment on a local filesystem. Retain
 it across reinstall, restart and credential rotation. The agent connects
 outbound only using `curl`. On Linux it defaults to the trusted `PATH`;

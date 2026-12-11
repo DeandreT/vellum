@@ -9,6 +9,7 @@ use super::RawError;
 
 mod driver;
 pub(super) use driver::submit_driver;
+pub(super) mod inspect;
 
 struct Printer {
     handle: PRINTER_HANDLE,

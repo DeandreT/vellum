@@ -55,6 +55,41 @@ pub fn submit_driver(
     winspool::submit_driver(queue, title, raster)
 }
 
+#[derive(Debug)]
+pub struct InstalledQueue {
+    pub name: String,
+    pub server: Option<String>,
+    pub attributes: u32,
+}
+
+#[derive(Debug)]
+pub struct SpoolJob {
+    pub id: NonZeroU32,
+    pub status_flags: u32,
+    pub status_text: Option<String>,
+    pub spooler_total_pages: u32,
+    pub spooler_pages_printed: u32,
+}
+
+/// List the local and connected queues already known to Windows.
+pub fn installed_queues() -> io::Result<Vec<InstalledQueue>> {
+    winspool::inspect::installed_queues()
+}
+
+/// Read the Windows spooler's current report for one exact queue and job ID.
+pub fn spool_job(queue: &str, id: NonZeroU32) -> io::Result<SpoolJob> {
+    if !installed_queues()?
+        .iter()
+        .any(|installed| installed.name == queue)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "queue is not installed or connected in Windows",
+        ));
+    }
+    winspool::inspect::spool_job(queue, id)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

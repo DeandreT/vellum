@@ -148,6 +148,20 @@ written by the local spooler, and verifies that a repeated logical job returns
 the same ID. A queue-backed driver rendering path needs its own profile and
 evidence; never submit PDF or PNG to `windows_raw`.
 
+Windows spooler inspection can be used independently of managed output:
+
+```powershell
+vellum agent windows-queues
+vellum agent windows-job --queue "Queue name from windows-queues" --spool-id 17
+```
+
+The first command lists the installed local and connected queues already known
+to Windows. The second looks up one existing queue and exact spooler ID;
+it refuses an unknown queue before opening it. The status flags, optional
+status text, and page counters are the spooler's report. A completed or
+removed spool job does not establish physical output, and a missing job
+never authorizes another submission.
+
 For a driver-rendered profile, set the Windows queue to the named stock,
 resolution, and one copy. Select `format: "png"` and the `windows_driver`
 destination in the route, and use `--format png --dpi <profile-dpi>` when

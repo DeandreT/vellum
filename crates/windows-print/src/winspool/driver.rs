@@ -5,8 +5,8 @@ use windows_sys::Win32::{
         Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_COPIES,
             DM_OUT_BUFFER, DeleteDC, GetDeviceCaps, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
-            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SetDIBitsToDevice,
-            VERTRES,
+            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, RASTERCAPS,
+            RC_DIBTODEV, SetDIBitsToDevice, VERTRES,
         },
         Printing::DocumentPropertiesW,
     },
@@ -71,10 +71,14 @@ pub(crate) fn submit_driver(
         active: false,
     };
     let capability = |item| {
-        // SAFETY: This is a live GDI context, and the caller uses SDK capability
-        // indices for physical page dimensions/offsets and raster resolution.
+        // SAFETY: This is a live GDI context and all callers supply SDK indices.
         unsafe { GetDeviceCaps(context.handle, item) }
     };
+    if capability(RASTERCAPS as i32) & RC_DIBTODEV as i32 == 0 {
+        return Err(RawError::NotSubmitted(io::Error::other(
+            "the Windows driver does not support direct raster transfer",
+        )));
+    }
     let output = raster
         .prepare(Device {
             dpi_x: capability(LOGPIXELSX as i32),

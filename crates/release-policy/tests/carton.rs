@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use ir::{RevisionPackage, Sha256Digest, Template, Value};
+use ir::{RevisionPackage, Sha256Digest, Template, Value, ValueType};
 use release_policy::{
     Action, Actor, Candidate, Change, Decision, Denial, HistoricalLabel, Operation, OriginalJob,
     Outcome, Publication, Release, RetainedRelease, Revision, Role, RollbackReview, Schedule,
@@ -23,8 +23,7 @@ fn revision(number: u64) -> Revision {
     if number > 1 {
         template.name = format!("Carton revision {number}");
     }
-    let package = RevisionPackage::new(&template).unwrap();
-    let bytes = serde_json::to_vec(&package).unwrap();
+    let bytes = package_bytes(&template);
     Revision {
         id: Uuid::from_u128(u128::from(number)),
         package_sha256: Sha256Digest::of(&bytes),
@@ -438,12 +437,12 @@ fn a_selective_reprint_preserves_original_revision_instances_and_serials() {
 fn carton_diff_distinguishes_layer_order_properties_and_binding_defaults() {
     let mut carton =
         Template::from_json(include_bytes!("../../../examples/carton-4x6.vellum")).unwrap();
-    let before = RevisionPackage::new(&carton).unwrap();
+    let before = package_bytes(&carton);
     let layer = carton.elements[0].id.clone();
     carton.elements[0].name = "Warehouse heading".into();
     carton.elements.swap(0, 1);
     carton.variables.get_mut("units").unwrap().default = Some(Value::Integer(30));
-    let after = RevisionPackage::new(&carton).unwrap();
+    let after = package_bytes(&carton);
     let diff = diff_packages(&before, &after).unwrap();
     assert_eq!(diff.before, revision(1).package_sha256);
     assert_ne!(diff.before, diff.after);
@@ -452,4 +451,37 @@ fn carton_diff_distinguishes_layer_order_properties_and_binding_defaults() {
     assert!(diff.layer_order_changed);
     assert!(!diff.name_changed);
     assert!(!diff.stock_changed);
+}
+
+fn package_bytes(template: &Template) -> Vec<u8> {
+    serde_json::to_vec(&RevisionPackage::new(template).unwrap()).unwrap()
+}
+
+#[test]
+fn diff_identifies_the_exact_envelope_bytes() {
+    let carton =
+        Template::from_json(include_bytes!("../../../examples/carton-4x6.vellum")).unwrap();
+    let before = package_bytes(&carton);
+    let mut after = before.clone();
+    after.push(b'\n');
+    let diff = diff_packages(&before, &after).unwrap();
+    assert_eq!(diff.before, Sha256Digest::of(&before));
+    assert_eq!(diff.after, Sha256Digest::of(&after));
+    assert_ne!(diff.before, diff.after);
+    assert!(diff.variables.is_empty());
+    assert!(diff.layers.is_empty());
+}
+
+#[test]
+fn diff_reports_the_sign_of_a_decimal_default() {
+    let mut carton =
+        Template::from_json(include_bytes!("../../../examples/carton-4x6.vellum")).unwrap();
+    let units = carton.variables.get_mut("units").unwrap();
+    units.kind = ValueType::Decimal;
+    units.default = Some(Value::Decimal(0.0));
+    let before = package_bytes(&carton);
+    carton.variables.get_mut("units").unwrap().default = Some(Value::Decimal(-0.0));
+    let after = package_bytes(&carton);
+    let diff = diff_packages(&before, &after).unwrap();
+    assert_eq!(diff.variables, vec![Change::Updated("units".into())]);
 }

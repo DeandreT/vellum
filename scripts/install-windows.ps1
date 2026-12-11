@@ -14,14 +14,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$versionPattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z'
+$versionPattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?\z'
 $requiredExecutables = 'vellum.exe', 'vellum-desktop.exe'
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
 $versions = Join-Path $root 'versions'
 $active = Join-Path $root 'active-version'
 
 function Get-CompletedSlot([string] $SlotVersion) {
-    if ($SlotVersion -cnotmatch $versionPattern) { throw 'Expected a MAJOR.MINOR.PATCH version.' }
+    if ($SlotVersion -cnotmatch $versionPattern) { throw 'Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N.' }
     $slot = Join-Path $versions $SlotVersion
     $receiptPath = Join-Path $slot '.complete'
     if (-not [System.IO.File]::Exists($receiptPath)) {
@@ -52,7 +52,7 @@ if ($Action -eq 'Current') {
     Get-CompletedSlot ([System.IO.File]::ReadAllText($active).Trim())
     return
 }
-if ($Version -cnotmatch $versionPattern) { throw 'Expected a MAJOR.MINOR.PATCH version.' }
+if ($Version -cnotmatch $versionPattern) { throw 'Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N.' }
 
 if ($Action -eq 'Activate') {
     $slot = Get-CompletedSlot $Version

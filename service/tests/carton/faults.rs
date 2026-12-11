@@ -2,15 +2,31 @@ use azure_storage_queue::models::QueueMessage;
 
 use super::*;
 
-pub(super) async fn verify(
-    app: &Service,
-    storage: &Storage,
-    worker_db: &sqlx::PgPool,
-    worker_url: &reqwest::Url,
-    operator: Uuid,
-    jobs_path: &str,
-    request: &Value,
-) {
+pub(super) struct Fixture<'a> {
+    pub app: &'a Service,
+    pub db: &'a sqlx::PgPool,
+    pub storage: &'a Storage,
+    pub worker_db: &'a sqlx::PgPool,
+    pub worker_url: &'a reqwest::Url,
+    pub operator: Uuid,
+    pub other_agent: Uuid,
+    pub jobs_path: &'a str,
+    pub request: &'a Value,
+}
+
+pub(super) async fn verify(fixture: Fixture<'_>) {
+    verify_denials(&fixture).await;
+    let Fixture {
+        app,
+        db,
+        storage,
+        worker_db,
+        worker_url,
+        operator,
+        jobs_path,
+        request,
+        ..
+    } = fixture;
     let mut request = request.clone();
     // This route is isolated from the carton-capture agent used by the hook.
     request["printer_id"] = json!("carton-restore");
@@ -69,6 +85,7 @@ pub(super) async fn verify(
         .await
         .unwrap();
     assert_eq!(state(first).await, "ready");
+    println!("fault_case=reorder first={first} second={second} outcome=ready_in_delivery_order");
 
     // Exercise the SDK error from a nonexistent queue through the real
     // dispatcher, then verify a subsequent worker can send the same job.
@@ -105,53 +122,156 @@ pub(super) async fn verify(
     worker::consume(worker_db, storage, delivered)
         .await
         .unwrap();
+    assert_eq!(state(retry).await, "ready");
+    println!("fault_case=dispatch_retry job={retry} failures=1 outcome=ready");
 
-    // Commit a queue send, then drop the still-open database dispatch
-    // transaction. The next worker sends another envelope for the same job.
+    // Fail the real dispatch transaction at commit, after its Queue send.
+    // The next dispatch replays the send for the same job.
     let interrupted = submit().await;
-    let mut interrupted_dispatch = worker_db.begin().await.unwrap();
-    sqlx::query("UPDATE outbox SET sent_at = now() WHERE job_id = $1")
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION reject_fault_fixture_write() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'fixture write rejected' USING ERRCODE = '23514'; END;
+         $$;
+         CREATE CONSTRAINT TRIGGER reject_fault_dispatch AFTER UPDATE ON outbox
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+           WHEN (NEW.job_id = '{interrupted}'::uuid AND NEW.sent_at IS NOT NULL)
+           EXECUTE FUNCTION reject_fault_fixture_write();"
+    ))
+    .execute(db)
+    .await
+    .unwrap();
+    check_rejected_write(worker::dispatch(worker_db, storage).await.unwrap_err());
+    let pending: bool = sqlx::query_scalar("SELECT sent_at IS NULL FROM outbox WHERE job_id = $1")
         .bind(interrupted)
-        .execute(&mut *interrupted_dispatch)
+        .fetch_one(db)
         .await
         .unwrap();
-    storage.enqueue(interrupted).await.unwrap();
-    interrupted_dispatch.rollback().await.unwrap();
+    assert!(pending);
+    assert_eq!(state(interrupted).await, "pending");
+    sqlx::query("DROP TRIGGER reject_fault_dispatch ON outbox")
+        .execute(db)
+        .await
+        .unwrap();
     assert!(worker::dispatch(worker_db, storage).await.unwrap());
-    let duplicates = worker::receive(storage, 30).await.unwrap();
-    assert_eq!(duplicates.len(), 2);
-    for envelope in duplicates {
+    let [initial, duplicate]: [_; 2] = worker::receive(storage, 30)
+        .await
+        .unwrap()
+        .try_into()
+        .expect("the rollback and retry should each leave one Queue envelope");
+    for envelope in [&initial, &duplicate] {
         assert_eq!(
             envelope.message_text.as_deref(),
             Some(interrupted.to_string().as_str())
         );
-        worker::consume(worker_db, storage, envelope).await.unwrap();
     }
+    worker::consume(worker_db, storage, initial).await.unwrap();
+    let original_ready = ready_at(db, interrupted).await.unwrap();
+    worker::consume(worker_db, storage, duplicate)
+        .await
+        .unwrap();
+    assert_eq!(ready_at(db, interrupted).await, Some(original_ready));
     assert_eq!(state(interrupted).await, "ready");
     assert!(worker::receive(storage, 1).await.unwrap().is_empty());
+    println!(
+        "fault_case=dispatch_commit_rollback job={interrupted} deliveries=2 ready_transition=1"
+    );
 
-    let malformed = invalid_message();
-    storage
-        .queue
-        .send_message(malformed.try_into().unwrap(), None)
+    let recovered = submit().await;
+    assert!(worker::dispatch(worker_db, storage).await.unwrap());
+    sqlx::raw_sql(&format!(
+        "CREATE TRIGGER reject_fault_ready BEFORE UPDATE OF ready_at ON jobs FOR EACH ROW
+           WHEN (NEW.id = '{recovered}'::uuid)
+           EXECUTE FUNCTION reject_fault_fixture_write();"
+    ))
+    .execute(db)
+    .await
+    .unwrap();
+    let first = worker::receive(storage, 1).await.unwrap().pop().unwrap();
+    let id = first.message_id.clone().unwrap();
+    let old_receipt = first.pop_receipt.clone().unwrap();
+    check_rejected_write(
+        worker::consume(worker_db, storage, first.clone())
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(state(recovered).await, "pending");
+    assert_eq!(ready_at(db, recovered).await, None);
+    sqlx::raw_sql(
+        "DROP TRIGGER reject_fault_ready ON jobs;
+         DROP FUNCTION reject_fault_fixture_write();",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let fresh = ready(async || worker::receive(storage, 30).await.unwrap().pop()).await;
+    assert_eq!(fresh.message_id.as_deref(), Some(id.as_str()));
+    assert_ne!(fresh.pop_receipt.as_deref(), Some(old_receipt.as_str()));
+    assert_eq!(
+        fresh.message_text.as_deref(),
+        Some(recovered.to_string().as_str())
+    );
+    let stale = worker::consume(worker_db, storage, first)
         .await
-        .unwrap();
-    let bad = worker::receive(storage, 30).await.unwrap().pop().unwrap();
-    let message_id = bad.message_id.clone().unwrap();
-    worker::consume(worker_db, storage, bad).await.unwrap();
+        .unwrap_err();
+    let status = stale
+        .downcast_ref::<azure_core::Error>()
+        .and_then(azure_core::Error::http_status);
+    assert!(
+        matches!(
+            status,
+            Some(azure_core::http::StatusCode::BadRequest | azure_core::http::StatusCode::NotFound)
+        ),
+        "expected a rejected stale Queue receipt: {stale}"
+    );
+    let durable = ready_at(db, recovered).await.unwrap();
+    worker::consume(worker_db, storage, fresh).await.unwrap();
+    assert_eq!(ready_at(db, recovered).await, Some(durable));
     assert!(worker::receive(storage, 1).await.unwrap().is_empty());
-    // The worker can quarantine but cannot read arbitrary failed records.
-    let admin = database::connect(&env::var("DATABASE_URL").unwrap(), false, None)
-        .await
-        .unwrap();
-    let reason: String =
-        sqlx::query_scalar("SELECT reason FROM failed_messages WHERE message_id = $1")
-            .bind(&message_id)
-            .fetch_one(&admin)
+    println!(
+        "fault_case=ready_rollback_visibility_stale_ack job={recovered} message={id} outcome=ready_once"
+    );
+
+    let missing = Uuid::new_v4().to_string();
+    for (text, reason) in [
+        ("invalid fixture job ID", "invalid_job_id"),
+        (&missing, "missing_job"),
+    ] {
+        let message = queue_message(text);
+        storage
+            .queue
+            .send_message(message.try_into().unwrap(), None)
             .await
             .unwrap();
-    assert_eq!(reason, "invalid_job_id");
+        let bad = worker::receive(storage, 30).await.unwrap().pop().unwrap();
+        let id = bad.message_id.clone().unwrap();
+        assert_eq!(bad.message_text.as_deref(), Some(text));
+        worker::consume(worker_db, storage, bad).await.unwrap();
+        let quarantine: Vec<String> =
+            sqlx::query_scalar("SELECT reason FROM failed_messages WHERE message_id = $1")
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .unwrap();
+        assert_eq!(quarantine, [reason]);
+        println!("fault_case=poison message={id} reason={reason} outcome=quarantined_and_acked");
+    }
+    assert!(worker::receive(storage, 1).await.unwrap().is_empty());
 
+    // Wait for the actual worker to drain a known envelope before submitting
+    // any additional outbox work. A startup sleep alone would not prove that.
+    let sentinel = queue_message("idle fixture sentinel");
+    let delivery = storage
+        .queue
+        .send_message(sentinel.try_into().unwrap(), None)
+        .await
+        .unwrap()
+        .into_model()
+        .unwrap()
+        .items
+        .unwrap()
+        .pop()
+        .unwrap();
+    let sentinel = delivery.message_id.unwrap();
     let _idle_worker = Process(
         Command::new(env!("CARGO_BIN_EXE_vellum-service"))
             .arg("worker")
@@ -159,17 +279,127 @@ pub(super) async fn verify(
             .spawn()
             .unwrap(),
     );
-    tokio::time::sleep(Duration::from_millis(1250)).await;
+    ready(async || {
+        let quarantined: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM failed_messages WHERE message_id = $1)",
+        )
+        .bind(&sentinel)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        quarantined.then_some(())
+    })
+    .await;
     let later = submit().await;
     ready(async || (state(later).await == "ready").then_some(())).await;
+    println!("fault_case=idle_wake sentinel={sentinel} job={later} outcome=ready");
+}
+
+fn check_rejected_write(error: anyhow::Error) {
+    let code = error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+        .and_then(|error| error.code());
+    assert_eq!(
+        code.as_deref(),
+        Some("23514"),
+        "unexpected database failure: {error}"
+    );
+}
+
+async fn ready_at(db: &sqlx::PgPool, job: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT ready_at::text FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn verify_denials(fixture: &Fixture<'_>) {
+    let Fixture {
+        app,
+        db,
+        operator,
+        other_agent,
+        jobs_path,
+        request,
+        ..
+    } = fixture;
+    checked(
+        app.claim(Uuid::new_v4(), Uuid::new_v4()).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    checked(
+        app.claim(*operator, Uuid::new_v4()).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    sqlx::query("UPDATE agents SET enabled = false WHERE tenant_id = $1 AND site_id = $2")
+        .bind(OTHER_TENANT.parse::<Uuid>().unwrap())
+        .bind(OTHER_SITE.parse::<Uuid>().unwrap())
+        .execute(*db)
+        .await
+        .unwrap();
+    checked(
+        app.claim(*other_agent, Uuid::new_v4()).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    sqlx::query("UPDATE agents SET enabled = true WHERE tenant_id = $1 AND site_id = $2")
+        .bind(OTHER_TENANT.parse::<Uuid>().unwrap())
+        .bind(OTHER_SITE.parse::<Uuid>().unwrap())
+        .execute(*db)
+        .await
+        .unwrap();
+
+    let tenant = TENANT.parse::<Uuid>().unwrap();
+    let site = Uuid::new_v4();
+    sqlx::query("INSERT INTO sites (tenant_id, id) VALUES ($1, $2)")
+        .bind(tenant)
+        .bind(site)
+        .execute(*db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO printers (tenant_id, site_id, id) VALUES ($1, $2, 'carton-capture')")
+        .bind(tenant)
+        .bind(site)
+        .execute(*db)
+        .await
+        .unwrap();
+    let mut denied = (*request).clone();
+    denied["site_id"] = json!(site);
+    checked(
+        app.request(
+            Method::POST,
+            jobs_path,
+            *operator,
+            Some(Uuid::new_v4()),
+            Some(&denied),
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let writes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE tenant_id = $1 AND site_id = $2")
+            .bind(tenant)
+            .bind(site)
+            .fetch_one(*db)
+            .await
+            .unwrap();
+    assert_eq!(writes, 0);
+    println!(
+        "fault_case=scope status=401_invalid_or_wrong_actor,403_disabled_or_unassigned_site jobs=0"
+    );
 }
 
 #[allow(
     clippy::field_reassign_with_default,
     reason = "QueueMessage is non-exhaustive"
 )]
-fn invalid_message() -> QueueMessage {
+fn queue_message(text: &str) -> QueueMessage {
     let mut message = QueueMessage::default();
-    message.message_text = Some("invalid fixture job ID".to_owned());
+    message.message_text = Some(text.to_owned());
     message
 }

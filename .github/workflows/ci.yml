@@ -49,3 +49,45 @@ jobs:
           web: 'true'
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
       - run: bash scripts/smoke-release.sh "$RUNNER_TEMP/vellum-dist"
+
+  windows:
+    name: Windows x64 MSVC package and tests
+    # Same-repository heads are tested by push; rehearsal branches use Release.
+    if: |
+      (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/release-rehearsal/')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/package-windows
+        with:
+          test-workspace: 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vellum-windows-dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Capture the packaged Windows studio
+        if: github.repository == 'DeandreT/vellum' && github.event_name == 'push'
+        timeout-minutes: 2
+        # The VM may not expose an interactive D3D11 desktop. Preserve its
+        # diagnostics, and require actual inspected UI proof before merging.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'vellum-windows-dist') -Filter *.zip
+          $package = Join-Path $env:RUNNER_TEMP 'vellum-windows-studio'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $package
+          ./scripts/smoke-windows-studio.ps1 -PackageRoot $package `
+            -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'vellum-windows-evidence')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && github.repository == 'DeandreT/vellum' && github.event_name == 'push'
+        with:
+          name: windows-studio-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vellum-windows-evidence
+          retention-days: 7

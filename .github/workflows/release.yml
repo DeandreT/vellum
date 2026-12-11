@@ -18,7 +18,7 @@ env:
 
 jobs:
   build:
-    name: Build and test release archives
+    name: Build and test Linux and web release archives
     if: github.repository == 'DeandreT/vellum' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -65,15 +65,38 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: unsigned-${{ github.run_attempt }}
+          name: unsigned-linux-web-${{ github.run_attempt }}
           path: ${{ runner.temp }}/vellum-dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  windows:
+    name: Build and test the Windows x64 release ZIP
+    if: github.repository == 'DeandreT/vellum' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      raw-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/package-windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: unsigned-windows-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vellum-windows-dist/*.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   sign:
     name: Attest, sign and verify release assets
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -90,17 +113,29 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.raw-id }}
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.raw-id }}
+          path: dist
       - name: Check visibility before using public Sigstore
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ $(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility) == public ]]
+      - name: Add the Windows ZIP to the release checksums
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        working-directory: dist
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          sha256sum "vellum-v$VERSION-windows-x86_64.zip" >> SHA256SUMS
       - name: Generate GitHub build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/vellum-v${{ needs.build.outputs.version }}-linux-x86_64.tar.gz
             dist/vellum-v${{ needs.build.outputs.version }}-web.tar.gz
+            dist/vellum-v${{ needs.build.outputs.version }}-windows-x86_64.zip
             dist/SHA256SUMS
       - name: Cosign and verify exact release files
         env:
@@ -110,7 +145,8 @@ jobs:
           bash scripts/ci-tool.sh cosign "$RUNNER_TEMP/vellum-bin"
           export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
           (cd dist && sha256sum --check --strict SHA256SUMS)
-          for asset in "vellum-v$VERSION-linux-x86_64.tar.gz" "vellum-v$VERSION-web.tar.gz" SHA256SUMS; do
+          for asset in "vellum-v$VERSION-linux-x86_64.tar.gz" "vellum-v$VERSION-web.tar.gz" \
+            "vellum-v$VERSION-windows-x86_64.zip" SHA256SUMS; do
             cosign sign-blob --yes --bundle "dist/$asset.sigstore.json" "dist/$asset"
             bash scripts/verify-release-asset.sh "dist/$asset" "$GITHUB_REF" "$GITHUB_SHA"
           done
@@ -148,7 +184,8 @@ jobs:
           bash scripts/ci-tool.sh cosign "$RUNNER_TEMP/vellum-bin"
           export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
           files=()
-          for asset in "vellum-v$VERSION-linux-x86_64.tar.gz" "vellum-v$VERSION-web.tar.gz" SHA256SUMS; do
+          for asset in "vellum-v$VERSION-linux-x86_64.tar.gz" "vellum-v$VERSION-web.tar.gz" \
+            "vellum-v$VERSION-windows-x86_64.zip" SHA256SUMS; do
             bash scripts/verify-release-asset.sh "dist/$asset" "$GITHUB_REF" "$GITHUB_SHA"
             files+=("dist/$asset" "dist/$asset.sigstore.json")
           done

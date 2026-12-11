@@ -12,7 +12,8 @@ use thiserror::Error;
 pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
 pub use units::{Dpi, Length, Unit};
 pub use values::{
-    AiField, Expr, Filter, Record, Schema, Value, ValueType, Variable, days_in_month,
+    AiField, ArithmeticOp, DateMask, Expr, Filter, LookupTable, Record, Schema, TableError, Value,
+    ValueType, Variable, days_in_month,
 };
 
 pub const SCHEMA_VERSION: u16 = 1;
@@ -356,10 +357,11 @@ impl Template {
         }
         for (name, variable) in &self.variables {
             if name.trim().is_empty()
-                || variable
-                    .default
-                    .as_ref()
-                    .is_some_and(|v| v.kind() != variable.kind || !v.valid())
+                || variable.default.as_ref().is_some_and(|v| {
+                    variable.kind == ValueType::LookupTable
+                        || v.kind() != variable.kind
+                        || !v.valid()
+                })
             {
                 return Err(Invalid::Variable(name.clone()));
             }

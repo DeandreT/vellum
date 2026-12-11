@@ -292,7 +292,9 @@ impl Desktop {
             .editor
             .template()
             .variables
-            .keys()
+            .iter()
+            .filter(|(_, variable)| variable.kind != ValueType::LookupTable)
+            .map(|(name, _)| name)
             .eq(self.variables.iter().map(|(name, _)| name))
         {
             for (name, input) in &self.variables {
@@ -315,8 +317,9 @@ impl Desktop {
             .editor
             .template()
             .variables
-            .keys()
-            .map(|name| {
+            .iter()
+            .filter(|(_, variable)| variable.kind != ValueType::LookupTable)
+            .map(|(name, _)| {
                 let input = field(
                     Field::Variable(name.clone()),
                     self.studio.variable_text(name),
@@ -467,6 +470,46 @@ impl Desktop {
         cx.notify();
     }
 
+    pub fn load_preview_data(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let path = PathBuf::from(self.input.read(cx).text().trim());
+        if path.as_os_str().is_empty() {
+            self.notice = "Enter the path of a typed JSON record.".into();
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.notice = "Reading preview data…".into();
+        let load = cx
+            .background_executor()
+            .spawn(async move { io::read_label(&path) });
+        cx.spawn(async move |entity, cx| {
+            let result = load.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                let result = result.map_err(|error| error.to_string()).and_then(|bytes| {
+                    view.studio
+                        .load_preview_data(&bytes)
+                        .map_err(|error| error.to_string())
+                });
+                match result {
+                    Ok(()) => {
+                        view.panel = SidePanel::Inspector;
+                        view.sync_fields(cx);
+                        view.refresh(cx);
+                        view.notice = "Loaded for preview only.".into();
+                    }
+                    Err(error) => view.notice = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn export(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -504,7 +547,7 @@ impl Desktop {
         if !format.is_thermal() {
             return;
         }
-        let compiled = match self.studio.render(format) {
+        let compiled = match self.studio.render_for_print(format) {
             Ok(value) => value,
             Err(error) => {
                 self.notice = error.to_string();

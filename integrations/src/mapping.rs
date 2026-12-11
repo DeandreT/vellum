@@ -241,6 +241,7 @@ fn typed_value(raw: SourceValue<'_>, kind: ValueType) -> Option<Value> {
             ValueType::Decimal => Value::Decimal(raw.parse().ok()?),
             ValueType::Boolean => Value::Boolean(raw.parse().ok()?),
             ValueType::Date => Value::Date(raw.to_owned()),
+            ValueType::LookupTable => return None,
         },
         (SourceValue::Integer(value), ValueType::Integer) => Value::Integer(value),
         (SourceValue::Decimal(value), ValueType::Decimal) => Value::Decimal(value),

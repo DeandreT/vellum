@@ -133,6 +133,18 @@ impl Editor {
     pub fn set_preview_record(&mut self, record: Record) -> Result<(), EditError> {
         Bindings::new(&self.template.variables, &record)?;
         self.preview = record;
+        // Previous preview edits refer to the replaced snapshot. Preserve
+        // document history without letting undo mix rows from the two inputs.
+        for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            entry
+                .forward
+                .retain(|edit| !matches!(edit, Mutation::PreviewValue { .. }));
+            entry
+                .inverse
+                .retain(|edit| !matches!(edit, Mutation::PreviewValue { .. }));
+        }
+        self.undo.retain(|entry| !entry.forward.is_empty());
+        self.redo.retain(|entry| !entry.forward.is_empty());
         Ok(())
     }
 

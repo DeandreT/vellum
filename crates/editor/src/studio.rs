@@ -14,7 +14,7 @@ use thiserror::Error;
 use crate::{EditError, Editor, Guide, Snap};
 
 mod authoring;
-pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length};
+pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length, variable_type_title};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sample {
@@ -168,6 +168,7 @@ pub enum Property {
     Binding,
     TextSize,
     Module,
+    Expression,
 }
 
 impl Property {
@@ -184,6 +185,7 @@ impl Property {
             Self::Binding => "Source field",
             Self::TextSize => "Font size (mm)",
             Self::Module => "Module (mm)",
+            Self::Expression => "Binding expression (JSON)",
         }
     }
 }
@@ -203,6 +205,10 @@ pub enum StudioError {
     PreviewLimit,
     #[error("{0}")]
     PendingVariable(String),
+    #[error(
+        "Clear preview data before test printing. Use a revision and a separate data record for production."
+    )]
+    PreviewOnlyPrint,
     #[error(transparent)]
     Editor(#[from] EditError),
     #[error(transparent)]
@@ -557,6 +563,13 @@ impl Studio {
             }
             _ => (),
         }
+        if let Some(expression) = el.content.expression() {
+            if let Ok(json) = serde_json::to_string(expression) {
+                properties.push((Property::Expression, json));
+            }
+        } else if matches!(el.content, Content::Text { .. }) {
+            properties.push((Property::Expression, String::new()));
+        }
         properties
     }
 
@@ -617,6 +630,16 @@ impl Studio {
                 Content::Barcode { style, .. } => style.module = length()?,
                 _ => return Err(invalid("a barcode element")),
             },
+            Property::Expression => {
+                let value: Expr = serde_json::from_str(text)?;
+                selected.content = match selected.content {
+                    Content::Text { style, .. } | Content::Field { style, .. } => {
+                        Content::Field { value, style }
+                    }
+                    Content::Barcode { style, .. } => Content::Barcode { value, style },
+                    _ => return Err(invalid("a text or barcode layer")),
+                };
+            }
         }
         if self.selected() != Some(&selected) {
             self.editor.replace(selected)?;
@@ -642,11 +665,24 @@ impl Studio {
                 Value::Integer(v) => v.to_string(),
                 Value::Decimal(v) => v.to_string(),
                 Value::Boolean(v) => v.to_string(),
+                Value::LookupTable(table) => format!("{} rows", table.rows.len()),
             })
     }
 
     pub fn variable_error(&self, name: &str) -> Option<&str> {
         self.inputs.errors.get(name).map(String::as_str)
+    }
+
+    /// Swap this draft's preview snapshot after the complete record validates.
+    pub fn load_preview_data(&mut self, bytes: &[u8]) -> Result<(), StudioError> {
+        if bytes.len() > formats::MAX_INPUT_BYTES {
+            return Err(FormatError::InputTooLarge.into());
+        }
+        self.editor
+            .set_preview_record(serde_json::from_slice(bytes)?)?;
+        self.inputs = VariableInputs::default();
+        self.save_defaults = false;
+        Ok(())
     }
 
     pub fn set_variable(&mut self, name: &str, text: &str) -> Result<(), StudioError> {
@@ -713,6 +749,13 @@ impl Studio {
         Ok(self
             .editor
             .compile_preview(format, CompileOptions { dpi: self.dpi })?)
+    }
+
+    pub fn render_for_print(&self, format: OutputFormat) -> Result<Compiled, StudioError> {
+        if !self.editor.preview_record().is_empty() {
+            return Err(StudioError::PreviewOnlyPrint);
+        }
+        self.render(format)
     }
 
     /// Draft previews may omit individually invalid elements; printable output always uses `render`.
@@ -801,13 +844,13 @@ pub fn token_map(text: &str) -> Result<BTreeMap<String, String>, StudioError> {
 }
 
 fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, StudioError> {
-    if raw.is_empty() && kind != ValueType::Text {
-        return Ok(None);
-    }
     let invalid = |expected| StudioError::Input {
         field: name.into(),
         expected,
     };
+    if raw.is_empty() && !matches!(kind, ValueType::Text | ValueType::LookupTable) {
+        return Ok(None);
+    }
     let value = match kind {
         ValueType::Text => Value::Text(raw.into()),
         ValueType::Integer => Value::Integer(raw.parse().map_err(|_| invalid("an integer"))?),
@@ -818,6 +861,7 @@ fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, 
             _ => return Err(invalid("true or false")),
         },
         ValueType::Date => Value::Date(raw.into()),
+        ValueType::LookupTable => return Err(invalid("a lookup table in a preview record file")),
     };
     if !value.valid() {
         return Err(invalid(if kind == ValueType::Date {

@@ -361,6 +361,7 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                         on:change=move |e| mutate(studio, status, |s| { s.save_defaults = event_target_checked(&e); Ok(()) }) />
                     "Save edits as draft defaults"
                 </label>
+                {preview_data_controls(studio, status)}
                 <div class="data-grid">
                     <For each=move || variables.get() key=|(name,kind)| (name.clone(), *kind as u8)
                         children=move |(name,kind)| data_field(studio,status,name,kind) />
@@ -378,8 +379,9 @@ fn property(studio: State, status: Status, key: Property, value: String) -> impl
                 s.editor
                     .template()
                     .variables
-                    .keys()
-                    .cloned()
+                    .iter()
+                    .filter(|(_, variable)| variable.kind != ValueType::LookupTable)
+                    .map(|(name, _)| name.clone())
                     .collect::<Vec<_>>()
             })
         });
@@ -402,7 +404,7 @@ fn property(studio: State, status: Status, key: Property, value: String) -> impl
         }.into_any();
     }
     view! {
-        <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue)>
+        <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue | Property::Expression)>
             <span>{key.title()}</span>
             <input prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
         </label>
@@ -431,7 +433,7 @@ fn add_field(studio: State, status: Status) -> impl IntoView {
                     }
                 }>
                     {VARIABLE_TYPES.into_iter().enumerate().map(|(index, kind)| view! {
-                        <option value=index.to_string()>{format!("{kind:?}")}</option>
+                        <option value=index.to_string()>{editor::studio::variable_type_title(kind)}</option>
                     }).collect_view()}
                 </select></label>
             </div>
@@ -440,7 +442,48 @@ fn add_field(studio: State, status: Status) -> impl IntoView {
     }
 }
 
+fn preview_data_controls(studio: State, status: Status) -> impl IntoView {
+    let pending = RwSignal::new(None::<LocalFile>);
+    let generation = RwSignal::new(0_u64);
+    let loading = RwSignal::new(false);
+    view! {
+        <label>
+            <span>"Preview record (typed JSON)"</span>
+            <input aria-label="Preview record (typed JSON)" type="file" accept=".json,application/json"
+                on:change=move |event| {
+                    let input = event_target::<HtmlInputElement>(&event);
+                    read_file(input.files().and_then(|files| files.get(0)), pending, generation, loading, status);
+                } />
+        </label>
+        <div class="action-row">
+            <button disabled=move || loading.get() || pending.with(Option::is_none) on:click=move |_| {
+                pending.with_untracked(|value| {
+                    if let Some(file) = value {
+                        mutate(studio, status, |s| s.load_preview_data(&file.bytes));
+                    }
+                });
+            }>"Load preview data"</button>
+            <button disabled=move || studio.with(|s| s.editor.preview_record().is_empty())
+                on:click=move |_| mutate(studio, status, |s| s.load_preview_data(b"{}"))>
+                "Clear preview data"
+            </button>
+        </div>
+    }
+}
+
 fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> impl IntoView {
+    if kind == ValueType::LookupTable {
+        let field = name.clone();
+        return view! {
+            <div class="muted small">
+                <span>{name} " · Lookup table · "</span>
+                {move || studio.with(|s| {
+                    let rows = s.variable_text(&field);
+                    if rows.is_empty() { "Load a preview record".into() } else { format!("{rows} · Preview only") }
+                })}
+            </div>
+        }.into_any();
+    }
     let read = name.clone();
     let edit = name.clone();
     let check = name.clone();
@@ -455,7 +498,7 @@ fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> i
                 prop:value=move || studio.with(|s| s.variable_text(&read))
                 on:input=move |e| mutate(studio, status, |s| s.set_variable(&edit, &event_target_value(&e))) />
         </label>
-    }
+    }.into_any()
 }
 
 fn outputs(studio: State, status: Status) -> impl IntoView {

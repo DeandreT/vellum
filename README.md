@@ -66,6 +66,8 @@ an editable design with its saved defaults. Preview-only values are excluded.
 Use **Import label** to reopen it. The current blank
 draft, latest imported draft and sample drafts are kept separately while the
 studio is open. Save the blank draft before starting another one.
+See [Typed author data](AUTHOR-DATA.md) for lookup tables, formulas, and preview
+records that stay out of saved revisions.
 
 ## CLI
 

@@ -1,5 +1,6 @@
 mod agent;
 mod journal;
+mod ledger;
 mod routes;
 
 use std::{collections::BTreeMap, io, path::PathBuf};
@@ -27,6 +28,9 @@ pub(crate) struct LocalPrint {
     routes: Option<PathBuf>,
     #[arg(long, requires = "route")]
     journal: Option<PathBuf>,
+    /// Require an already prepared journal and its capture ledger.
+    #[arg(long, requires = "route")]
+    prepared: bool,
     /// Stable logical ID. Repeating it returns the journal record without submitting again.
     #[arg(long, requires = "route")]
     job_id: Option<String>,
@@ -45,7 +49,7 @@ impl LocalPrint {
             )
             .into());
         }
-        let mut journal = Journal::local(path)?;
+        let mut journal = Journal::local(path, self.prepared)?;
         let payload = Payload::from(compiled);
         if let Some(entry) = journal.entries.get(job_id) {
             if &entry.route != route || entry.payload != payload {
@@ -61,6 +65,12 @@ impl LocalPrint {
         }
         journal.finish_interrupted(job_id)?;
         let entry = journal.entry(job_id)?;
+        if let Some(Outcome::Submitted {
+            evidence: Evidence::CaptureLedger { .. },
+        }) = entry.outcome
+        {
+            journal.capture(entry)?;
+        }
         stdout(entry)?;
         match entry.outcome {
             Some(Outcome::Submitted { .. }) => Ok(()),
@@ -97,6 +107,13 @@ fn submit(
     compiled: &Compiled,
 ) -> Result<()> {
     profile.check(compiled)?;
+    if matches!(profile.destination, Destination::CaptureLedger) {
+        journal.pair()?;
+    }
+    if journal.prepared.is_some() && matches!(profile.destination, Destination::CaptureFile { .. })
+    {
+        return Err(io::Error::other("prepared capture must use capture_ledger").into());
+    }
     let job = spooler::PrintJob::new(compiled)?;
     journal.append(Event::Started {
         job_id: job_id.to_owned(),
@@ -106,11 +123,30 @@ fn submit(
         attempt_id,
     })?;
     let entry = journal.entry(job_id)?;
-    let outcome = profile.destination.submit(entry, compiled, &job);
-    journal.append(Event::Finished {
-        job_id: job_id.to_owned(),
-        outcome,
-    })
+    let outcome = match &journal.prepared {
+        Some(pair) => {
+            let capture = matches!(entry.destination, Destination::CaptureLedger);
+            let bytes = if capture {
+                compiled.bytes.as_slice()
+            } else {
+                &[]
+            };
+            match pair.append(entry, journal.ledger_end(), bytes) {
+                Ok(offset) if capture => Outcome::Submitted {
+                    evidence: Evidence::CaptureLedger {
+                        ledger_id: pair.id,
+                        offset,
+                    },
+                },
+                Ok(_) => profile.destination.submit(entry, compiled, &job),
+                Err(error) => Outcome::Uncertain {
+                    detail: error.to_string(),
+                },
+            }
+        }
+        None => profile.destination.submit(entry, compiled, &job),
+    };
+    journal.finish(job_id, outcome)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -155,6 +191,7 @@ enum Outcome {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Evidence {
     CaptureFile { path: PathBuf },
+    CaptureLedger { ledger_id: Uuid, offset: u64 },
     LocalStream,
     QueueAccepted { spool_id: String },
 }

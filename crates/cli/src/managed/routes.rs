@@ -44,6 +44,7 @@ pub(super) enum Destination {
     CaptureFile {
         directory: PathBuf,
     },
+    CaptureLedger,
 }
 
 impl Profile {
@@ -69,6 +70,7 @@ impl Profile {
                     && self.format == OutputFormat::Pdf
             }
             Destination::CaptureFile { directory } => directory.is_absolute(),
+            Destination::CaptureLedger => true,
         };
         if !supported {
             return Err(io::Error::other(
@@ -97,6 +99,9 @@ impl Destination {
                 cups(server, queue, *tls, false, entry, compiled)
             }
             Self::CaptureFile { directory } => capture(directory, entry, &compiled.bytes),
+            Self::CaptureLedger => Err(PrintError::Open(io::Error::other(
+                "capture requires a prepared ledger",
+            ))),
         };
         match result {
             Ok(evidence) => Outcome::Submitted { evidence },

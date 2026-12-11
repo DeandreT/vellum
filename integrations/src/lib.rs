@@ -5,5 +5,5 @@ mod mapping;
 mod source;
 
 pub use client::{Client, ClientError, JobState, JobStatus, Submission, SubmitJob};
-pub use mapping::{Mapping, MappingError, PreparedJob, RecordError};
-pub use source::{BatchError, ItemReport, Outcome, submit_csv};
+pub use mapping::{Mapping, MappingError, PreparedJob, RecordError, SourceValue};
+pub use source::{BatchError, ItemReport, Outcome, submit_csv, submit_json_lines, submit_sqlite};

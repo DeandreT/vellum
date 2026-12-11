@@ -65,6 +65,46 @@ new intake by selecting an earlier version. For outstanding work, always retain
 the mapping used to submit it. Changing the mapping version does not change
 the source idempotency key or make an admitted job eligible to print again.
 
+## Ingest JSON Lines or join database records
+
+Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON
+objects, one per line. Use `-` for standard input. Each object can contain
+strings, signed integers, decimals or booleans. A mapping accepts native
+numeric and Boolean values when their types match. Item IDs and label text
+fields require strings; dates use strings in `YYYY-MM-DD` form. A missing
+mapped value, duplicate JSON key or malformed line is reported without
+stopping later lines. Archive delivered events before reading them from
+standard input if the upstream sender cannot replay them. The command
+does not subscribe to or settle deliveries with a message broker.
+
+Use `submit-sqlite` with a read-only SQLite database or a consistent,
+versioned source snapshot. The connector uses bundled SQLite 3.54.1.
+Deploy a single approved `SELECT` query file that projects the
+mapping's named columns and specify an `ORDER BY` for deterministic intake.
+The connector denies writes, database attachments, extensions and virtual
+tables. Bind every `:name` parameter as `--param name=value`; parameters
+are bound as text and are not substituted into the SQL. Keep leading-zero
+identifiers as SQL `TEXT`. Project booleans as the strings `true` and `false`.
+
+```sh
+# Disposable SQLite snapshot built from synthetic ERP, WMS and MES sources:
+sqlite3 synthetic.db < integrations/fixtures/erp-wms-mes.sql
+integrations/target/debug/vellum-integrations submit-sqlite \
+  --mapping carton-lookup.v1.json \
+  --query integrations/fixtures/carton-lookup.sql \
+  --param carton_id=CARTON-0042 synthetic.db
+```
+
+Use [the example mapping](fixtures/carton-lookup.mapping.json) with an
+approved revision whose variables match the joined record. The fixture
+mapping's revision ID is a placeholder. The query joins the item master,
+carton and work order, retaining `000042` as text and projecting two units
+at 125 grams each as a 250-gram total. Pass an empty `carton_id` to read the
+fixture's full ordered batch; missing joined values remain visible as per-row
+errors. For retried runs, retain the exact input snapshot and query in addition
+to the mapping. The test database is an actual SQLite database; the three
+upstream systems and the deployed label revision are represented by fixtures.
+
 ## Run the local contract fixture
 
 ```sh

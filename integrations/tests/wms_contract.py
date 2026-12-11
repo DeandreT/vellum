@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "integrations" / "fixtures"
 MAPPING = FIXTURE / "wms-cartons.mapping.json"
 BATCH = FIXTURE / "wms-cartons.csv"
+LOOKUP = FIXTURE / "carton-lookup.sql"
+LOOKUP_MAPPING = FIXTURE / "carton-lookup.mapping.json"
 TOKEN = "synthetic-integration-operator"
 TENANT = "10000000-0000-4000-8000-000000000001"
 JOBS = f"/v1/tenants/{TENANT}/jobs"
@@ -117,13 +120,14 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
 
 
 class CliTest(unittest.TestCase):
-    def run_cli(self, *args, code):
+    def run_cli(self, *args, code, stdin=None):
         result = subprocess.run(
             [str(BINARY), *map(str, args)],
             env=self.env,
             check=False,
             capture_output=True,
             text=True,
+            input=stdin,
             timeout=12,
         )
         self.assertEqual(result.returncode, code, result.stderr)
@@ -319,6 +323,89 @@ class Contract(CliTest):
              (5, "invalid_record", None), (8, "submitted", "000044")],
         )
         self.assertEqual(len(self.fixture.requests), 2)
+
+    def test_sqlite_joins_and_submits_erp_wms_mes_records(self):
+        def query(code, identifier, path=LOOKUP):
+            return self.run_cli(
+                "submit-sqlite", "--mapping", LOOKUP_MAPPING, "--query", path,
+                "--param", f"carton_id={identifier}", database, code=code,
+            )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "source.db"
+            connection = sqlite3.connect(database)
+            try:
+                connection.executescript((FIXTURE / "erp-wms-mes.sql").read_text())
+            finally:
+                connection.close()
+            key_lookup, = query(0, "CARTON-0042")
+            results = query(2, "")
+            self.assertEqual(len(results), 6)
+            self.assertEqual(results[0]["job_id"], key_lookup["job_id"])
+            self.assertTrue(results[0]["replayed"])
+            self.assertEqual(
+                [r["status"] for r in results],
+                ["submitted", "invalid_record", "invalid_record",
+                 "invalid_record", "invalid_record", "submitted"],
+            )
+            self.assertIn("due", results[2]["error"])
+            self.assertIn("units", results[3]["error"])
+            self.assertEqual(query(0, "CARTON-'MISSING"), [])
+
+            query_path = Path(temporary) / "forbidden.sql"
+            query_path.write_text("DELETE FROM erp_item WHERE item_id = :carton_id RETURNING *;")
+            self.assertEqual(query(1, "000042", query_path), [])
+            query_path.write_text("ATTACH DATABASE ':memory:' AS extra;")
+            self.assertEqual(query(1, "", query_path), [])
+            query_path.write_text(LOOKUP.read_text() + "\nSELECT 1;")
+            self.assertEqual(query(1, "CARTON-0042", query_path), [])
+            unchanged, = query(0, "CARTON-0042")
+            self.assertEqual(unchanged["job_id"], key_lookup["job_id"])
+
+        request, _ = self.fixture.jobs[uuid.UUID(key_lookup["idempotency_key"])]
+        self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
+        self.assertEqual(request["data"]["gtin"], {"type": "text", "value": "00012345600012"})
+        self.assertEqual(request["data"]["title"], {"type": "text", "value": "Café"})
+        self.assertEqual(request["data"]["due"], {"type": "date", "value": "2026-02-03"})
+        self.assertEqual(request["data"]["active"], {"type": "boolean", "value": True})
+        self.assertEqual(request["data"]["weight_grams"], {"type": "integer", "value": 250})
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_json_lines_keeps_typed_data_and_isolates_invalid_events(self):
+        entry = {
+            "carton_id": "CARTON-0042", "item_id": "000042", "title": "Café",
+            "gtin": "00012345600012", "active": True, "sscc": "000123456789012343",
+            "lot": "L0042", "units": 2, "total_grams": 250, "order_id": "WO-0107",
+            "station": "CAPTURE-1", "due": "2026-02-03", "copies": 1,
+        }
+        rows = [
+            json.dumps(entry),
+            json.dumps({**entry, "carton_id": "CARTON-0050", "item_id": 42}),
+            '{"carton_id":"CARTON-0051","carton_id":"CARTON-0052"}',
+            '{"unterminated":',
+            json.dumps({**entry, "carton_id": "CARTON-0053", "due": "2026-02-30"}),
+            json.dumps({**entry, "carton_id": "CARTON-0054", "copies": 11}),
+            json.dumps(entry),
+        ]
+        output = self.run_cli(
+            "submit-json-lines", "--mapping", LOOKUP_MAPPING, "-",
+            stdin="\n".join(rows), code=2,
+        )
+        self.assertEqual(
+            [r["status"] for r in output],
+            ["submitted", "invalid_record", "invalid_record", "invalid_record",
+             "invalid_record", "invalid_record", "submitted"],
+        )
+        self.assertIn("item_id", output[1]["error"])
+        self.assertIn("unique fields", output[2]["error"])
+        self.assertIn("due", output[4]["error"])
+        self.assertEqual(output[5]["requested_copies"], 11)
+        self.assertTrue(output[6]["replayed"])
+        self.assertEqual(output[0]["job_id"], output[6]["job_id"])
+        self.assertEqual(len(self.fixture.jobs), 1)
+        request, _ = self.fixture.jobs[uuid.UUID(output[0]["idempotency_key"])]
+        self.assertEqual(request["data"]["active"], {"type": "boolean", "value": True})
+        self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
 
 
 class ServiceContract(CliTest):

@@ -42,9 +42,9 @@ pub enum MappingError {
     Route,
     #[error("mapping has an empty field or column name")]
     Field,
-    #[error("CSV has no column named {0}")]
+    #[error("source has no column named {0}")]
     MissingColumn(String),
-    #[error("CSV column {0} occurs more than once")]
+    #[error("source column {0} occurs more than once")]
     DuplicateColumn(String),
 }
 
@@ -66,6 +66,24 @@ pub enum RecordError {
 pub struct PreparedJob {
     pub key: Uuid,
     pub request: SubmitJob,
+}
+
+/// A scalar from an upstream record, before applying the mapping's binding type.
+#[derive(Clone, Copy, Debug)]
+pub enum SourceValue<'a> {
+    Text(&'a str),
+    Integer(i64),
+    Decimal(f64),
+    Boolean(bool),
+}
+
+impl<'a> SourceValue<'a> {
+    pub(crate) fn text(self) -> Option<&'a str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
 }
 
 impl Mapping {
@@ -119,8 +137,19 @@ impl Mapping {
         &self,
         value: impl Fn(&str) -> Option<&'a str>,
     ) -> Result<PreparedJob, RecordError> {
-        let key = self.key(value(self.item_key_column()).unwrap_or_default())?;
-        let copies = self.copies(value(self.copies_column()).unwrap_or_default())?;
+        self.prepare_typed(|column| value(column).map(SourceValue::Text))
+    }
+
+    pub fn prepare_typed<'a>(
+        &self,
+        value: impl Fn(&str) -> Option<SourceValue<'a>>,
+    ) -> Result<PreparedJob, RecordError> {
+        let key = self.key(
+            value(self.item_key_column())
+                .and_then(SourceValue::text)
+                .unwrap_or_default(),
+        )?;
+        let copies = self.source_copies(value(self.copies_column()))?;
         if copies != 1 {
             return Err(RecordError::UnsupportedCopies(copies));
         }
@@ -143,6 +172,16 @@ impl Mapping {
                 data,
             },
         })
+    }
+
+    pub(crate) fn source_copies(&self, value: Option<SourceValue<'_>>) -> Result<u32, RecordError> {
+        match value {
+            Some(SourceValue::Text(raw)) => self.copies(raw),
+            Some(SourceValue::Integer(raw)) if raw > 0 => {
+                u32::try_from(raw).map_err(|_| RecordError::Copies(self.copies_column.clone()))
+            }
+            _ => Err(RecordError::Copies(self.copies_column.clone())),
+        }
     }
 
     pub(crate) fn check_columns<'a>(
@@ -194,16 +233,19 @@ impl Mapping {
     }
 }
 
-fn typed_value(raw: &str, kind: ValueType) -> Option<Value> {
-    if raw.is_empty() {
-        return None;
-    }
-    let value = match kind {
-        ValueType::Text => Value::Text(raw.to_owned()),
-        ValueType::Integer => Value::Integer(raw.parse().ok()?),
-        ValueType::Decimal => Value::Decimal(raw.parse().ok()?),
-        ValueType::Boolean => Value::Boolean(raw.parse().ok()?),
-        ValueType::Date => Value::Date(raw.to_owned()),
+fn typed_value(raw: SourceValue<'_>, kind: ValueType) -> Option<Value> {
+    let value = match (raw, kind) {
+        (SourceValue::Text(raw), kind) if !raw.is_empty() => match kind {
+            ValueType::Text => Value::Text(raw.to_owned()),
+            ValueType::Integer => Value::Integer(raw.parse().ok()?),
+            ValueType::Decimal => Value::Decimal(raw.parse().ok()?),
+            ValueType::Boolean => Value::Boolean(raw.parse().ok()?),
+            ValueType::Date => Value::Date(raw.to_owned()),
+        },
+        (SourceValue::Integer(value), ValueType::Integer) => Value::Integer(value),
+        (SourceValue::Decimal(value), ValueType::Decimal) => Value::Decimal(value),
+        (SourceValue::Boolean(value), ValueType::Boolean) => Value::Boolean(value),
+        _ => return None,
     };
     value.valid().then_some(value)
 }

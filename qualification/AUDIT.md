@@ -105,3 +105,57 @@ identities, switching the native and web releases together. See the
 [native/web release-preparation evidence](https://github.com/DeandreT/vellum/pull/4).
 This establishes no native Windows client, physical printer/RFID, connected
 service, or 2.0 qualification.
+
+## Landed evidence · 2026-12-11
+
+### Windows Server artifact rehearsal
+
+[PR #5](https://github.com/DeandreT/vellum/pull/5) landed at
+`c183d84c474ce506956a22886eee6d2fec57a0b7`. The
+[Server 2025 Windows x64 MSVC ZIP job](https://github.com/DeandreT/vellum/actions/runs/48850984953)
+ran the extracted CLI and captured the
+[actual studio window](https://github.com/user-attachments/assets/2302c571-affc-4031-892b-40e3e550cf66).
+The [nonpublishing signed rehearsal](https://github.com/DeandreT/vellum/actions/runs/48851188001)
+verified GitHub provenance and Cosign against its exact ref and source tree;
+the Windows ZIP reproduced the exact 544-byte carton. Signed Linux and web
+rehearsal archives also passed the consumer checks. This is not a public Windows
+release, clean Windows 11 run, or two-version Windows upgrade/rollback.
+
+### Editable migration CLI
+
+[PR #8](https://github.com/DeandreT/vellum/pull/8) landed at
+`88f05ca66c5f20458b9870478f651bf071ca319d`. The reviewed Linux CLI decoded
+`00001234` and `00005678` at 203 and 300 dpi; it kept the original and reopened
+the prior carton package with exact reference ZPL. Missing live counter mapping
+and explicit barcode overflow in physical or dot-rounded geometry refused
+before output. Fitting explicit and legacy auto-sized barcodes rendered as SVG,
+PDF and PNG. This does not establish live counter continuation, studio
+operation, asset relocation or paper output.
+
+### Synthetic print station fixtures
+
+[PR #69](https://github.com/DeandreT/vellum/pull/69) landed at
+`d1936df932f1cf2289a7595353ffe99f9602a17a`. The
+[station fixtures](../examples/print-qualification/README.md) cover 203/300/600
+dpi reference renders and synthetic SSCC-96 target, adjacent and interrupted
+cases. Reference ZPL preserved all three expected identifiers; the readback
+procedure pairs each printed item to its own tag. No printer, scanner, CUPS
+daemon or RFID reader was qualified.
+
+### Synthetic WMS client
+
+[PR #7](https://github.com/DeandreT/vellum/pull/7) landed at
+`a5957d6688a602ccfd87272781f40b3a03bc3118`. Its Linux client and
+[loopback contract fixture](../integrations/tests/wms_contract.py) exercise
+mixed valid and invalid rows, exact leading zeros, admission of genuine
+records only, and stable job keys across retry and a lost response. This
+does not qualify the hosted API, service-to-agent job, live WMS, or hardware.
+
+### Controlled-release policy
+
+[PR #32](https://github.com/DeandreT/vellum/pull/32) landed at
+`c30aae02c1d280b2624919290bd251dc20f6a11f`. The
+[library fixture](../crates/release-policy/tests/carton.rs) checks segregated
+release decisions, exact retained package comparison, publication lifecycle
+rules, and selecting historical records by their original identity. This
+does not qualify hosted approval or external identity enforcement.

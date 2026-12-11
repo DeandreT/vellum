@@ -1,14 +1,20 @@
 # Vellum releases
 
-Each stable release includes a Linux x86-64 tarball with `vellum`,
-`vellum-desktop`, and example labels, and a static browser-studio tarball with
-HTML, CSS, JavaScript, and WebAssembly. The Linux executables are built on
-Ubuntu 24.04 with glibc. The desktop studio needs X11 or Wayland, the XKB and
-fontconfig libraries, and a working Vulkan driver. Other native platforms and
-older Linux distributions are not qualified by this workflow. Serve the web
-archive over HTTP; it can be mounted at a subpath.
+The release workflow builds three archives. Published releases retain the assets
+listed on their individual release pages.
 
-Both archives include Vellum's `LICENSE` and `THIRD-PARTY-NOTICES/`. The latter
+- **Linux x86-64 tarball:** `vellum`, `vellum-desktop`, and example labels.
+  Built on Ubuntu 24.04 with glibc. The desktop studio needs X11 or Wayland,
+  XKB and fontconfig libraries, and a working Vulkan driver.
+- **Windows x64 ZIP:** `vellum.exe`, `vellum-desktop.exe`, and example labels.
+  Built with MSVC on GitHub-hosted Windows Server 2025. It links the MSVC
+  runtime statically and uses Windows system libraries. The desktop studio
+  uses Direct3D 11, DXGI, DirectWrite, and DirectComposition. The CI extracted
+  CLI test is on Server 2025; it doesn't establish Windows 11 compatibility.
+- **Web tarball:** HTML, CSS, JavaScript, and WebAssembly. Serve over HTTP;
+  the archive can be mounted at a subpath.
+
+All archives include Vellum's `LICENSE` and `THIRD-PARTY-NOTICES/`. The latter
 contains license texts for the locked Rust dependencies of each target,
 upstream notice and copyright files, and Rust standard library notices. The
 web archive also includes the license for the Trunk bootstrap in `index.html`.
@@ -35,19 +41,26 @@ script from the reviewed source repository. For example, for the Linux archive:
 ```
 
 For the browser studio, use `vellum-$tag-web.tar.gz` as `asset` and serve the
-extracted files instead of running the CLI. Both checks must succeed before
-extracting a download: the native GitHub attestation
+extracted files instead of running the CLI. On Windows, use Bash (such as Git
+Bash), `gh`, and Cosign to verify `vellum-$tag-windows-x86_64.zip` and its
+bundle. Once verified, extract the ZIP using Explorer or PowerShell's
+`Expand-Archive` and run `.\vellum.exe --version` or `.\vellum-desktop.exe`
+from that folder in PowerShell.
+
+Both checks must succeed before extracting a download: the native GitHub attestation
 must match the bytes, repository, release workflow, ref, and source commit;
-the Cosign bundle must match those same bytes and the exact GitHub Actions
-workflow identity/ref and OIDC issuer. `SHA256SUMS` is also attested and signed.
-Verify it the same way before using `sha256sum --check --strict SHA256SUMS`
-with both tarballs.
+the Cosign bundle must match the same bytes, GitHub Actions workflow identity,
+OIDC issuer, repository, ref, and source commit. `SHA256SUMS` is also attested
+and signed. Verify it the same way before using
+`sha256sum --check --strict SHA256SUMS` with every archive listed in it.
 
 ## Rehearse or release
 
-CI packages and smoke-tests archives on pushes and pull requests. An authorized
-maintainer can rehearse the full signing pipeline without a release tag: push a
-branch under `ci/release-rehearsal/`, or manually run **Release** after the
+CI packages and smoke-tests the Linux and web archives on pushes and pull
+requests, and the Windows ZIP on pull-request merge results and pushes to
+`main`. An authorized maintainer can rehearse the full signing pipeline
+without a release tag: push a branch under `ci/release-rehearsal/`, or
+manually run **Release** after the
 workflow is on `main`. The run uploads a `verified-` artifact containing the
 archives, checksum file and Cosign bundles. Verify an asset as above, passing
 the rehearsal ref (`refs/heads/...`) and the triggering commit instead of a tag.
@@ -56,7 +69,7 @@ GitHub and Cosign use public Sigstore for these public-repository runs.
 For a release, create an annotated `vMAJOR.MINOR.PATCH` tag matching the Cargo
 workspace version and pointing to a commit on `main`. Use the annotation for
 the Vellum release notes. Push the tag only after qualifying that commit.
-A tag push invokes **Release**: a build job packages and runs the deliverables,
+A tag push invokes **Release**: Linux and Windows jobs package and test the deliverables,
 a separate job attests, signs and verifies the exact assets, and a final job
 verifies the downloaded assets again before publishing them. Versions before
 1.0.0 are marked as prereleases and do not become the latest stable release.

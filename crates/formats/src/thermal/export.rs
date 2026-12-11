@@ -293,6 +293,9 @@ pub(super) fn emit_native(
                         | Symbology::DataMatrix
                         | Symbology::Gs1DataMatrix
                         | Symbology::Pdf417
+                        | Symbology::Gs1DataBarOmnidirectional
+                        | Symbology::Gs1DataBarLimited
+                        | Symbology::Gs1DataBarExpanded
                 )
             {
                 return Ok(None);

@@ -157,6 +157,9 @@ pub enum Symbology {
     DataMatrix,
     Gs1DataMatrix,
     Pdf417,
+    Gs1DataBarOmnidirectional,
+    Gs1DataBarLimited,
+    Gs1DataBarExpanded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

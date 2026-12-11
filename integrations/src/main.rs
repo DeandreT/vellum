@@ -12,8 +12,8 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json_lines, submit_sqlite, submit_tsv,
-    submit_xml,
+    Client, Mapping, ProductionInput, fetch_csv_snapshot, submit_csv, submit_json_lines,
+    submit_sqlite, submit_tsv, submit_xml,
 };
 
 #[derive(Parser)]
@@ -69,6 +69,14 @@ enum Command {
         snapshot: PathBuf,
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
+    },
+    /// Admit one complete typed production batch from a JSON manifest
+    SubmitProduction { manifest: PathBuf },
+    /// Read committed instances in source record, serial and copy order
+    Instances {
+        #[arg(long)]
+        tenant: Uuid,
+        job_id: Uuid,
     },
     /// Get an admitted job's state from the service
     Status {
@@ -141,6 +149,19 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             };
             let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitProduction { manifest } => {
+            let input = ProductionInput::from_reader(open_input(&manifest)?)?;
+            let key = input.idempotency_key()?;
+            let receipt = client.submit_production(input.tenant_id, key, &input.job)?;
+            write_json_line(&mut output, &receipt)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Instances { tenant, job_id } => {
+            for instance in client.instances(tenant, job_id)? {
+                write_json_line(&mut output, &instance)?;
+            }
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;

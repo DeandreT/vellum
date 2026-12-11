@@ -19,6 +19,8 @@ import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
 
+from f07_source import manifests as f07_manifests
+
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "integrations" / "fixtures"
@@ -44,6 +46,7 @@ class JobsFixture(http.server.HTTPServer):
         super().__init__(("127.0.0.1", 0), JobsHandler)
         self.jobs = {}
         self.requests = []
+        self.instance_receipts = {}
         self.drop_first_receipt = False
         self.deny_replay = False
         self.defer_first = False
@@ -98,7 +101,10 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
             self.server.fail_first = False
             self.reply(503, {}, {"Retry-After": "0"})
             return
-        if set(data) != {"revision_id", "site_id", "printer_id", "data"}:
+        if set(data) not in (
+            {"revision_id", "site_id", "printer_id", "data"},
+            {"revision_id", "site_id", "printer_id", "production"},
+        ):
             self.reply(422, {})
             return
         if key in self.server.jobs:
@@ -125,6 +131,10 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
             return
         if not self.authorized():
             return
+        for job, instances in self.server.instance_receipts.items():
+            if self.path == f"{JOBS}/{job}/instances":
+                self.reply(200, instances)
+                return
         for data, job in self.server.jobs.values():
             if self.path == f"{JOBS}/{job}":
                 route = {name: data[name] for name in ("revision_id", "site_id", "printer_id")}
@@ -576,6 +586,86 @@ class Contract(CliTest):
         self.assertEqual(self.run_cli(*command, stdin=xml[:-5], code=1), [])
         self.assertEqual(len(self.fixture.requests), requests)
         self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_production_manifest_submits_once_and_reads_ordered_instance_receipts(self):
+        data = json.loads((ROOT / "examples" / "carton-data.json").read_text())
+        mapping = json.loads(MAPPING.read_text())
+        manifest = {
+            "source_id": mapping["source_id"], "tenant_id": TENANT, "batch_id": "J01",
+            "job": {
+                **{field: mapping[field] for field in ("revision_id", "site_id", "printer_id")},
+                "production": {
+                    "counter_id": "50000000-0000-4000-8000-000000000001",
+                    "publication": {
+                        "label_id": "60000000-0000-4000-8000-000000000001",
+                        "package_sha256": "a" * 64, "revision_number": 3, "activation": 5,
+                    },
+                    "copies_per_serial": 2,
+                    "queue_sequence": 1,
+                    "records": [
+                        {"record_id": "J01-0001", "data": data},
+                        {"record_id": "J01-0002", "serial_count": 2, "data": data},
+                    ],
+                },
+            },
+        }
+        command = ("submit-production", "-")
+        self.fixture.drop_first_receipt = True
+        first, = self.run_cli(*command, stdin=json.dumps(manifest), code=0)
+        replay, = self.run_cli(*command, stdin=json.dumps(manifest), code=0)
+        self.assertTrue(first["replayed"])
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(first["job_id"], replay["job_id"])
+        self.assertEqual(len(self.fixture.jobs), 1)
+        self.assertEqual(len(self.fixture.requests), 3)
+        key, request = self.fixture.requests[0]
+        batch_namespace = uuid.uuid5(uuid.UUID(mapping["source_id"]), "vellum/production-batch")
+        self.assertEqual(key, uuid.uuid5(batch_namespace, "J01"))
+        self.assertEqual(json.loads(request), manifest["job"])
+        self.assertTrue(all(attempt == (key, request) for attempt in self.fixture.requests))
+
+        # These are supplied contract receipts, not allocations made by the CLI.
+        receipts = [
+            {"instance_id": str(uuid.uuid4()), "record_id": record_id,
+             "serial": serial, "copy_number": copy_number}
+            for record_id, serial in [
+                ("J01-0001", "0043"), ("J01-0002", "0044"), ("J01-0002", "0045"),
+            ]
+            for copy_number in (1, 2)
+        ]
+        self.fixture.instance_receipts[first["job_id"]] = receipts
+        instances = self.run_cli("instances", "--tenant", TENANT, first["job_id"], code=0)
+        self.assertEqual(instances, receipts)
+
+        invalid = copy.deepcopy(manifest)
+        records = invalid["job"]["production"]["records"]
+        records[1]["record_id"] = records[0]["record_id"]
+        self.assertEqual(self.run_cli(*command, stdin=json.dumps(invalid), code=1), [])
+        records[1]["record_id"] = "J01-0002"
+        records[1]["serial_count"] = 1000
+        self.assertEqual(self.run_cli(*command, stdin=json.dumps(invalid), code=1), [])
+        self.assertEqual(len(self.fixture.requests), 3)
+
+        f07_template = {**manifest, "source_id": "33000000-0000-4000-8000-000000000001"}
+        f07_jobs = list(f07_manifests(f07_template, ["capture-a", "capture-b"], data))
+        self.assertEqual([job["job"]["production"]["queue_sequence"] for job in f07_jobs],
+                         list(range(1, 11)) * 2)
+        self.assertEqual({job["job"]["printer_id"] for job in f07_jobs}, {"capture-a", "capture-b"})
+        f07_records = []
+        requested_instances = 0
+        for item in f07_jobs:
+            production = item["job"]["production"]
+            records = production["records"]
+            f07_records.extend(records)
+            requested_instances += sum(
+                record["serial_count"] * production["copies_per_serial"] for record in records
+            )
+            self.run_cli(*command, stdin=json.dumps(item), code=0)
+        self.assertEqual(len(f07_jobs), 20)
+        self.assertEqual(len({row["record_id"] for row in f07_records}), 10_000)
+        self.assertEqual(sum(row["serial_count"] for row in f07_records), 15_000)
+        self.assertEqual(requested_instances, 30_000)
+        self.assertEqual(len(self.fixture.jobs), 21)
 
 
 class ServiceContract(CliTest):

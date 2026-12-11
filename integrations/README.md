@@ -152,6 +152,41 @@ request. An existing snapshot is preserved; use `submit-csv` with that
 retained file, mapping and service actor for safe replay. Use the scheduler's
 private intake directory and distinct snapshot path for each external batch.
 
+## Admit an ordered production batch
+
+For a service with production batches enabled, `submit-production batch.json`
+submits one atomic batch of typed records. The manifest contains the stable
+`source_id` UUID, immutable external `batch_id`, `tenant_id` UUID and `job`.
+`job` carries the exact `revision_id`, `site_id` and `printer_id` plus the
+`production` object:
+
+- `counter_id` and `publication` pin the counter and the approved activation.
+  Publication fields are `label_id`, `package_sha256`, `revision_number` and
+  `activation`. The package SHA-256 is the lowercase digest of the approved
+  package, not a render digest.
+- `copies_per_serial` is a batch-wide positive count, defaulting to one.
+  Each ordered `records` entry supplies a unique text `record_id`, a typed
+  `data` object and optional `serial_count` (distinct serials, default one).
+  A batch can request up to 500 records and 2,000 total label instances.
+- Supply the original `queue_sequence` for a printer configured for ordered
+  work. Keep the manifest, list order, source UUID and same service actor
+  when retrying. The CLI derives a separate UUIDv5 namespace for batch IDs so a batch
+  cannot collide with a legacy single-item event from that source.
+
+Invalid manifests are refused before a request; corrections are made to the
+source batch as a whole. The service commits admission, allocations and
+ordered instance receipts. A successful CLI result includes the `job_id`
+and indicates whether it was a replay. Use `instances --tenant <tenant-id>
+<job-id>` to read the committed instance IDs, source record IDs, exact serial
+strings and copy numbers, and `status` for job-level handoff state.
+
+The F07 source fixture helper `integrations/tests/f07_source.py` accepts a
+published production manifest as `--template`, a typed record file as
+`--data`, and two `--printer` IDs. It writes 20 ordered input manifests to a
+new directory and requests 15,000 serials and 30,000 instances. It creates
+source IDs and quantities only; the service allocates serials and records
+actual delivery and reconciliation.
+
 ## Run the local contract fixture
 
 ```sh

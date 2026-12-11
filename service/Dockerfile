@@ -14,6 +14,7 @@ RUN cargo build --locked --release --jobs 2 --manifest-path service/Cargo.toml -
 FROM source AS web
 COPY scripts/ci-tool.sh scripts/ci-tool.sh
 COPY LICENSE ./
+COPY examples/ examples/
 RUN rustup target add wasm32-unknown-unknown \
     && bash scripts/ci-tool.sh trunk /usr/local/bin
 WORKDIR /src/crates/web

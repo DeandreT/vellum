@@ -39,6 +39,15 @@ foundation_output() {
     --query "properties.outputs.$1.value" -o tsv
 }
 
+# Stored on the API by the deployment job that follows the successful
+# restore-only fence operation. Keep it scoped to this database and custody ID.
+restore_activation_epoch() {
+  jq -r --arg app "$VELLUM_NAME-api" --arg host "$1" --arg instance "$INSTANCE" --arg uuid "$uuid" '
+    .[] | select(.name == $app and .tags.instanceId == $instance and .tags.restoredDatabaseHost == $host)
+    | .tags.restoreActivationEpoch | strings | select(test($uuid))
+  '
+}
+
 registry_target() {
   local deployment=vellum-foundation
   [[ $STAGE != registry ]] || deployment=vellum-registry

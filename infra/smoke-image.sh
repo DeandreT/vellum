@@ -70,7 +70,7 @@ if "${runtime[@]}" run --rm --network none -e VELLUM_MODE=azure \
 fi
 grep -q 'does not match the approved Vellum database endpoint' "$temp/reject"
 curl -fsS --max-time 5 "$base/" -o "$temp/index.html"
-mapfile -t modules < <(grep -oE '[a-zA-Z0-9_.-]+\.wasm' "$temp/index.html" | sort -u)
+mapfile -t modules < <(grep -oE '"[a-zA-Z0-9_./-]+\.wasm"' "$temp/index.html" | tr -d '"' | sort -u)
 [[ ${#modules[@]} == 1 ]]
 curl -fsS --max-time 5 -D "$temp/headers" "$base/${modules[0]}" -o "$temp/studio.wasm"
 grep -qi '^content-type: application/wasm' "$temp/headers"

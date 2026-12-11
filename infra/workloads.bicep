@@ -31,6 +31,7 @@ param dbSecretVersions {
 @allowed(['migration', 'application'])
 param phase string
 param publicIngress bool = true
+param restoreActivationEpoch string = ''
 @description('Set to the existing stable API revision during a canary. Empty sends traffic to latest on first deployment only.')
 param stableApiRevision string = ''
 @minValue(0)
@@ -72,6 +73,7 @@ module apps './modules/runtime.bicep' = [for (role, i) in take(roles, 3): if (ph
     appName: '${name}-${role}'
     role: role
     publicIngress: publicIngress
+    restoreActivationEpoch: restoreActivationEpoch
     location: location
     tags: tags
     environmentId: environment.id

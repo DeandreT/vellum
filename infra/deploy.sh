@@ -22,7 +22,14 @@ postgres_mode=$(foundation_output postgresMode)
 postgres_host=$(foundation_output postgresHost)
 [[ $postgres_mode == new || $postgres_mode == recovered ]] || fail 'The foundation has no active database.'
 [[ $postgres_host =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]] || fail 'Invalid foundation database hostname.'
-if [[ $postgres_mode == recovered && $command != what-if ]]; then
+apps=$(az containerapp list -g "$GROUP" --only-show-errors -o json)
+activation_epoch=''
+initial_restore=false
+if [[ $postgres_mode == recovered ]]; then
+  activation_epoch=$(restore_activation_epoch "$postgres_host" <<< "$apps")
+  [[ -n $activation_epoch ]] || initial_restore=true
+fi
+if [[ $command == restore-ingress || ( $initial_restore == true && $command != what-if ) ]]; then
   [[ $command == rollout || $command == restore-ingress ]] || fail 'Recovered databases must not be bootstrapped as empty.'
   jq -e --arg instance "$INSTANCE" --arg host "$postgres_host" \
     --arg closed "${EXPECTED_EPOCH:-}" --arg next "$CLAIM_EPOCH" --arg uuid "$uuid" '
@@ -37,14 +44,15 @@ if [[ $postgres_mode == recovered && $command != what-if ]]; then
 fi
 
 public_ingress=true
-[[ $postgres_mode != recovered || $command == restore-ingress ]] || public_ingress=false
+[[ $initial_restore == false || $command == restore-ingress ]] || public_ingress=false
 if [[ $command == restore-ingress ]]; then
   [[ $postgres_mode == recovered && ${RESTORE_OPEN_INSTANCE:-} == "$INSTANCE" &&
-    ${RESTORE_OPEN_EPOCH:-} == "$CLAIM_EPOCH" ]] ||
+    ${RESTORE_OPEN_EPOCH:-} == "$CLAIM_EPOCH" &&
+    ( -z $activation_epoch || $activation_epoch == "$CLAIM_EPOCH" ) ]] ||
     fail 'External restore ingress requires the matching recovered print release from this workflow run.'
+  activation_epoch=$CLAIM_EPOCH
 fi
 
-apps=$(az containerapp list -g "$GROUP" --only-show-errors -o json)
 app_count=$(jq --arg name "$VELLUM_NAME" '[.[] | select(.name | IN($name+"-api",$name+"-agent",$name+"-worker"))] | length' <<< "$apps")
 stable=${STABLE_API_REVISION:-}
 if [[ $command == restore-ingress ]]; then
@@ -60,8 +68,8 @@ else
     fail 'An upgrade requires the exact current stable API revision.'
   jq -e --arg app "$VELLUM_NAME-api" --arg rev "$stable" '
     any(.[]; .name == $app and
-      [.properties.configuration.ingress.traffic[] | select(.weight > 0)] |
-      length == 1 and .[0].revisionName == $rev and .[0].weight == 100)
+      ([.properties.configuration.ingress.traffic[] | select(.weight > 0)] |
+       length == 1 and .[0].revisionName == $rev and .[0].weight == 100))
   ' <<< "$apps" >/dev/null || fail 'Pin 100% HTTP traffic to the stable revision before deploying the next candidate.'
   # Routing and code promotion have an independent window from secret rotation.
   for role in api agent worker; do
@@ -78,6 +86,7 @@ params=(
   "registryServer=$SERVER"
   "postgresHost=$postgres_host"
   "publicIngress=$public_ingress"
+  "restoreActivationEpoch=$activation_epoch"
   "entraTenant=$AZURE_TENANT_ID" "entraAudience=$ENTRA_AUDIENCE"
   "claimEpoch=$CLAIM_EPOCH" "dbSecretVersions=$DB_SECRET_VERSIONS"
   "stableApiRevision=$stable" "apiCanaryPercent=0"

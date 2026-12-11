@@ -12,6 +12,7 @@ param postgresUser string
 param sandboxSecretVersion string = ''
 param expectedEpoch string
 param claimEpoch string
+param restoreActivationEpoch string = ''
 
 resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: '${name}-apps'
@@ -67,6 +68,7 @@ resource fence 'Microsoft.App/jobs@2025-01-01' = {
           { name: 'DB_AUTH', value: sandboxPassword ? 'sandbox-password' : 'managed-identity' }
           { name: 'EXPECTED_EPOCH', value: expectedEpoch }
           { name: 'CLAIM_EPOCH', value: claimEpoch }
+          { name: 'VELLUM_RESTORE_ACTIVATION_EPOCH', value: restoreActivationEpoch }
         ], sandboxPassword ? [{ name: 'PGPASSWORD', secretRef: 'fence-password' }] : [])
       }]
     }

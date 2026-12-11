@@ -2,6 +2,7 @@ param appName string
 @allowed(['api', 'agent', 'worker'])
 param role string
 param publicIngress bool
+param restoreActivationEpoch string
 param location string
 param tags object
 param environmentId string
@@ -47,7 +48,10 @@ var ingress = {
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: appName
   location: location
-  tags: union(tags, { dbSecretVersion: dbSecretVersion })
+  tags: union(tags, { dbSecretVersion: dbSecretVersion }, isApi && !empty(restoreActivationEpoch) ? {
+    restoreActivationEpoch: restoreActivationEpoch
+    restoredDatabaseHost: postgresHost
+  } : {})
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: {

@@ -73,6 +73,7 @@ fence() {
   if [[ -n $ops_image ]]; then
     PGUSER=fixture_fence PGPASSWORD="$fence_password" "${runtime[@]}" run --rm --network host \
       -e PGHOST -e PGHOSTADDR -e PGPORT -e PGUSER -e PGPASSWORD \
+      -e VELLUM_RESTORE_ACTIVATION_EPOCH \
       -e PGSSLROOTCERT=/run/vellum-test-ca.crt -v "$PGSSLROOTCERT:/run/vellum-test-ca.crt:ro" \
       --entrypoint /bin/bash "$ops_image" /app/print-fence.sh "$@"
   else
@@ -127,6 +128,8 @@ fence open "$next" | jq -e '.enabled == true'
 restore=00000000-0000-4000-8000-000000000003
 fence begin-restore "$next" "$restore" |
   jq -e --arg epoch "$restore" '.epoch == $epoch and .enabled == false and .restoring == true'
+fence begin-restore "$next" "$restore" |
+  jq -e --arg epoch "$restore" '.epoch == $epoch and .enabled == false and .restoring == true'
 expect_failure fence open "$restore"
 expect_failure fence rotate "$restore" "$old"
 expect_failure fence check-restore "$restore"
@@ -151,4 +154,14 @@ SQL
 fence check-restore "$restore" | jq -e '.enabled == false and .restoring == true'
 fence open-restore "$restore" | jq -e '.enabled == true and .restoring == false'
 fence open-restore "$restore" | jq -e '.enabled == true and .restoring == false'
+[[ $(psql -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM public.restore_job_holds') == 1 ]]
+fence close "$restore" | jq -e '.enabled == false and .restoring == false'
+export VELLUM_RESTORE_ACTIVATION_EPOCH="$old"
+expect_failure fence open "$restore"
+export VELLUM_RESTORE_ACTIVATION_EPOCH="$restore"
+fence open "$restore" | jq -e '.enabled == true and .restoring == false'
+fence close "$restore" | jq -e '.enabled == false and .restoring == false'
+later=00000000-0000-4000-8000-000000000004
+fence rotate "$restore" "$later" | jq -e --arg epoch "$later" '.epoch == $epoch and .restoring == false'
+fence open "$later" | jq -e '.enabled == true and .restoring == false'
 [[ $(psql -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM public.restore_job_holds') == 1 ]]

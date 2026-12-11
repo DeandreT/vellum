@@ -65,6 +65,53 @@ new intake by selecting an earlier version. For outstanding work, always retain
 the mapping used to submit it. Changing the mapping version does not change
 the source idempotency key or make an admitted job eligible to print again.
 
+## Prepare and submit a routed workflow
+
+A workflow is a UTF-8 JSON document with two arrays: `routes` contains
+`{"name":"carton","mapping":{…}}` entries whose `mapping` objects use the
+same schema as `submit-csv`; `items` contains ordered
+`{"route":"carton","record":{…}}` entries with flat JSON source fields.
+Set the exact approved revision, site and printer in each mapping. All
+routes in a workflow share its tenant, source ID and item key column. A
+route only takes effect when explicitly selected, so an unknown route
+gets an item error. Reusing an admitted item key with a different route
+or data conflicts at the service under the same actor.
+
+```sh
+vellum-integrations prepare-workflow workflow.json > prepared.jsonl
+vellum-integrations submit-workflow --snapshot retained/request.json \
+  --reports retained/outcomes.jsonl workflow.json
+vellum-integrations submit-workflow --retained \
+  --reports retained/replay.jsonl retained/request.json
+```
+
+`prepare-workflow` runs without a service connection and reports the
+exact mapped `data` (including its types), route and key for each valid
+item. In a private directory, extract the `data` for the intended item
+into a JSON file, and use the verified package for that exact revision:
+
+```sh
+jq -c 'select(.row == 1 and .status == "prepared") | .data' prepared.jsonl > carton.json
+vellum print approved.vpack --dry-run --format zpl --data carton.json
+vellum compile approved.vpack --format zpl --data carton.json --output proof.zpl
+```
+
+Preparation does not grant print permission. Submit through the scoped jobs
+API for an approved route, then use `status` to compare the service's render
+length and digest with the proof. The service and its authorized site agent
+own dispatch; this workflow does not open a printer connection or retrieve an
+agent payload. Local XML, XLSX and JSON sources retain their own entry points.
+
+For a new run, keep the complete request at the fresh snapshot path; replay
+this snapshot and use the same service actor. The CLI writes and syncs each
+outcome to a fresh JSON Lines file in input order before delivering the
+report stream on standard output. If a downstream report reader fails, it can
+read or forward the retained reports without submitting again. Keep
+snapshots, proof and reports in a private directory. SDK callers can use
+`Workflow::from_reader`, `Workflow::proof` and `Workflow::submit`, passing a
+per-item report callback (see `examples/workflow_sdk.rs`). Persist the report
+before forwarding it from your callback.
+
 ## Ingest tab-delimited and XML exports
 
 Run `submit-tsv --mapping mapping.json orders.tsv` for tab-separated fields,

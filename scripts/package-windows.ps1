@@ -88,6 +88,8 @@ try {
             throw 'The extracted CLI dry run did not match the compiled carton.'
         }
         Write-Host "Windows x64 ZIP: vellum $version compiled and dry-ran the 544-byte 203 dpi carton ($hash)."
+        $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "Windows x64 ZIP SHA-256: $zipHash"
     }
     finally {
         Pop-Location

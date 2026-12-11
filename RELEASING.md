@@ -56,9 +56,11 @@ and signed. Verify it the same way before using
 
 ## Rehearse or release
 
-CI packages and smoke-tests archives on pushes and pull requests. An authorized
-maintainer can rehearse the full signing pipeline without a release tag: push a
-branch under `ci/release-rehearsal/`, or manually run **Release** after the
+CI packages and smoke-tests the Linux and web archives on pushes and pull
+requests, and the Windows ZIP on pull-request merge results and pushes to
+`main`. An authorized maintainer can rehearse the full signing pipeline
+without a release tag: push a branch under `ci/release-rehearsal/`, or
+manually run **Release** after the
 workflow is on `main`. The run uploads a `verified-` artifact containing the
 archives, checksum file and Cosign bundles. Verify an asset as above, passing
 the rehearsal ref (`refs/heads/...`) and the triggering commit instead of a tag.

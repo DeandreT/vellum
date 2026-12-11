@@ -1,6 +1,7 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
 mod package;
+mod sheet;
 mod typography;
 mod units;
 mod values;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
+pub use sheet::{SheetCell, SheetPreset};
 pub use typography::{
     EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TypographyStyle,
 };
@@ -38,6 +40,8 @@ pub enum Invalid {
     Font(&'static str),
     #[error("invalid stock dimensions or margins")]
     Stock,
+    #[error("invalid sheet size, grid, pitch or origin for the label stock")]
+    Sheet,
     #[error("invalid or duplicate element ID: {0}")]
     ElementId(String),
     #[error("invalid geometry for element {0}")]
@@ -150,6 +154,7 @@ pub enum Symbology {
     Upca,
     Qr,
     DataMatrix,
+    Gs1DataMatrix,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +343,8 @@ pub struct Template {
     #[serde(default)]
     pub variables: Schema,
     pub elements: Vec<Element>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<SheetPreset>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fonts: std::collections::BTreeMap<Sha256Digest, EmbeddedFont>,
 }
@@ -350,6 +357,7 @@ impl Template {
             stock,
             variables: Schema::new(),
             elements: Vec::new(),
+            sheet: None,
             fonts: Default::default(),
         }
     }
@@ -370,6 +378,9 @@ impl Template {
             || height.mm() <= top.mm() + bottom.mm()
         {
             return Err(Invalid::Stock);
+        }
+        if let Some(sheet) = self.sheet {
+            sheet.validate(self.stock)?;
         }
         for (name, variable) in &self.variables {
             if name.trim().is_empty()

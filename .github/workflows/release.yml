@@ -41,10 +41,7 @@ jobs:
         run: |
           version=$(bash scripts/release-version.sh)
           if [[ $GITHUB_REF == refs/tags/* ]]; then
-            if [[ $GITHUB_REF_NAME != "v$version" ]]; then
-              echo "::error::The tag must match workspace version v$version."
-              exit 1
-            fi
+            bash scripts/release-version.sh --channel "$version" "$GITHUB_REF_NAME" >/dev/null
             if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.type) != tag ]]; then
               echo "::error::Use an annotated tag with the release notes."
               exit 1
@@ -181,6 +178,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          channel=$(bash scripts/release-version.sh --channel "$VERSION" "$GITHUB_REF_NAME")
           bash scripts/ci-tool.sh cosign "$RUNNER_TEMP/vellum-bin"
           export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
           files=()
@@ -192,7 +190,7 @@ jobs:
           (cd dist && sha256sum --check --strict SHA256SUMS)
           [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
           release_flags=()
-          if [[ $VERSION == 0.* ]]; then
+          if [[ $channel == prerelease ]]; then
             release_flags+=(--prerelease --latest=false)
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vellum $GITHUB_REF_NAME" \

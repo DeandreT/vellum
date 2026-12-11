@@ -90,7 +90,25 @@ fail their record. XML documents with invalid syntax or a DTD are refused
 before any row is submitted. The XML input limit is 16 MiB. Both commands
 also accept `-` for standard input.
 
-## Ingest JSON Lines or join database records
+Use `submit-xlsx --mapping mapping.json --sheet Cartons orders.xlsx` for a
+named worksheet in an XLSX values export. Put unique text headers in row 1.
+Store carton IDs, GTINs and other identifiers in text cells: applying a
+visual leading-zero format to a numeric cell does not restore the original
+identifier. The adapter reads Unicode strings, native booleans and numbers,
+and native or ISO dates containing an entire calendar day. Use literal
+exported values; formula cells and spreadsheet errors invalidate their
+row without stopping later rows. Blank rows are skipped. Input archives are
+bounded to 16 MiB compressed, 64 MiB expanded and 500,000 cells in the
+selected worksheet.
+
+## Ingest JSON documents or JSON Lines
+
+Use `submit-json --mapping mapping.json orders.json` for a complete UTF-8
+JSON array of records. The command validates document syntax and the outer
+array before submitting anything. The limit is 16 MiB and 100,000 items.
+Each array element has a one-based report ordinal. Non-record elements, invalid
+field values and items over 64 KiB fail individually. Validate item IDs as text
+in the same mapping used by other sources.
 
 Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON
 objects, one per line. Use `-` for standard input. Each object can contain
@@ -101,6 +119,8 @@ mapped value, duplicate JSON key or malformed line is reported without
 stopping later lines. Archive delivered events before reading them from
 standard input if the upstream sender cannot replay them. The command
 does not subscribe to or settle deliveries with a message broker.
+
+## Join database records
 
 Use `submit-sqlite` with a read-only SQLite database or a consistent,
 versioned source snapshot. The connector uses bundled SQLite 3.54.1.
@@ -130,6 +150,67 @@ errors. For retried runs, retain the exact input snapshot and query in addition
 to the mapping. The test database is an actual SQLite database; the three
 upstream systems and the deployed label revision are represented by fixtures.
 
+### Look up an approved view through ODBC or SQL Server OLE DB
+
+On Linux, `submit-odbc` uses the installed unixODBC manager (`libodbc.so.2`)
+and a deployment-owned, Unicode-capable named DSN. Give that DSN a
+read-only, SELECT-only database principal. Store connection settings and
+authentication with the DSN; the client accepts a name, without a connection
+string or password. Enable the driver's read-only DSN setting as well; the
+client requires the connected data source to report read-only access.
+
+```sh
+vellum-integrations submit-odbc --dsn ApprovedCartonView \
+  --mapping carton-lookup.v1.json --view fulfillment.carton_lookup \
+  --key-column carton_id --key CARTON-0042 > carton-results.jsonl
+```
+
+Define the authorized joins, formulas and validation rules in the view. The
+client issues a fixed `SELECT … FROM view WHERE key_column = ?` and
+binds the key as Unicode text. It compares each selected lookup key again
+as exact text before admission. The command only accepts simple, unquoted
+ASCII identifiers, with an optional schema qualifier for the view. The
+result must name the mapping columns exactly; unused columns are ignored.
+Define identifiers as character columns and numeric and Boolean columns
+using native SQL types. Native SQL `DATE` is accepted only by a date
+binding; ISO `YYYY-MM-DD` text also works with a date binding.
+
+One lookup reads at most 1024 rows, 128 columns and 16 MiB of text in a read
+transaction before beginning job submission. A missing key, unavailable
+driver, connection failure or incomplete result is a command failure (exit
+`1`); no jobs are posted for that lookup. Invalid rows, including duplicate
+external item IDs in the same lookup, retain individual reports (exit `2`).
+The row number is the ordinal in the returned result; the job key is derived
+from the exact external item ID. After restoring the driver or database
+connection, retry the same key, view, mapping and service actor. Already
+admitted records replay under their original job IDs.
+
+On native x64 Windows, the declared OLE DB profile is Microsoft OLE DB Driver
+19 for SQL Server (`MSOLEDBSQL19`). An administrator provisions the provider
+separately. Use Windows integrated authentication with a SELECT-only login,
+a certificate-validated SQL Server TLS connection and an approved view.
+Build the bridge in a Windows .NET Framework 4.8 developer shell, placing the
+result next to `vellum-integrations.exe`:
+
+```powershell
+csc.exe /nologo /warnaserror /platform:x64 /r:System.Data.dll /r:System.Web.Extensions.dll /out:Vellum.OleDbBridge.exe integrations/windows-bridge/OleDbBridge.cs
+vellum-integrations.exe submit-oledb --server tcp:sql.example.test,1433 --catalog Warehouse --mapping carton-lookup.v1.json --view fulfillment.carton_lookup --key-column carton_id --key CARTON-0042
+```
+
+The OLE DB bridge pins the provider and refuses privileged or write-enabled
+access on the selected view. Native Windows provider and failover
+qualification requires a dedicated SQL Server test environment.
+
+To run the opt-in PostgreSQL F04 contract, provide a task-owned scratch
+directory and a local, authorized PostgreSQL Unicode ODBC driver library.
+The runner creates a private Unix-socket-only PostgreSQL database and a
+loopback jobs API fixture without altering host DSN registrations:
+
+```sh
+python3 integrations/tests/odbc_f04.py integrations/target/debug/vellum-integrations \
+  --driver /path/to/psqlodbcw.so --scratch /path/to/private-fixtures
+```
+
 ## Submit a scheduled HTTP export
 
 Give the scheduler a complete CSV export endpoint and a private directory for
@@ -152,6 +233,35 @@ request. An existing snapshot is preserved; use `submit-csv` with that
 retained file, mapping and service actor for safe replay. Use the scheduler's
 private intake directory and distinct snapshot path for each external batch.
 
+## Submit a scheduled local or SFTP export
+
+Schedule one invocation per delivered CSV. The producer must close the
+export and atomically rename it to its ready name on the same filesystem.
+Schedule `submit-file` against that ready name; it does not discover or
+follow files in a directory. For an SFTP export, the remote sender must
+publish the ready name the same way.
+
+```sh
+vellum-integrations submit-file --mapping mapping.json \
+  --snapshot retained/shift-42.csv ready/shift-42.csv
+vellum-integrations submit-sftp --mapping mapping.json \
+  --snapshot retained/shift-43.csv --user wms --host-sha256 "$SFTP_HOST_SHA256" \
+  sftp://source.example/exports/shift-43.csv
+```
+
+For SFTP, install a `curl` build that supports SFTP and SHA-256 host-key
+verification, provide a task-scoped SSH private-key file via `VELLUM_SFTP_KEY`
+and configure the server key's base64 SHA-256 digest (with its trailing `=`).
+The CLI uses the explicit key without interactive prompts, does not read a
+curl config, and does not use an SSH agent or a proxy.
+
+Both commands publish the complete CSV at a fresh private snapshot path
+before starting job admission. A transfer error leaves no published snapshot.
+The input is capped at 64 MiB. Use the existing `submit-csv` command with
+the retained mapping, actor and snapshot to retry without contacting the
+source. A scheduler should retain reports from exit code `2` for per-record
+handling and retry `unconfirmed` items according to the recorded retry delay.
+
 ## Run the local contract fixture
 
 ```sh
@@ -166,6 +276,11 @@ corrected records, conflicts and rollback. The fixture's capture status and
 digest are synthetic responses; these tests do not render or contact a printer.
 The first input row maps to the repository's `examples/carton-data.json`
 for use with the service's independent 203 dpi capture test.
+
+Set `VELLUM_TEST_SFTP=1` for the opt-in SFTP case on Linux with OpenSSH and a
+matching `curl`. The test starts its own loopback server with generated keys,
+checks that missing, oversized and wrong-host-key transfers admit nothing,
+and replays the retained CSV after the server stops.
 
 In a checkout that also contains the service's disposable runner, use its
 fixture hook to admit those same records through the real service:

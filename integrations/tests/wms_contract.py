@@ -4,6 +4,7 @@
 import argparse
 import copy
 import csv
+from datetime import date
 import http.server
 import io
 import json
@@ -18,6 +19,7 @@ import unittest
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +39,74 @@ TYPED_CARTON = {
     "lot": "L0042", "units": "2", "total_grams": "250", "order_id": "WO-0107",
     "station": "CAPTURE-1", "due": "2026-02-03", "copies": "1",
 }
+
+
+def write_carton_workbook(path, records, shared_count=None, *, shared_path="xl/sharedStrings.xml",
+                          split_row=False, crossed_coordinate=False, duplicate_coordinate=False):
+    sheet = ET.Element("worksheet", {"xmlns": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"})
+    rows = ET.SubElement(sheet, "sheetData")
+    for number, source in enumerate([list(TYPED_CARTON), *records], start=1):
+        row = ET.SubElement(rows, "row", {"r": str(number)})
+        for index, value in enumerate(source):
+            if value is None:
+                continue
+            coordinate = f"{chr(ord('A') + index)}{number}"
+            cell = ET.SubElement(row, "c", {"r": coordinate})
+            if isinstance(value, str):
+                cell.set("t", "inlineStr")
+                ET.SubElement(ET.SubElement(cell, "is"), "t").text = value
+                continue
+            if isinstance(value, bool):
+                cell.set("t", "b")
+                value = int(value)
+            elif isinstance(value, date):
+                cell.set("s", "1")
+                value = (value - date(1899, 12, 30)).days
+            elif isinstance(value, tuple):
+                formula, value = value
+                ET.SubElement(cell, "f").text = formula
+            ET.SubElement(cell, "v").text = str(value)
+
+    if split_row:
+        original = rows[1]
+        duplicate = ET.SubElement(rows, "row", {"r": original.attrib["r"]})
+        for cell in list(original)[6:]:
+            original.remove(cell)
+            duplicate.append(cell)
+    if crossed_coordinate:
+        rows[1][0].set("r", "A3")
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        package.writestr("[Content_Types].xml", """
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>""")
+        package.writestr("_rels/.rels", """
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="workbook" Target="xl/workbook.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>
+</Relationships>""")
+        package.writestr("xl/workbook.xml", """
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Cartons" sheetId="1" r:id="sheet"/></sheets>
+</workbook>""")
+        package.writestr("xl/_rels/workbook.xml.rels", """
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="sheet" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/>
+</Relationships>""")
+        package.writestr("xl/styles.xml", """
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+</styleSheet>""")
+        sheet_xml = ET.tostring(sheet, encoding="utf-8")
+        if duplicate_coordinate:
+            sheet_xml = sheet_xml.replace(b'r="A2"', b'r="A2" r="A3"', 1)
+        package.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        if shared_count is not None:
+            package.writestr(shared_path, f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
 
 
 class JobsFixture(http.server.HTTPServer):
@@ -508,6 +578,106 @@ class Contract(CliTest):
                     self.assertEqual(len(self.fixture.requests), 0)
         self.assertEqual(len(self.fixture.feed_requests), len(modes))
 
+    def test_scheduled_file_retains_only_the_ready_delivery(self):
+        import sched
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            staging = directory / "part.csv"
+            ready = directory / "ready.csv"
+            snapshot = directory / "retained.csv"
+            staging.write_bytes(BATCH.read_bytes())
+            command = ("submit-file", "--mapping", MAPPING, "--snapshot", snapshot, ready)
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(self.fixture.requests, [])
+            self.assertFalse(snapshot.exists())
+            with ready.open("wb") as oversized:
+                oversized.truncate(64 * 1024**2 + 1)
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(self.fixture.requests, [])
+            self.assertFalse(snapshot.exists())
+
+            results = []
+            scheduler = sched.scheduler()
+            scheduler.enter(0, 1, staging.replace, argument=(ready,))
+            scheduler.enter(0, 2, lambda: results.extend(self.run_cli(*command, code=2)))
+            scheduler.run()
+            self.assertEqual(snapshot.read_bytes(), BATCH.read_bytes())
+            self.assertEqual([row["status"] for row in results],
+                             ["submitted", "invalid_record", "submitted", "invalid_record"])
+            ready.write_text("different source")
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(len(self.fixture.requests), 2)
+            replay = self.submit(batch=snapshot)
+            for index in (0, 2):
+                self.assertEqual(replay[index]["job_id"], results[index]["job_id"])
+                self.assertTrue(replay[index]["replayed"])
+            self.assertEqual(snapshot.read_bytes(), BATCH.read_bytes())
+            self.assertEqual(self.fixture.requests[:2], self.fixture.requests[2:])
+
+    @unittest.skipUnless(os.environ.get("VELLUM_TEST_SFTP") == "1", "requires disposable OpenSSH")
+    def test_sftp_retains_complete_pinned_export_before_submission(self):
+        import base64
+        import hashlib
+        import pwd
+        import select
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            host_key = directory / "host_key"
+            client_key = directory / "client_key"
+            for key in (host_key, client_key):
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                               check=True, timeout=10)
+            host_public = base64.b64decode(host_key.with_suffix(".pub").read_text().split()[1])
+            pin = base64.b64encode(hashlib.sha256(host_public).digest()).decode()
+            credentials = directory / "authorized"
+            credentials.write_bytes(client_key.with_suffix(".pub").read_bytes())
+            user = pwd.getpwuid(os.getuid()).pw_name
+            with socket.socket() as loopback:
+                loopback.bind(("127.0.0.1", 0))
+                port = loopback.getsockname()[1]
+            config = directory / "sshd_config"
+            config.write_text(
+                f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {host_key}\n"
+                f"PidFile {directory / 'sshd.pid'}\nAuthorizedKeysFile {credentials}\n"
+                f"StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+                f"AllowUsers {user}\nSubsystem sftp internal-sftp -R\n"
+            )
+            sshd = shutil.which("sshd")
+            self.assertIsNotNone(sshd)
+            with subprocess.Popen([sshd, "-D", "-e", "-f", config], stderr=subprocess.PIPE) as server:
+                try:
+                    self.assertTrue(select.select([server.stderr], [], [], 10)[0])
+                    self.assertIn(b"Server listening on 127.0.0.1", server.stderr.readline())
+                    source = directory / "ready-cartons.csv"
+                    snapshot = directory / "retained.csv"
+                    command = ("submit-sftp", "--mapping", MAPPING, "--snapshot", snapshot,
+                               "--user", user, "--key", client_key, "--host-sha256")
+                    url = f"sftp://127.0.0.1:{port}{source.as_posix()}"
+                    self.assertEqual(self.run_cli(*command, pin, url, code=1), [])
+                    with source.open("wb") as oversized:
+                        oversized.truncate(64 * 1024**2 + 1)
+                    self.assertEqual(self.run_cli(*command, pin, url, code=1), [])
+                    source.write_bytes(BATCH.read_bytes())
+                    wrong_pin = base64.b64encode(bytes(32)).decode()
+                    self.assertEqual(self.run_cli(*command, wrong_pin, url, code=1), [])
+                    self.assertFalse(snapshot.exists())
+                    self.assertEqual(self.fixture.requests, [])
+                    first = self.run_cli(*command, pin, url, code=2)
+                finally:
+                    server.terminate()
+                    server.wait(timeout=10)
+
+            self.assertEqual(snapshot.read_bytes(), BATCH.read_bytes())
+            self.assertEqual(len(self.fixture.requests), 2)
+            replay = self.submit(batch=snapshot)
+            for index in (0, 2):
+                self.assertEqual(first[index]["job_id"], replay[index]["job_id"])
+                self.assertTrue(replay[index]["replayed"])
+            self.assertEqual(len(self.fixture.jobs), 2)
+
     def assert_typed_file_record(self, report):
         request, _ = self.fixture.jobs[uuid.UUID(report["idempotency_key"])]
         self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
@@ -575,6 +745,178 @@ class Contract(CliTest):
         self.assertEqual(self.run_cli(*command, stdin="<!DOCTYPE records>" + xml, code=1), [])
         self.assertEqual(self.run_cli(*command, stdin=xml[:-5], code=1), [])
         self.assertEqual(len(self.fixture.requests), requests)
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_xlsx_imports_typed_cells_and_isolates_bad_records(self):
+        typed = {
+            **TYPED_CARTON, "due": date(2026, 2, 3), "active": True,
+            "units": 2, "total_grams": 250, "copies": 1,
+        }
+        records = [list(row.values()) for row in (
+            typed,
+            {**typed, "carton_id": "CARTON-0043", "item_id": 42},
+            {**typed, "carton_id": "CARTON-0044", "units": ("1+1", 2)},
+            {**typed, "lot": "changed-lot"},
+            {**typed, "carton_id": "CARTON-0046", "due": None},
+            {**typed, "carton_id": "CARTON-0045"},
+        )]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cartons.xlsx"
+            write_carton_workbook(path, records)
+            command = ("submit-xlsx", "--mapping", LOOKUP_MAPPING, "--sheet", "Cartons", path)
+            results = self.run_cli(*command, code=2)
+            self.assertEqual(
+                [row["status"] for row in results],
+                ["submitted", "invalid_record", "invalid_record", "rejected",
+                 "invalid_record", "submitted"],
+            )
+            self.assertIn("item_id", results[1]["error"])
+            self.assertIn("literal", results[2]["error"])
+            self.assertEqual(results[3]["http_status"], 409)
+            self.assertIn("due", results[4]["error"])
+            self.assert_typed_file_record(results[0])
+            replay = self.run_cli(*command, code=2)
+            self.assertEqual(results[0]["job_id"], replay[0]["job_id"])
+            self.assertTrue(replay[0]["replayed"])
+            requests = len(self.fixture.requests)
+            write_carton_workbook(path, records, shared_count=10**12)
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(len(self.fixture.requests), requests)
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_xlsx_physical_rows_and_native_identity_types_are_validated(self):
+        first = {**TYPED_CARTON, "due": date(2026, 2, 3)}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cartons.xlsx"
+            command = ("submit-xlsx", "--mapping", LOOKUP_MAPPING, "--sheet", "Cartons", path)
+            for variant in (
+                {"shared_count": 500_001, "shared_path": "xl\\sharedStrings.xml"},
+                {"shared_count": 500_001, "shared_path": "XL/SHAREDSTRINGS.XML"},
+                {"split_row": True},
+                {"crossed_coordinate": True},
+                {"duplicate_coordinate": True},
+            ):
+                with self.subTest(variant=variant):
+                    write_carton_workbook(path, [list(first.values())], **variant)
+                    self.assertEqual(self.run_cli(*command, code=1), [])
+                    self.assertEqual(self.fixture.requests, [])
+
+            records = [
+                {**first, "carton_id": date(2026, 2, 3)},
+                {**first, "carton_id": "CARTON-0043", "item_id": date(2026, 2, 3)},
+                first,
+                {**TYPED_CARTON, "carton_id": "CARTON-0044"},
+            ]
+            write_carton_workbook(path, [list(row.values()) for row in records])
+            results = self.run_cli(*command, code=2)
+            self.assertEqual([row["status"] for row in results],
+                             ["invalid_record", "invalid_record", "submitted", "submitted"])
+            self.assertIsNone(results[0]["idempotency_key"])
+            self.assertIn("item_id", results[1]["error"])
+            for report in results[2:]:
+                self.assert_typed_file_record(report)
+            self.assertEqual(len(self.fixture.requests), 2)
+
+    def test_json_document_preflights_syntax_and_reports_bad_items_in_order(self):
+        record = {
+            **TYPED_CARTON, "active": True, "units": 2, "total_grams": 250,
+            "copies": 1, "extra_decimal": 1.25, "extra_integer": -(2**63),
+        }
+        valid = json.dumps(record, ensure_ascii=False, indent=2)
+        command = ("submit-json", "--mapping", LOOKUP_MAPPING, "-")
+        malformed = (
+            valid, f"[{valid},", f"[{valid}, {{\"item\": tru}}]",
+            f"[{valid},]", f"[{valid}] []", f"[{valid}]" + " " * (16 * 1024**2),
+            f"[{valid}," + "0," * 99_999 + "0]",
+        )
+        for index, document in enumerate(malformed):
+            with self.subTest(malformed=index):
+                self.assertEqual(self.run_cli(*command, stdin=document, code=1), [])
+                self.assertEqual(self.fixture.requests, [])
+
+        entries = [
+            valid,
+            "false",
+            valid[:-1] + ',"item_id":"duplicate"}',
+            json.dumps({name: value for name, value in record.items() if name != "due"}),
+            valid[:-1] + f',"overflow":{2**63}}}',
+            valid[:-1] + ',"overflow":1e400}',
+            json.dumps({**record, "title": "a" * (64 * 1024)}),
+            json.dumps({**record, "lot": "different-lot"}),
+            json.dumps({**record, "carton_id": "CARTON-0041"}, ensure_ascii=False),
+        ]
+        document = "[\n" + ",\n".join(entries) + "\n]"
+        reports = self.run_cli(*command, stdin=document, code=2)
+        self.assertEqual([row["row"] for row in reports], list(range(1, 10)))
+        self.assertEqual(
+            [row["status"] for row in reports],
+            ["submitted", *(["invalid_record"] * 6), "rejected", "submitted"],
+        )
+        self.assertIn("due", reports[3]["error"])
+        self.assertIn("64 KiB", reports[6]["error"])
+        self.assertEqual(reports[7]["http_status"], 409)
+        self.assertEqual(reports[7]["idempotency_key"], reports[0]["idempotency_key"])
+        self.assertEqual([reports[0]["item_id"], reports[-1]["item_id"]],
+                         ["CARTON-0042", "CARTON-0041"])
+        self.assert_typed_file_record(reports[0])
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_f04_file_formats_replay_the_same_ordered_typed_records(self):
+        records = [
+            TYPED_CARTON,
+            {**TYPED_CARTON, "carton_id": "CARTON-0043", "due": ""},
+            {**TYPED_CARTON, "carton_id": "CARTON-0041"},
+        ]
+        root = ET.Element("records")
+        for row in records:
+            element = ET.SubElement(root, "record")
+            for key, value in row.items():
+                if value:
+                    ET.SubElement(element, key).text = value
+        json_records = [
+            {**row, "active": True, "units": 2, "total_grams": 250, "copies": 1}
+            for row in records
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            inputs = {}
+            for extension, delimiter in (("csv", ","), ("tsv", "\t")):
+                path = directory / f"cartons.{extension}"
+                with path.open("w", encoding="utf-8", newline="") as output:
+                    writer = csv.DictWriter(output, fieldnames=TYPED_CARTON, delimiter=delimiter)
+                    writer.writeheader()
+                    writer.writerows(records)
+                inputs[extension] = (path,)
+            xml = directory / "cartons.xml"
+            xml.write_bytes(ET.tostring(root, encoding="utf-8"))
+            inputs["xml"] = (xml,)
+            document = directory / "cartons.json"
+            document.write_text(json.dumps(json_records, ensure_ascii=False, indent=2), encoding="utf-8")
+            inputs["json"] = (document,)
+            workbook = directory / "cartons.xlsx"
+            write_carton_workbook(workbook, [
+                list({**row, "due": date.fromisoformat(row["due"]) if row["due"] else None}.values())
+                for row in json_records
+            ])
+            inputs["xlsx"] = ("--sheet", "Cartons", workbook)
+
+            baseline = None
+            for kind, args in inputs.items():
+                with self.subTest(format=kind):
+                    reports = self.run_cli(f"submit-{kind}", "--mapping", LOOKUP_MAPPING, *args, code=2)
+                    self.assertEqual([row["status"] for row in reports],
+                                     ["submitted", "invalid_record", "submitted"])
+                    self.assertIn("due", reports[1]["error"])
+                    self.assert_typed_file_record(reports[0])
+                    keys = [(reports[i]["item_id"], reports[i]["idempotency_key"], reports[i]["job_id"])
+                            for i in (0, 2)]
+                    self.assertEqual([key[0] for key in keys], ["CARTON-0042", "CARTON-0041"])
+                    self.assertEqual([reports[i]["replayed"] for i in (0, 2)],
+                                     [baseline is not None] * 2)
+                    if baseline is None:
+                        baseline = keys
+                    self.assertEqual(keys, baseline)
+        self.assertEqual(len(self.fixture.requests), 10)
         self.assertEqual(len(self.fixture.jobs), 2)
 
 

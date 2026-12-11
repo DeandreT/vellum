@@ -110,11 +110,13 @@ pub(crate) fn layout(
     style: &TypographyStyle,
     assets: &BTreeMap<Sha256Digest, EmbeddedFont>,
     diagnostics: &mut Vec<Diagnostic>,
+    charge: impl Fn(usize) -> Result<(), FormatError>,
 ) -> Result<Outline, FormatError> {
     let id = &element.id;
     if text.len() > MAX_TEXT_BYTES {
         return Err(FormatError::render(id, "shaped text exceeds 16 KiB"));
     }
+    charge(text.len())?;
     if text
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
@@ -251,6 +253,8 @@ pub(crate) fn layout(
                     "shaped text exceeds the outline complexity limit",
                 ));
             }
+            // Charge retained glyph paths before storing them in the scene.
+            charge(path.capacity() * size_of::<Curve>() + 2 * size_of::<Vec<Curve>>())?;
             outline.push(path);
         }
         top += line_height(line) * size;

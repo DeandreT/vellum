@@ -150,6 +150,13 @@ cases. Reference ZPL preserved all three expected identifiers; the readback
 procedure pairs each printed item to its own tag. No printer, scanner, CUPS
 daemon or RFID reader was qualified.
 
+[PR #88](https://github.com/DeandreT/vellum/pull/88) landed at
+`ba95e105a98a9b04817837ae833e23d94499e469`. Its offline CLI prepared all
+three SSCC-96 expectations and kept the reference carton bytes unchanged.
+The match receipt identifies the observations as synthetic; adjacent and
+interrupted readback stayed quarantined without authorizing another encode.
+The linked capture journal remained unchanged.
+
 ### Synthetic WMS client
 
 [PR #7](https://github.com/DeandreT/vellum/pull/7) landed at
@@ -201,3 +208,45 @@ records, both signed integer boundaries and finite decimals are accepted.
 The SQLite client refuses a query containing an embedded NUL before SQLite
 opens the database. This covers synthetic adapters only, not real ERP/WMS/MES
 connections, production drivers or the combined service path.
+
+[PR #79](https://github.com/DeandreT/vellum/pull/79) landed at
+`b293e4bca132e5626fe8d438347d3d9e63cc3530`. The local HTTP CSV fixture
+retained a complete bounded snapshot before admission, refused incomplete
+responses and redirects, and replayed the retained records without a
+refetch. [PR #82](https://github.com/DeandreT/vellum/pull/82) landed at
+`c2876255952b2c95e4b33b00825edff82b4a6f18`. The typed TSV and flat XML
+fixture preserved text IDs, dates, Unicode and meaningful whitespace inside
+fields while rejecting malformed or conflicting records. JSON Lines is a
+separate input path from an ordinary JSON document.
+
+### Local carton service
+
+[PR #13](https://github.com/DeandreT/vellum/pull/13) landed at
+`41df0859c8fa3f33db0da4cbb6788a4bdba0c49a`. The
+[joined service fixture](../service/tests/carton.rs) used disposable PostgreSQL
+and storage emulation. It checked SDK conflicts, exact carton bytes, durable
+attempts and receipts, and no regrant of unsafe restored jobs. The synthetic
+WMS CLI admitted two valid rows, returned the same job IDs on replay,
+rejected the two invalid rows individually, and reported the reference
+544-byte digest through job status. This covers the local service and WMS
+paths; the full browser/agent workflow, broader recovery and live Azure
+remain separate.
+
+### Software thermal profiles
+
+[PR #90](https://github.com/DeandreT/vellum/pull/90) landed at
+`774a27c481f084f3c202ca8333fa6d82f795948b`. The
+[thermal fixture](../scripts/check-thermal-profiles.py) captured explicit
+native and raster payloads for ZPL, EPL, TSPL and CPCL. It verified
+normalized raster equality, ZPL font/graphic/form download and variable
+recall bytes, and refusal for missing or changed assets and unsupported
+glyphs. A valid TrueType subset lacking printable ASCII was refused before
+writing a download.
+
+[PR #93](https://github.com/DeandreT/vellum/pull/93) landed at
+`cf65bd085fcf1cdfb775caec0e2f3f5ed1d19352`. The
+[media fixture](../crates/cli/tests/thermal_media.rs) compared compiled
+payloads with file capture for gap/tear-off, continuous/cutter, mark/peel
+and gap/rewind at 203/300/600 dpi. With no media request, `F01` stayed
+exact. These commands and coordinates do not establish physical sensor
+behavior, registration, finishing, stock compatibility or grade.

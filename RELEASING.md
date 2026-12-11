@@ -59,7 +59,8 @@ and signed. Verify it the same way before using
 For releases that include the Windows x64 ZIP, keep the ZIP, `SHA256SUMS`,
 and their matching `.sigstore.json` bundles together. With PowerShell 7.4+,
 GitHub CLI and Cosign on PATH, use `scripts/install-windows.ps1` from the
-reviewed source. Set `$version` to the release version without `v`, and
+reviewed source. Set `$version` to the release version without `v` (for example,
+`2.0.0-rc.1`), and
 `$downloads` to the directory containing the four files:
 
 ```powershell
@@ -98,13 +99,18 @@ archives, checksum file and Cosign bundles. Verify an asset as above, passing
 the rehearsal ref (`refs/heads/...`) and the triggering commit instead of a tag.
 GitHub and Cosign use public Sigstore for these public-repository runs.
 
-For a release, create an annotated `vMAJOR.MINOR.PATCH` tag matching the Cargo
-workspace version and pointing to a commit on `main`. Use the annotation for
-the Vellum release notes. Push the tag only after qualifying that commit.
+For a release, create an annotated `vMAJOR.MINOR.PATCH` or
+`vMAJOR.MINOR.PATCH-rc.N` tag matching the Cargo workspace version and pointing
+to a commit on `main`. For the 1.9 qualification milestone, use a version such
+as `2.0.0-rc.1` and tag `v2.0.0-rc.1`; the suffix is part of the archive names
+and exact signing identity. Use the tag annotation for the Vellum release
+notes. Push the tag only after qualifying that commit.
 A tag push invokes **Release**: Linux and Windows jobs package and test the deliverables,
 a separate job attests, signs and verifies the exact assets, and a final job
-verifies the downloaded assets again before publishing them. Versions before
-1.0.0 are marked as prereleases and do not become the latest stable release.
+verifies the downloaded assets again before publishing them. Release
+candidates and `0.x` versions are marked as prereleases and never become
+the latest stable release. Use an unsuffixed version for stable GA after
+candidate qualification.
 Branch runs and manual dispatches do not publish. If a check fails, resolve it
 before retrying the run; there is no unsigned release path. Unsigned workflow
 artifacts expire after one day and verified workflow artifacts after seven,

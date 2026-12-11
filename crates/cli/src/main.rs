@@ -1,5 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod counter_handoff;
 mod migration;
 mod rfid;
 mod typography;
@@ -64,6 +65,8 @@ enum Command {
     },
     /// Convert multiple labels and report each result without overwriting any files.
     ImportBatch(ImportBatch),
+    /// Emit the counter handoff payload from an explicitly verified live value.
+    CounterHandoff(counter_handoff::CounterHandoff),
     /// Set portable OpenType typography on a text element and write an editable label.
     Typography(typography::Typography),
     /// Render a `.vellum` or `.vpack` with a typed JSON data record.
@@ -108,6 +111,8 @@ enum Command {
     },
     /// Manage a durable local print journal and run an outbound site agent.
     Agent(managed::Agent),
+    /// Inspect an explicit Linux CUPS server or control a journaled queue job.
+    Queue(managed::Queue),
     /// Prepare an offline RFID payload from a bound label.
     Rfid(rfid::Rfid),
 }
@@ -214,6 +219,7 @@ fn run(command: Command) -> Result<()> {
             source,
         } => migration::convert(&input, &output, &source, strict, report),
         Command::ImportBatch(args) => args.run(),
+        Command::CounterHandoff(args) => args.run(),
         Command::Typography(args) => args.run(),
         Command::Compile {
             input,
@@ -279,6 +285,7 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Agent(agent) => agent.run(),
+        Command::Queue(queue) => queue.run(),
         Command::Rfid(rfid) => rfid.run(),
     }
 }

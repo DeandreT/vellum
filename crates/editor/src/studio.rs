@@ -8,12 +8,17 @@ use formats::{
     CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
 };
 use ir::{
-    Content, Dpi, Element, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
-    Template, Unit, Value, ValueType,
+    Content, Dpi, Element, Expr, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
+    Stock, Template, Unit, Value, ValueType,
 };
 use thiserror::Error;
 
 use crate::{EditError, Editor, Guide, Snap};
+
+mod authoring;
+pub mod sheet;
+
+pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sample {
@@ -163,6 +168,8 @@ pub enum Property {
     Height,
     Rotation,
     Text,
+    BarcodeValue,
+    Binding,
     TextSize,
     ShapedLiteral,
     ShapedSize,
@@ -184,6 +191,8 @@ impl Property {
             Self::Height => "Height (mm)",
             Self::Rotation => "Rotation (°)",
             Self::Text => "Text",
+            Self::BarcodeValue => "Barcode value",
+            Self::Binding => "Source field",
             Self::TextSize => "Font size (mm)",
             Self::ShapedLiteral => "Text",
             Self::ShapedSize => "Font size (mm)",
@@ -268,6 +277,12 @@ struct Draft {
     inputs: VariableInputs,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalDraft {
+    Imported,
+    Blank,
+}
+
 pub struct Studio {
     pub editor: Editor,
     pub sample: Option<Sample>,
@@ -279,6 +294,8 @@ pub struct Studio {
     pub save_defaults: bool,
     drafts: BTreeMap<Sample, Draft>,
     imported: Option<(String, Draft)>,
+    blank: Option<(String, Draft)>,
+    local: LocalDraft,
     inputs: VariableInputs,
 }
 
@@ -295,6 +312,8 @@ impl Studio {
             save_defaults: true,
             drafts: BTreeMap::new(),
             imported: None,
+            blank: None,
+            local: LocalDraft::Imported,
             inputs: VariableInputs::default(),
         })
     }
@@ -317,19 +336,73 @@ impl Studio {
     }
 
     pub fn imported_source(&self) -> Option<&str> {
-        if self.sample.is_none() {
+        if self.is_imported() {
             Some(&self.source)
         } else {
             self.imported.as_ref().map(|(source, _)| source.as_str())
         }
     }
 
+    pub fn is_imported(&self) -> bool {
+        self.sample.is_none() && self.local == LocalDraft::Imported
+    }
+
     pub fn open_imported(&mut self) {
         if let Some((name, draft)) = self.imported.take() {
-            self.swap_draft(draft);
-            self.sample = None;
-            self.source = name;
+            self.open_local(name, draft, LocalDraft::Imported);
         }
+    }
+
+    pub fn blank_source(&self) -> Option<&str> {
+        if self.is_blank() {
+            Some(&self.source)
+        } else {
+            self.blank.as_ref().map(|(source, _)| source.as_str())
+        }
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.sample.is_none() && self.local == LocalDraft::Blank
+    }
+
+    pub fn open_blank(&mut self) {
+        if let Some((name, draft)) = self.blank.take() {
+            self.open_local(name, draft, LocalDraft::Blank);
+        }
+    }
+
+    pub fn create_blank(
+        &mut self,
+        name: &str,
+        width: &str,
+        height: &str,
+        unit: Unit,
+    ) -> Result<(), StudioError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StudioError::Input {
+                field: "Label name".into(),
+                expected: "a non-empty name",
+            });
+        }
+        let stock = Stock {
+            width: stock_length("Width", width, unit)?,
+            height: stock_length("Height", height, unit)?,
+            orientation: Default::default(),
+            margins: Default::default(),
+            gap: Length::ZERO,
+        };
+        let editor = Editor::new(Template::new(name, stock))?;
+        self.open_local(
+            name.into(),
+            Draft {
+                editor,
+                inputs: VariableInputs::default(),
+            },
+            LocalDraft::Blank,
+        );
+        self.blank = None;
+        Ok(())
     }
 
     pub fn import(
@@ -363,18 +436,28 @@ impl Studio {
             };
             Editor::from_import(formats::import(format, bytes, &options)?)?
         };
-        self.swap_draft(Draft {
-            editor: next,
-            inputs: VariableInputs::default(),
-        });
-        self.imported = None;
-        self.sample = None;
-        self.source = path
+        let name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(name)
             .to_owned();
+        self.open_local(
+            name,
+            Draft {
+                editor: next,
+                inputs: VariableInputs::default(),
+            },
+            LocalDraft::Imported,
+        );
+        self.imported = None;
         Ok(())
+    }
+
+    fn open_local(&mut self, name: String, draft: Draft, local: LocalDraft) {
+        self.swap_draft(draft);
+        self.sample = None;
+        self.local = local;
+        self.source = name;
     }
 
     fn swap_draft(&mut self, next: Draft) {
@@ -385,7 +468,11 @@ impl Studio {
         if let Some(sample) = self.sample {
             self.drafts.insert(sample, previous);
         } else {
-            self.imported = Some((self.source.clone(), previous));
+            let slot = match self.local {
+                LocalDraft::Imported => &mut self.imported,
+                LocalDraft::Blank => &mut self.blank,
+            };
+            *slot = Some((self.source.clone(), previous));
         }
     }
 
@@ -468,12 +555,26 @@ impl Studio {
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
                 properties.push((Property::TextSize, style.size.mm().to_string()));
+                properties.push((Property::Binding, String::new()));
             }
-            Content::Field { style, .. } => {
-                properties.push((Property::TextSize, style.size.mm().to_string()))
+            Content::Field { value, style } => {
+                properties.push((Property::TextSize, style.size.mm().to_string()));
+                if let Expr::Field(name) = value {
+                    properties.push((Property::Binding, name.clone()));
+                }
             }
-            Content::Barcode { style, .. } => {
-                properties.push((Property::Module, style.module.mm().to_string()))
+            Content::Barcode { style, value } => {
+                properties.push((Property::Module, style.module.mm().to_string()));
+                if let Expr::Literal(text) = value {
+                    properties.push((Property::BarcodeValue, text.clone()));
+                }
+                if style.symbology != ir::Symbology::Gs1128 {
+                    match value {
+                        Expr::Literal(_) => properties.push((Property::Binding, String::new())),
+                        Expr::Field(name) => properties.push((Property::Binding, name.clone())),
+                        _ => (),
+                    }
+                }
             }
             _ => (),
         }
@@ -531,6 +632,14 @@ impl Studio {
                 Content::Text { text: content, .. } => *content = text.into(),
                 _ => return Err(invalid("a literal text element")),
             },
+            Property::BarcodeValue => match &mut selected.content {
+                Content::Barcode {
+                    value: Expr::Literal(value),
+                    ..
+                } => *value = text.into(),
+                _ => return Err(invalid("a barcode with a fixed value")),
+            },
+            Property::Binding => return self.bind_field(text),
             Property::TextSize => match &mut selected.content {
                 Content::Text { style, .. } | Content::Field { style, .. } => {
                     style.size = length()?
@@ -611,6 +720,9 @@ impl Studio {
             self.editor.undo()?
         };
         if changed {
+            self.inputs
+                .errors
+                .retain(|name, _| self.editor.template().variables.contains_key(name));
             self.inputs
                 .raw
                 .retain(|name, _| self.inputs.errors.contains_key(name));

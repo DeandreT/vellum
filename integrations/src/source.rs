@@ -10,12 +10,16 @@ use uuid::Uuid;
 
 use crate::{Client, Mapping, MappingError, SourceValue};
 
-mod json_lines;
+mod database;
+mod json;
 mod sqlite;
+mod xlsx;
 mod xml;
 
-pub use json_lines::submit_json_lines;
+pub use database::{ReadCommand, submit_odbc, submit_oledb};
+pub use json::{submit_json, submit_json_lines};
 pub use sqlite::submit_sqlite;
+pub use xlsx::submit_xlsx;
 pub use xml::submit_xml;
 
 const MAX_ROW_BYTES: usize = 64 * 1024;
@@ -34,10 +38,24 @@ pub enum BatchError {
     Database(#[from] rusqlite::Error),
     #[error("invalid SQLite query configuration: {0}")]
     Query(&'static str),
+    #[error("invalid JSON document: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid JSON intake: {0}")]
+    JsonShape(&'static str),
     #[error("invalid XML document: {0}")]
     Xml(#[from] roxmltree::Error),
     #[error("invalid XML intake: {0}")]
     XmlShape(&'static str),
+    #[error("could not read workbook: {0}")]
+    Workbook(#[from] calamine::XlsxError),
+    #[error("invalid workbook archive: {0}")]
+    WorkbookZip(#[from] zip::result::ZipError),
+    #[error("invalid workbook XML: {0}")]
+    WorkbookXml(#[from] quick_xml::Error),
+    #[error("invalid workbook intake: {0}")]
+    WorkbookShape(&'static str),
+    #[error("database lookup failed: {0}")]
+    DatabaseLookup(String),
 }
 
 #[derive(Debug, Serialize)]

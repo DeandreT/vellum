@@ -8,7 +8,10 @@ use std::collections::{BTreeSet, VecDeque};
 
 use expr::{BindingError, Bindings};
 use formats::{CompileOptions, Compiled, Diagnostic, FormatError, Imported, OutputFormat};
-use ir::{Bounds, Content, Element, Invalid, Length, Point, Record, Template, Value};
+use ir::{
+    Bounds, Content, Element, Invalid, Length, Point, Record, SheetPreset, Template, Value,
+    Variable,
+};
 use thiserror::Error;
 
 pub use geometry::{Axis, Guide, Snap};
@@ -22,6 +25,8 @@ pub enum EditError {
     Unknown(String),
     #[error("unknown variable {0}")]
     UnknownVariable(String),
+    #[error("variable {0} already exists")]
+    DuplicateVariable(String),
     #[error("select at least one element to edit")]
     NoSelection,
     #[error("snap grid and tolerance must be positive")]
@@ -59,6 +64,12 @@ enum Mutation {
     },
     Remove(String),
     Replace(Box<Element>),
+    Sheet(Option<SheetPreset>),
+    Variable {
+        name: String,
+        definition: Option<Variable>,
+        preview_value: Option<Value>,
+    },
     VariableDefault {
         name: String,
         value: Option<Value>,
@@ -158,6 +169,20 @@ impl Editor {
         self.commit(changes, self.selection.clone())
     }
 
+    pub fn add_variable(&mut self, name: &str, definition: Variable) -> Result<(), EditError> {
+        if self.template.variables.contains_key(name) {
+            return Err(EditError::DuplicateVariable(name.into()));
+        }
+        self.commit(
+            vec![Mutation::Variable {
+                name: name.into(),
+                definition: Some(definition),
+                preview_value: None,
+            }],
+            self.selection.clone(),
+        )
+    }
+
     fn edit_preview_value(&mut self, name: &str, value: Option<Value>) -> Result<(), EditError> {
         if self.preview.get(name) == value.as_ref() {
             return Ok(());
@@ -212,6 +237,13 @@ impl Editor {
             vec![Mutation::Replace(Box::new(element))],
             self.selection.clone(),
         )
+    }
+
+    pub fn set_sheet_preset(&mut self, preset: Option<SheetPreset>) -> Result<(), EditError> {
+        if self.template.sheet == preset {
+            return Ok(());
+        }
+        self.commit(vec![Mutation::Sheet(preset)], self.selection.clone())
     }
 
     pub fn delete_selection(&mut self) -> Result<(), EditError> {
@@ -406,6 +438,28 @@ fn apply(
             let index = find(template, &element.id)?;
             let previous = std::mem::replace(&mut template.elements[index], *element);
             Mutation::Replace(Box::new(previous))
+        }
+        Mutation::Sheet(preset) => Mutation::Sheet(std::mem::replace(&mut template.sheet, preset)),
+        Mutation::Variable {
+            name,
+            definition,
+            preview_value,
+        } => {
+            let previous = if let Some(definition) = definition {
+                template.variables.insert(name.clone(), definition)
+            } else {
+                template.variables.remove(&name)
+            };
+            let previous_value = if let Some(value) = preview_value {
+                preview.insert(name.clone(), value)
+            } else {
+                preview.remove(&name)
+            };
+            Mutation::Variable {
+                name,
+                definition: previous,
+                preview_value: previous_value,
+            }
         }
         Mutation::VariableDefault { name, value } => {
             let variable = template

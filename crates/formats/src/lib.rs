@@ -5,6 +5,7 @@ mod migration;
 mod pdf;
 mod raster;
 mod scene;
+mod sheet;
 mod svg;
 mod thermal;
 mod typography;
@@ -16,7 +17,8 @@ use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use migration::{MigrationOrigin, MigrationReport};
+pub use migration::{FontMap, FontTarget, MigrationOrigin, MigrationReport, StockMapping};
+pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{
     Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplFinishing,
     ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
@@ -243,11 +245,27 @@ pub fn import(
     bytes: &[u8],
     options: &ImportOptions,
 ) -> Result<Imported, FormatError> {
+    import_with_font_map(format, bytes, options, &FontMap::new())
+}
+
+/// Import an editable layout with explicit source font substitutions.
+pub fn import_with_font_map(
+    format: InputFormat,
+    bytes: &[u8],
+    options: &ImportOptions,
+    fonts: &FontMap,
+) -> Result<Imported, FormatError> {
     if format == InputFormat::Btw {
         return Err(FormatError::BarTenderBinary);
     }
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(FormatError::InputTooLarge);
+    }
+    if !fonts.is_empty() && format != InputFormat::Glabels {
+        return Err(FormatError::Migration {
+            location: "font map".into(),
+            message: "Explicit font mapping is currently supported for gLabels layouts.".into(),
+        });
     }
     let imported = match format {
         InputFormat::Vellum => Imported {
@@ -264,7 +282,7 @@ pub fn import(
         InputFormat::Dymo
         | InputFormat::Brother
         | InputFormat::Glabels
-        | InputFormat::Nicelabel => vendor::import(format, bytes, options)?,
+        | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
         InputFormat::Btw => return Err(FormatError::BarTenderBinary),
     };
     imported.template.validate()?;
@@ -286,6 +304,34 @@ pub fn import_svg_with_assets(
     let imported = svg::import(bytes, lookup)?;
     imported.template.validate()?;
     Ok(imported)
+}
+
+/// Choose a whole-dot module width that leaves room for the symbol's quiet zones.
+pub fn fit_barcode_module_width(
+    symbology: ir::Symbology,
+    payload: &str,
+    width: ir::Length,
+    preferred: ir::Length,
+    dpi: Dpi,
+) -> Result<ir::Length, FormatError> {
+    let modules = barcode::encode(symbology, payload).map_err(|source| FormatError::Barcode {
+        element: "barcode".into(),
+        source,
+    })?;
+    let [_, right, _, left] = modules.quiet();
+    let dots = ir::Unit::Dots(dpi);
+    let fit = (width.in_unit(dots) / (modules.width() + left + right) as f64).floor();
+    if fit < 1.0 {
+        return Err(FormatError::render(
+            "barcode",
+            format!(
+                "the barcode and quiet zones need more width at {} DPI",
+                dpi.get()
+            ),
+        ));
+    }
+    let preferred = f64::from(preferred.dots(dpi).max(1));
+    Ok(ir::Length::new(fit.min(preferred), dots)?)
 }
 
 pub fn compile(

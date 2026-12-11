@@ -2,18 +2,19 @@ use std::{
     collections::BTreeMap,
     env,
     error::Error,
-    fs::{File, OpenOptions},
-    io::{self, Read, Seek, Write},
+    fs::File,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, Workflow, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot,
-    submit_csv, submit_json, submit_json_lines, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
+    Client, Mapping, ReadCommand, Workflow, fetch_csv_snapshot, fetch_sftp_snapshot,
+    retain_file_snapshot, submit_csv, submit_json, submit_json_lines, submit_odbc, submit_oledb,
+    submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -27,8 +28,8 @@ struct Options {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Emit typed data and the configured route for local proof and export
-    PrepareWorkflow { input: PathBuf },
+    /// Retain or reopen the exact input and emit typed proof data without contacting the service
+    PrepareWorkflow(RetainedWorkflow),
     #[command(flatten)]
     Jobs(JobsCommand),
 }
@@ -83,6 +84,22 @@ enum JobsCommand {
         parameters: Vec<(String, String)>,
         database: PathBuf,
     },
+    /// Submit a fixed lookup against an approved view through a Linux ODBC DSN
+    SubmitOdbc {
+        #[command(flatten)]
+        lookup: Lookup,
+        #[arg(long, env = "VELLUM_ODBC_DSN", hide_env_values = true)]
+        dsn: String,
+    },
+    /// Submit a fixed lookup through the native Windows SQL Server OLE DB bridge
+    SubmitOledb {
+        #[command(flatten)]
+        lookup: Lookup,
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        catalog: String,
+    },
     /// Download an HTTP CSV export, retain it, and submit its records
     SubmitHttp {
         #[arg(long)]
@@ -117,13 +134,10 @@ enum JobsCommand {
     },
     /// Admit a routed workflow and durably report each outcome in order
     SubmitWorkflow {
-        #[arg(long, required_unless_present = "retained")]
-        snapshot: Option<PathBuf>,
-        #[arg(long, conflicts_with = "snapshot")]
-        retained: bool,
+        #[command(flatten)]
+        workflow: RetainedWorkflow,
         #[arg(long)]
         reports: PathBuf,
-        input: PathBuf,
     },
     /// Get an admitted job's state from the service
     Status {
@@ -131,6 +145,47 @@ enum JobsCommand {
         tenant: Uuid,
         job_id: Uuid,
     },
+}
+
+#[derive(Args)]
+struct RetainedWorkflow {
+    /// Publish the producer input at this fresh snapshot path
+    #[arg(long, required_unless_present = "retained")]
+    snapshot: Option<PathBuf>,
+    /// Treat the input path as the already-retained workflow
+    #[arg(long, conflicts_with = "snapshot")]
+    retained: bool,
+    input: PathBuf,
+}
+
+impl RetainedWorkflow {
+    fn read(&self) -> Result<Workflow, Box<dyn Error>> {
+        let file = match &self.snapshot {
+            Some(path) => retain_file_snapshot(&self.input, path)?,
+            None => File::open(&self.input)?,
+        };
+        Ok(Workflow::from_reader(file)?)
+    }
+}
+
+#[derive(clap::Args)]
+struct Lookup {
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long)]
+    view: String,
+    #[arg(long)]
+    key_column: String,
+    #[arg(long)]
+    key: String,
+}
+
+impl Lookup {
+    fn read(self) -> Result<(Mapping, ReadCommand), Box<dyn Error>> {
+        let command = ReadCommand::new(&self.view, &self.key_column, &self.key)?;
+        let mapping = Mapping::from_reader(File::open(self.mapping)?)?;
+        Ok((mapping, command))
+    }
 }
 
 fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -141,8 +196,8 @@ fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Resul
 
 fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
     match options.command {
-        Command::PrepareWorkflow { input } => {
-            let workflow = Workflow::from_reader(open_input(&input)?)?;
+        Command::PrepareWorkflow(input) => {
+            let workflow = input.read()?;
             let mut output = io::stdout().lock();
             Ok(item_exit(
                 workflow.proof(|item| write_json_line(&mut output, &item))?,
@@ -209,6 +264,18 @@ fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn
             }
             submit_sqlite(&client, &mapping, &database, &sql, &values, report)?
         }
+        JobsCommand::SubmitOdbc { lookup, dsn } => {
+            let (mapping, command) = lookup.read()?;
+            submit_odbc(&client, &mapping, &dsn, &command, report)?
+        }
+        JobsCommand::SubmitOledb {
+            lookup,
+            server,
+            catalog,
+        } => {
+            let (mapping, command) = lookup.read()?;
+            submit_oledb(&client, &mapping, &server, &catalog, &command, report)?
+        }
         JobsCommand::SubmitHttp {
             mapping,
             snapshot,
@@ -244,23 +311,9 @@ fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn
             let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        JobsCommand::SubmitWorkflow {
-            snapshot,
-            reports,
-            input,
-            ..
-        } => {
-            let retained = match snapshot {
-                Some(path) => retain_file_snapshot(&input, &path)?,
-                None => File::open(input)?,
-            };
-            let workflow = Workflow::from_reader(retained)?;
-            let mut receipts = create_receipts(&reports)?;
-            let admitted = workflow.submit(&client, |item| {
-                write_json_line(&mut receipts, &item)?;
-                receipts.sync_data()
-            })?;
-            receipts.rewind()?;
+        JobsCommand::SubmitWorkflow { workflow, reports } => {
+            let (admitted, mut receipts) =
+                workflow.read()?.submit_to_receipts(&client, &reports)?;
             io::copy(&mut receipts, &mut output)?;
             output.flush()?;
             admitted
@@ -279,26 +332,6 @@ fn item_exit(all_succeeded: bool) -> ExitCode {
     } else {
         ExitCode::from(2)
     }
-}
-
-fn create_receipts(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        File::open(parent)?.sync_all()?;
-    }
-    Ok(file)
 }
 
 fn open_input(path: &Path) -> io::Result<Box<dyn Read>> {

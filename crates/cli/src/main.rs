@@ -108,6 +108,8 @@ enum Command {
     },
     /// Manage a durable local print journal and run an outbound site agent.
     Agent(managed::Agent),
+    /// Inspect an explicit Linux CUPS server or control a journaled queue job.
+    Queue(managed::Queue),
     /// Prepare an offline RFID payload from a bound label.
     Rfid(rfid::Rfid),
 }
@@ -279,6 +281,7 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Agent(agent) => agent.run(),
+        Command::Queue(queue) => queue.run(),
         Command::Rfid(rfid) => rfid.run(),
     }
 }

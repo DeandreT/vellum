@@ -1,12 +1,12 @@
 use std::{path::PathBuf, sync::Arc};
 
-use editor::studio::{Artifact, Output, Property, Sample, Studio, StudioError};
+use editor::studio::{Artifact, Output, Property, Sample, Studio, StudioError, stock_length};
 use formats::OutputFormat;
 use gpui::{
     ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent, Render,
     RenderImage, Window, div, prelude::*, px, rgb,
 };
-use ir::Dpi;
+use ir::{Dpi, Unit, ValueType};
 
 use crate::{
     input::{FieldEvent, InputLine},
@@ -30,6 +30,13 @@ enum Field {
     Dpi,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SidePanel {
+    Inspector,
+    NewLabel,
+    Import,
+}
+
 pub struct Desktop {
     pub studio: Studio,
     pub search: Entity<InputLine>,
@@ -41,7 +48,14 @@ pub struct Desktop {
     pub dpi_field: Entity<InputLine>,
     pub export: Entity<InputLine>,
     pub printer: Entity<InputLine>,
-    pub entering_import: bool,
+    pub panel: SidePanel,
+    pub label_name: Entity<InputLine>,
+    pub label_width: Entity<InputLine>,
+    pub label_height: Entity<InputLine>,
+    pub label_unit: Unit,
+    pub adding_variable: bool,
+    pub variable_name: Entity<InputLine>,
+    pub variable_kind: ValueType,
     pub query: String,
     pub notice: String,
     pub focus: FocusHandle,
@@ -74,7 +88,14 @@ impl Desktop {
             tokens: box_field("JSON token map or TOKEN=variable", cx),
             export: box_field("Local export path", cx),
             printer: box_field("Host or IP[:9100]", cx),
-            entering_import: false,
+            panel: SidePanel::Inspector,
+            label_name: cx.new(|cx| InputLine::new("Untitled label".into(), "Label name", cx)),
+            label_width: cx.new(|cx| InputLine::new("101.6".into(), "Width", cx)),
+            label_height: cx.new(|cx| InputLine::new("50.8".into(), "Height", cx)),
+            label_unit: Unit::Mm,
+            adding_variable: false,
+            variable_name: box_field("item_id", cx),
+            variable_kind: ValueType::Text,
             query: String::new(),
             notice: String::new(),
             focus: cx.focus_handle(),
@@ -135,19 +156,14 @@ impl Desktop {
             return;
         }
         match self.studio.open_sample(sample) {
-            Ok(()) => {
-                self.query.clear();
-                self.search
-                    .update(cx, |input, cx| input.set_text(String::new(), cx));
-                self.changed_document(cx);
-            }
+            Ok(()) => self.changed_document(cx),
             Err(error) => self.notice = error.to_string(),
         }
         cx.notify();
     }
 
     pub fn open_imported(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.studio.sample.is_none() {
+        if self.busy || self.studio.is_imported() {
             return;
         }
         self.studio.open_imported();
@@ -155,8 +171,70 @@ impl Desktop {
         cx.notify();
     }
 
+    pub fn open_blank(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.studio.is_blank() {
+            return;
+        }
+        self.studio.open_blank();
+        self.changed_document(cx);
+        cx.notify();
+    }
+
+    pub fn set_label_unit(&mut self, unit: Unit, cx: &mut Context<Self>) {
+        for input in [&self.label_width, &self.label_height] {
+            if let Ok(length) = stock_length("Stock", input.read(cx).text(), self.label_unit) {
+                input.update(cx, |input, cx| {
+                    input.set_text(length.in_unit(unit).to_string(), cx)
+                });
+            }
+        }
+        self.label_unit = unit;
+        cx.notify();
+    }
+
+    pub fn create_blank(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        match self.studio.create_blank(
+            self.label_name.read(cx).text(),
+            self.label_width.read(cx).text(),
+            self.label_height.read(cx).text(),
+            self.label_unit,
+        ) {
+            Ok(()) => {
+                self.panel = SidePanel::Inspector;
+                self.changed_document(cx);
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub fn add_variable(&mut self, cx: &mut Context<Self>) {
+        match self
+            .studio
+            .add_variable(self.variable_name.read(cx).text(), self.variable_kind)
+        {
+            Ok(()) => {
+                self.adding_variable = false;
+                self.variable_name
+                    .update(cx, |input, cx| input.set_text(String::new(), cx));
+                self.sync_fields(cx);
+                self.refresh(cx);
+                self.notice.clear();
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
+        cx.notify();
+    }
+
     fn changed_document(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
+        self.query.clear();
+        self.search
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.adding_variable = false;
         self.rebuild_fields(cx);
         self.refresh(cx);
         self.notice.clear();
@@ -209,14 +287,29 @@ impl Desktop {
         } else {
             self.rebuild_properties(cx);
         }
-        for (name, input) in &self.variables {
-            let value = self.studio.variable_text(name);
-            input.update(cx, |input, cx| input.set_text(value, cx));
+        if self
+            .studio
+            .editor
+            .template()
+            .variables
+            .keys()
+            .eq(self.variables.iter().map(|(name, _)| name))
+        {
+            for (name, input) in &self.variables {
+                let value = self.studio.variable_text(name);
+                input.update(cx, |input, cx| input.set_text(value, cx));
+            }
+        } else {
+            self.rebuild_variables(cx);
         }
     }
 
     fn rebuild_fields(&mut self, cx: &mut Context<Self>) {
         self.rebuild_properties(cx);
+        self.rebuild_variables(cx);
+    }
+
+    fn rebuild_variables(&mut self, cx: &mut Context<Self>) {
         self.variables = self
             .studio
             .editor
@@ -243,7 +336,16 @@ impl Desktop {
             .map(|(key, value)| {
                 (
                     key,
-                    field(Field::Property(key), value, "Enter to apply", cx),
+                    field(
+                        Field::Property(key),
+                        value,
+                        if key == Property::Binding {
+                            "Enter variable name"
+                        } else {
+                            "Enter to apply"
+                        },
+                        cx,
+                    ),
                 )
             })
             .collect();
@@ -450,7 +552,7 @@ impl Desktop {
             cx.stop_propagation();
         } else if key == "escape" {
             self.drag = None;
-            self.entering_import = false;
+            self.panel = SidePanel::Inspector;
             cx.notify();
         } else if (modifiers.control || modifiers.platform) && matches!(key.as_str(), "z" | "y") {
             self.history(modifiers.shift || key == "y", cx);
@@ -539,10 +641,10 @@ impl Render for Desktop {
                     .overflow_hidden()
                     .child(panels::catalog(self, cx))
                     .child(stage)
-                    .child(if self.entering_import {
-                        panels::import_panel(self, cx).into_any_element()
-                    } else {
-                        panels::inspector(self, cx).into_any_element()
+                    .child(match self.panel {
+                        SidePanel::Inspector => panels::inspector(self, cx).into_any_element(),
+                        SidePanel::NewLabel => panels::new_label(self, cx).into_any_element(),
+                        SidePanel::Import => panels::import_panel(self, cx).into_any_element(),
                     }),
             )
             .child(panels::status(self))

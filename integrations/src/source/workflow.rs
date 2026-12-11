@@ -1,6 +1,8 @@
 use std::{
     collections::BTreeMap,
-    io::{self, Read},
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, Write},
+    path::Path,
 };
 
 use serde::{Deserialize, Serialize};
@@ -169,6 +171,24 @@ impl Workflow {
         Ok(admitted)
     }
 
+    /// Sync ordered outcomes to a new file before returning it for forwarding.
+    /// The returned file is positioned at the start. A failed downstream reader
+    /// cannot interrupt admission or remove already recorded outcomes.
+    pub fn submit_to_receipts(
+        &self,
+        client: &Client,
+        path: &Path,
+    ) -> Result<(bool, File), BatchError> {
+        let mut receipts = create_receipts(path).map_err(BatchError::Report)?;
+        let admitted = self.submit(client, |item| {
+            serde_json::to_writer(&mut receipts, &item)?;
+            receipts.write_all(b"\n")?;
+            receipts.sync_data()
+        })?;
+        receipts.rewind().map_err(BatchError::Report)?;
+        Ok((admitted, receipts))
+    }
+
     fn report<'a, T>(&self, index: usize, item: &'a Item, outcome: T) -> WorkflowReport<'a, T> {
         let job = item.job.as_ref().ok();
         WorkflowReport {
@@ -233,4 +253,24 @@ fn route_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn create_receipts(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(file)
 }

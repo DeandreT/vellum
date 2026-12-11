@@ -47,12 +47,25 @@ send a thermal job over raw TCP, enter the printer's IP address or hostname
 and optional port. See the [tested environments](PILOT.md#tested-release-environments)
 for the scope of Windows qualification.
 
-In both studios, start with a template or import a label. Search layers and
-bindings, select a layer, and use arrow keys to nudge it. Drag the web preview's
-handles (or enable **Move**) and drag the desktop elements directly. On desktop,
-press Enter in a property or DPI field to apply it. Variable edits are live:
-**draft defaults** change the template revision, while **preview only** values
-change compiled output without changing the package hash.
+In either studio, choose **New label** and set its width and height in
+millimetres or inches. Use **Add layer** to insert text, a Code 128 barcode, a
+rectangle, or a line. Select a layer to edit its position and dimensions in
+millimetres. Drag the web preview's handles (or enable **Move**), drag the
+desktop elements directly, or use the arrow keys to nudge a selected layer.
+On desktop, press Enter to apply a property or DPI change.
+
+Under **Variable data**, use **Add variable** to define a field. Use the **Text**
+type for identifiers such as `000042`. In a text or Code 128 layer, set
+**Source field** to that variable to show the same record value in both
+objects. Enter the value under **Variable data**. **Draft defaults** change
+the template revision; **Preview only** values change the rendered label
+without changing the saved design. Rendered outputs use the current record.
+
+Choose **Canonical .vellum** or **Revision package** in **Output** to save
+an editable design with its saved defaults. Preview-only values are excluded.
+Use **Import label** to reopen it. The current blank
+draft, latest imported draft and sample drafts are kept separately while the
+studio is open. Save the blank draft before starting another one.
 
 ## CLI
 

@@ -62,33 +62,43 @@ class WorkflowContract(wms.CliTest):
             snapshot = directory / "retained.json"
             receipts = directory / "outcomes.jsonl"
             write_manifest(source, manifest)
+            approved_bytes = source.read_bytes()
             service_env = self.env.copy()
             del self.env["VELLUM_URL"]
             del self.env["VELLUM_TOKEN"]
-            proof = self.run_cli("prepare-workflow", source, code=2)
+            proof = self.run_cli("prepare-workflow", "--snapshot", snapshot, source, code=2)
             self.assertEqual([row["status"] for row in proof],
                              ["prepared", "invalid_record", "prepared", "prepared", "invalid_record"])
             self.assertEqual(self.fixture.requests, [])
             self.assertEqual(proof[0]["data"], json.loads((wms.ROOT / "examples/carton-data.json").read_text()))
+            manifest["items"][0] = as_item("peer", {**valid, "ship_to": "Changed producer destination"})
+            write_manifest(source, manifest)
+            changed = self.run_cli("prepare-workflow", "--snapshot", directory / "changed.json",
+                                   source, code=2)[0]
+            self.assertEqual(changed["idempotency_key"], proof[0]["idempotency_key"])
+            self.assertNotEqual(changed["data"], proof[0]["data"])
+            self.assertNotEqual(changed["destination"], proof[0]["destination"])
+            self.assertEqual(snapshot.read_bytes(), approved_bytes)
             self.env = service_env
 
             self.fixture.drop_first_receipt = True
-            first = self.run_cli("submit-workflow", "--snapshot", snapshot, "--reports", receipts,
-                                 source, code=2)
+            first = self.run_cli("submit-workflow", "--retained", "--reports", receipts, snapshot, code=2)
             self.assertEqual([row["row"] for row in first], [1, 2, 3, 4, 5])
             self.assertEqual([row["status"] for row in first],
                              ["submitted", "invalid_record", "submitted", "rejected", "invalid_record"])
             self.assertEqual(first[3]["http_status"], 409)
             self.assertEqual(first[2]["idempotency_key"], first[3]["idempotency_key"])
             self.assertEqual(first[0]["idempotency_key"], proof[0]["idempotency_key"])
+            self.assertEqual(first[0]["destination"], proof[0]["destination"])
             self.assertEqual(first[2]["destination"], proof[2]["destination"])
             self.assertTrue(first[0]["replayed"])
             self.assertEqual(self.fixture.requests[0], self.fixture.requests[1])
-            self.assertEqual(json.loads(self.fixture.requests[0][1])["data"], proof[0]["data"])
+            self.assertEqual(json.loads(self.fixture.requests[0][1]),
+                             {**proof[0]["destination"], "data": proof[0]["data"]})
             if renderer := os.environ.get("VELLUM_WORKFLOW_VELLUM_BIN"):
                 render_carton(directory, renderer, proof[0]["data"])
             self.assertEqual([json.loads(line) for line in receipts.read_text().splitlines()], first)
-            self.assertEqual(source.read_bytes(), snapshot.read_bytes())
+            self.assertEqual(snapshot.read_bytes(), approved_bytes)
             requests = len(self.fixture.requests)
             self.assertEqual(self.run_cli("submit-workflow", "--retained", "--reports", receipts,
                                           snapshot, code=1), [])
@@ -101,9 +111,11 @@ class WorkflowContract(wms.CliTest):
                 self.assertTrue(replay[index]["replayed"])
                 self.assertEqual(replay[index]["job_id"], first[index]["job_id"])
             if sdk_bin := os.environ.get("VELLUM_WORKFLOW_SDK_BIN"):
-                sdk = subprocess.run([sdk_bin, snapshot], env=self.env, capture_output=True,
+                sdk_file = directory / "sdk-replay.jsonl"
+                sdk = subprocess.run([sdk_bin, snapshot, sdk_file], env=self.env, capture_output=True,
                                      text=True, timeout=20)
                 self.assertEqual(sdk.returncode, 2, sdk.stderr)
+                self.assertEqual(sdk_file.read_text(), sdk.stdout)
                 self.assertEqual([json.loads(line) for line in sdk.stdout.splitlines()], replay)
             self.assertEqual(len(self.fixture.jobs), 2)
 
@@ -136,18 +148,41 @@ class WorkflowContract(wms.CliTest):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             source = directory / "workflow.json"
+            snapshot = directory / "retained.json"
             receipts = directory / "outcomes.jsonl"
             write_manifest(source, manifest)
-            command = (wms.BINARY, "submit-workflow", "--snapshot", directory / "retained.json",
+            command = (wms.BINARY, "submit-workflow", "--snapshot", snapshot,
                        "--reports", receipts, source)
-            with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL) as process:
-                process.stdout.close()
-                self.assertEqual(process.wait(timeout=20), 1)
+            self.disconnect_stdout(command)
             outcomes = [json.loads(line) for line in receipts.read_text().splitlines()]
             self.assertEqual([row["status"] for row in outcomes],
                              ["submitted", "invalid_record", "submitted"])
             self.assertEqual(len(self.fixture.jobs), 2)
+            if sdk_bin := os.environ.get("VELLUM_WORKFLOW_SDK_BIN"):
+                sdk_manifest = {
+                    **workflow_routes({**json.loads(wms.MAPPING.read_text()), "source_id": str(uuid.uuid4())}),
+                    "items": manifest["items"],
+                }
+                sdk_source = directory / "sdk-workflow.json"
+                sdk_snapshot = directory / "sdk-retained.json"
+                sdk_receipts = directory / "sdk-outcomes.jsonl"
+                write_manifest(sdk_source, sdk_manifest)
+                self.run_cli("prepare-workflow", "--snapshot", sdk_snapshot, sdk_source, code=2)
+                self.disconnect_stdout((sdk_bin, sdk_snapshot, sdk_receipts))
+                sdk_outcomes = [json.loads(line) for line in sdk_receipts.read_text().splitlines()]
+                self.assertEqual([row["row"] for row in sdk_outcomes], [1, 2, 3])
+                self.assertEqual([row["status"] for row in sdk_outcomes],
+                                 ["submitted", "invalid_record", "submitted"])
+                for index in (0, 2):
+                    self.assertFalse(sdk_outcomes[index]["replayed"])
+                    self.assertNotEqual(sdk_outcomes[index]["job_id"], outcomes[index]["job_id"])
+                self.assertEqual(len(self.fixture.jobs), 4)
+
+    def disconnect_stdout(self, command):
+        with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            process.stdout.close()
+            self.assertEqual(process.wait(timeout=20), 1)
 
 
 def run_headless(binary, args):
@@ -204,13 +239,12 @@ class WorkflowServiceContract(wms.CliTest):
         snapshot = directory / "retained.json"
         receipts = directory / "outcomes.jsonl"
         write_manifest(source, manifest)
-        proof = self.run_cli("prepare-workflow", source, code=2)
+        proof = self.run_cli("prepare-workflow", "--snapshot", snapshot, source, code=2)
         prepared = proof[0]
         rendered = render_carton(directory, os.environ["VELLUM_WORKFLOW_VELLUM_BIN"],
                                  prepared["data"], publication["sha256"])
 
-        first = self.run_cli("submit-workflow", "--snapshot", snapshot, "--reports", receipts,
-                             source, code=2)
+        first = self.run_cli("submit-workflow", "--retained", "--reports", receipts, snapshot, code=2)
         self.assertEqual([row["status"] for row in first], ["submitted", "rejected", "invalid_record"])
         self.assertFalse(first[0]["replayed"])
         self.assertEqual(first[1]["http_status"], 403)
@@ -218,11 +252,12 @@ class WorkflowServiceContract(wms.CliTest):
         self.assertEqual([json.loads(line) for line in receipts.read_text().splitlines()], first)
         self.assertEqual(snapshot.read_bytes(), source.read_bytes())
 
-        sdk = subprocess.run([os.environ["VELLUM_WORKFLOW_SDK_BIN"], snapshot], env=self.env,
+        sdk_file = directory / "sdk-replay.jsonl"
+        sdk = subprocess.run([os.environ["VELLUM_WORKFLOW_SDK_BIN"], snapshot, sdk_file], env=self.env,
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(sdk.returncode, 2, sdk.stderr)
         replay = [json.loads(line) for line in sdk.stdout.splitlines()]
-        (directory / "sdk-replay.jsonl").write_text(sdk.stdout, encoding="utf-8")
+        self.assertEqual(sdk_file.read_text(), sdk.stdout)
         self.assertEqual([row["status"] for row in replay], ["submitted", "rejected", "invalid_record"])
         self.assertTrue(replay[0]["replayed"])
         job_id = first[0]["job_id"]

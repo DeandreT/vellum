@@ -78,11 +78,7 @@ gets an item error. Reusing an admitted item key with a different route
 or data conflicts at the service under the same actor.
 
 ```sh
-vellum-integrations prepare-workflow workflow.json > prepared.jsonl
-vellum-integrations submit-workflow --snapshot retained/request.json \
-  --reports retained/outcomes.jsonl workflow.json
-vellum-integrations submit-workflow --retained \
-  --reports retained/replay.jsonl retained/request.json
+vellum-integrations prepare-workflow --snapshot retained/request.json workflow.json > prepared.jsonl
 ```
 
 `prepare-workflow` runs without a service connection and reports the
@@ -100,17 +96,30 @@ Preparation does not grant print permission. Submit through the scoped jobs
 API for an approved route, then use `status` to compare the service's render
 length and digest with the proof. The service and its authorized site agent
 own dispatch; this workflow does not open a printer connection or retrieve an
-agent payload. Local XML, XLSX and JSON sources retain their own entry points.
+agent payload.
 
-For a new run, keep the complete request at the fresh snapshot path; replay
-this snapshot and use the same service actor. The CLI writes and syncs each
-outcome to a fresh JSON Lines file in input order before delivering the
-report stream on standard output. If a downstream report reader fails, it can
+After reviewing the proof, submit the exact snapshot produced by
+`prepare-workflow`. Keep the snapshot private and immutable; the producer's
+file may change while proof is being reviewed. Replay the same retained
+snapshot as the same service actor.
+
+```sh
+vellum-integrations submit-workflow --retained \
+  --reports retained/outcomes.jsonl retained/request.json
+vellum-integrations submit-workflow --retained \
+  --reports retained/replay.jsonl retained/request.json
+```
+
+The CLI writes and syncs each outcome to a fresh JSON Lines file in input
+order before delivering the report stream on standard output. If a
+downstream report reader fails, it can
 read or forward the retained reports without submitting again. Keep
 snapshots, proof and reports in a private directory. SDK callers can use
 `Workflow::from_reader`, `Workflow::proof` and `Workflow::submit`, passing a
-per-item report callback (see `examples/workflow_sdk.rs`). Persist the report
-before forwarding it from your callback.
+per-item report callback, or `Workflow::submit_to_receipts`, which syncs
+all outcomes before handing them back for delivery. The SDK example
+(`examples/workflow_sdk.rs`) takes the retained request and a fresh receipts
+path and uses the same delivery order as the CLI.
 
 ## Ingest tab-delimited and XML exports
 
@@ -196,6 +205,67 @@ fixture's full ordered batch; missing joined values remain visible as per-row
 errors. For retried runs, retain the exact input snapshot and query in addition
 to the mapping. The test database is an actual SQLite database; the three
 upstream systems and the deployed label revision are represented by fixtures.
+
+### Look up an approved view through ODBC or SQL Server OLE DB
+
+On Linux, `submit-odbc` uses the installed unixODBC manager (`libodbc.so.2`)
+and a deployment-owned, Unicode-capable named DSN. Give that DSN a
+read-only, SELECT-only database principal. Store connection settings and
+authentication with the DSN; the client accepts a name, without a connection
+string or password. Enable the driver's read-only DSN setting as well; the
+client requires the connected data source to report read-only access.
+
+```sh
+vellum-integrations submit-odbc --dsn ApprovedCartonView \
+  --mapping carton-lookup.v1.json --view fulfillment.carton_lookup \
+  --key-column carton_id --key CARTON-0042 > carton-results.jsonl
+```
+
+Define the authorized joins, formulas and validation rules in the view. The
+client issues a fixed `SELECT … FROM view WHERE key_column = ?` and
+binds the key as Unicode text. It compares each selected lookup key again
+as exact text before admission. The command only accepts simple, unquoted
+ASCII identifiers, with an optional schema qualifier for the view. The
+result must name the mapping columns exactly; unused columns are ignored.
+Define identifiers as character columns and numeric and Boolean columns
+using native SQL types. Native SQL `DATE` is accepted only by a date
+binding; ISO `YYYY-MM-DD` text also works with a date binding.
+
+One lookup reads at most 1024 rows, 128 columns and 16 MiB of text in a read
+transaction before beginning job submission. A missing key, unavailable
+driver, connection failure or incomplete result is a command failure (exit
+`1`); no jobs are posted for that lookup. Invalid rows, including duplicate
+external item IDs in the same lookup, retain individual reports (exit `2`).
+The row number is the ordinal in the returned result; the job key is derived
+from the exact external item ID. After restoring the driver or database
+connection, retry the same key, view, mapping and service actor. Already
+admitted records replay under their original job IDs.
+
+On native x64 Windows, the declared OLE DB profile is Microsoft OLE DB Driver
+19 for SQL Server (`MSOLEDBSQL19`). An administrator provisions the provider
+separately. Use Windows integrated authentication with a SELECT-only login,
+a certificate-validated SQL Server TLS connection and an approved view.
+Build the bridge in a Windows .NET Framework 4.8 developer shell, placing the
+result next to `vellum-integrations.exe`:
+
+```powershell
+csc.exe /nologo /warnaserror /platform:x64 /r:System.Data.dll /r:System.Web.Extensions.dll /out:Vellum.OleDbBridge.exe integrations/windows-bridge/OleDbBridge.cs
+vellum-integrations.exe submit-oledb --server tcp:sql.example.test,1433 --catalog Warehouse --mapping carton-lookup.v1.json --view fulfillment.carton_lookup --key-column carton_id --key CARTON-0042
+```
+
+The OLE DB bridge pins the provider and refuses privileged or write-enabled
+access on the selected view. Native Windows provider and failover
+qualification requires a dedicated SQL Server test environment.
+
+To run the opt-in PostgreSQL F04 contract, provide a task-owned scratch
+directory and a local, authorized PostgreSQL Unicode ODBC driver library.
+The runner creates a private Unix-socket-only PostgreSQL database and a
+loopback jobs API fixture without altering host DSN registrations:
+
+```sh
+python3 integrations/tests/odbc_f04.py integrations/target/debug/vellum-integrations \
+  --driver /path/to/psqlodbcw.so --scratch /path/to/private-fixtures
+```
 
 ## Submit a scheduled HTTP export
 

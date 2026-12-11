@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use editor::{
     SearchTarget,
-    studio::{Output, Property, Sample, Studio},
+    studio::{InsertKind, Output, Property, Sample, Studio, VARIABLE_TYPES, stock_length},
 };
 use formats::{Diagnostic, Severity};
-use ir::{Dpi, ValueType};
+use ir::{Dpi, Unit, ValueType};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, HtmlInputElement, KeyboardEvent};
@@ -30,6 +30,7 @@ pub fn app() -> impl IntoView {
 fn studio_view(studio: State) -> impl IntoView {
     let status = RwSignal::new(None::<String>);
     let drawer = RwSignal::new(false);
+    let new_label = RwSignal::new(false);
     let digest = Memo::new(move |_| {
         studio.with(|state| {
             state
@@ -39,8 +40,9 @@ fn studio_view(studio: State) -> impl IntoView {
         })
     });
     let keyboard = move |event: KeyboardEvent| {
-        if event.key() == "Escape" && drawer.get_untracked() {
+        if event.key() == "Escape" && (drawer.get_untracked() || new_label.get_untracked()) {
             drawer.set(false);
+            new_label.set(false);
             return;
         }
         if event
@@ -87,8 +89,17 @@ fn studio_view(studio: State) -> impl IntoView {
                         title="Ctrl+Z" on:click=move |_| mutate(studio, status, |s| s.history(false))>"Undo"</button>
                     <button disabled=move || studio.with(|s| !s.editor.can_redo())
                         title="Ctrl+Shift+Z" on:click=move |_| mutate(studio, status, |s| s.history(true))>"Redo"</button>
-                    <button class="primary" aria-expanded=move || drawer.get().to_string()
-                        on:click=move |_| drawer.update(|open| *open = !*open)>"Import label"</button>
+                    <button aria-expanded=move || drawer.get().to_string()
+                        on:click=move |_| {
+                            new_label.set(false);
+                            drawer.update(|open| *open = !*open);
+                        }>"Import label"</button>
+                    <button class="primary" aria-expanded=move || new_label.get().to_string()
+                        on:click=move |_| {
+                            drawer.set(false);
+                            status.set(None);
+                            new_label.update(|open| *open = !*open);
+                        }>"New label"</button>
                 </div>
             </header>
             <div class="workspace">
@@ -109,7 +120,64 @@ fn studio_view(studio: State) -> impl IntoView {
                 </span>
             </footer>
             {import_drawer(studio, status, drawer)}
+            <Show when=move || new_label.get()>
+                {move || new_label_form(studio, status, new_label)}
+            </Show>
         </main>
+    }
+}
+
+fn new_label_form(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
+    let name = RwSignal::new("Untitled label".to_owned());
+    let width = RwSignal::new("101.6".to_owned());
+    let height = RwSignal::new("50.8".to_owned());
+    let unit = RwSignal::new(Unit::Mm);
+    let update_unit = move |event| {
+        let old = unit.get_untracked();
+        let new = if event_target_value(&event) == "in" {
+            Unit::In
+        } else {
+            Unit::Mm
+        };
+        for dimension in [width, height] {
+            if let Ok(length) = stock_length("Stock", &dimension.get_untracked(), old) {
+                dimension.set(length.in_unit(new).to_string());
+            }
+        }
+        unit.set(new);
+    };
+    view! {
+        <div class="drawer-screen" on:click=move |_| open.set(false)></div>
+        <form class="drawer" aria-label="New label" on:submit=move |event| {
+            event.prevent_default();
+            mutate(studio, status, |s| {
+                s.create_blank(&name.get_untracked(), &width.get_untracked(),
+                    &height.get_untracked(), unit.get_untracked())?;
+                open.set(false);
+                Ok(())
+            });
+        }>
+            <div class="drawer-head"><div><span class="eyebrow">"DESIGN"</span><h2>"New blank label"</h2></div>
+                <button type="button" on:click=move |_| open.set(false)>"Close"</button>
+            </div>
+            <label><span>"Label name"</span><input required prop:value=move || name.get()
+                on:input=move |event| name.set(event_target_value(&event)) /></label>
+            <label><span>"Units"</span><select on:change=update_unit>
+                <option value="mm">"Millimetres (mm)"</option>
+                <option value="in">"Inches (in)"</option>
+            </select></label>
+            <div class="property-grid">
+                <label><span>"Width"</span><input required inputmode="decimal" prop:value=move || width.get()
+                    on:input=move |event| width.set(event_target_value(&event)) /></label>
+                <label><span>"Height"</span><input required inputmode="decimal" prop:value=move || height.get()
+                    on:input=move |event| height.set(event_target_value(&event)) /></label>
+            </div>
+            <Show when=move || studio.with(|s| s.blank_source().is_some())>
+                <p class="muted small">"This replaces the previous blank draft. Save that draft first to keep it."</p>
+            </Show>
+            <p class="import-error" role="status">{move || status.get()}</p>
+            <button type="submit" class="primary">"Create label"</button>
+        </form>
     }
 }
 
@@ -172,7 +240,7 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                     </button>
                 }).collect_view()}
                 {move || studio.with(|s| s.imported_source().map(str::to_owned)).map(|source| view! {
-                    <button class="sample" aria-pressed=move || studio.with(|s| s.sample.is_none().to_string())
+                    <button class="sample" aria-pressed=move || studio.with(|s| s.is_imported().to_string())
                         on:click=move |_| {
                             query.set(String::new());
                             mutate(studio, status, |s| { s.open_imported(); Ok(()) });
@@ -181,6 +249,27 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                         <span><strong>"Imported draft"</strong><small>{source}</small></span>
                     </button>
                 })}
+                {move || studio.with(|s| s.blank_source().map(str::to_owned)).map(|source| view! {
+                    <button class="sample" aria-pressed=move || studio.with(|s| s.is_blank().to_string())
+                        on:click=move |_| {
+                            query.set(String::new());
+                            mutate(studio, status, |s| { s.open_blank(); Ok(()) });
+                        }>
+                        <span class="sample-symbol" aria-hidden="true">"□"</span>
+                        <span><strong>"Blank draft"</strong><small>{source}</small></span>
+                    </button>
+                })}
+            </div>
+            <div class="author-tools">
+                <span class="eyebrow">"ADD LAYER"</span>
+                <div class="action-row">
+                    {InsertKind::ALL.into_iter().map(|kind| view! {
+                        <button on:click=move |_| {
+                            query.set(String::new());
+                            mutate(studio, status, |s| s.insert(kind));
+                        }>{kind.title()}</button>
+                    }).collect_view()}
+                </div>
             </div>
             <div class="panel-head layer-head">
                 <span class="eyebrow">"DOCUMENT"</span>
@@ -261,6 +350,7 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                     |(id, fields)| view! {
                         <p class="selected-name">{id}</p>
                         <div class="property-grid">{fields.into_iter().map(|(key, value)| property(studio,status,key,value)).collect_view()}</div>
+                        <button class="remove-layer" on:click=move |_| mutate(studio, status, |s| Ok(s.editor.delete_selection()?))>"Remove layer"</button>
                     }.into_any(),
                 )}
             </details>
@@ -275,17 +365,78 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                     <For each=move || variables.get() key=|(name,kind)| (name.clone(), *kind as u8)
                         children=move |(name,kind)| data_field(studio,status,name,kind) />
                 </div>
+                {add_field(studio, status)}
             </details>
         </section>
     }
 }
 
 fn property(studio: State, status: Status, key: Property, value: String) -> impl IntoView {
+    if key == Property::Binding {
+        let names = Memo::new(move |_| {
+            studio.with(|s| {
+                s.editor
+                    .template()
+                    .variables
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        });
+        return view! {
+            <label class="wide">
+                <span>{key.title()}</span>
+                <select disabled=move || names.with(Vec::is_empty) on:change=move |e| {
+                    mutate(studio, status, |s| s.set_property(key, &event_target_value(&e)));
+                }>
+                    <option value="" selected=value.is_empty() disabled>
+                        {move || if names.with(Vec::is_empty) { "Add a variable first" } else { "Choose a variable" }}
+                    </option>
+                    {move || names.get().into_iter().map(|name| {
+                        let selected = name == value;
+                        let option = name.clone();
+                        view! { <option value=option selected=selected>{name}</option> }
+                    }).collect_view()}
+                </select>
+            </label>
+        }.into_any();
+    }
     view! {
-        <label class:wide=matches!(key, Property::Name | Property::Text)>
+        <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue)>
             <span>{key.title()}</span>
             <input prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
         </label>
+    }.into_any()
+}
+
+fn add_field(studio: State, status: Status) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let kind = RwSignal::new(ValueType::Text);
+    view! {
+        <form class="add-field" on:submit=move |event| {
+            event.prevent_default();
+            mutate(studio, status, |s| {
+                s.add_variable(&name.get_untracked(), kind.get_untracked())?;
+                name.set(String::new());
+                Ok(())
+            });
+        }>
+            <div class="property-grid">
+                <label><span>"Field name"</span><input required placeholder="item_id" prop:value=move || name.get()
+                    on:input=move |event| name.set(event_target_value(&event)) /></label>
+                <label><span>"Field type"</span><select on:change=move |event| {
+                    if let Ok(index) = event_target_value(&event).parse::<usize>()
+                        && let Some(value) = VARIABLE_TYPES.get(index) {
+                        kind.set(*value);
+                    }
+                }>
+                    {VARIABLE_TYPES.into_iter().enumerate().map(|(index, kind)| view! {
+                        <option value=index.to_string()>{format!("{kind:?}")}</option>
+                    }).collect_view()}
+                </select></label>
+            </div>
+            <button type="submit">"Add variable"</button>
+        </form>
     }
 }
 

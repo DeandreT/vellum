@@ -142,7 +142,7 @@ impl<'a> Scene<'a> {
     }
 }
 
-fn outside_page(element: &Element, width: f64, height: f64) -> bool {
+pub(crate) fn outside_page(element: &Element, width: f64, height: f64) -> bool {
     let Rect { x, y, w, h } = local_bounds(element).on_page(element);
     let slack = 0.000_01;
     x < -slack || y < -slack || x + w > width + slack || y + h > height + slack

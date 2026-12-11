@@ -469,7 +469,7 @@ pub(super) fn brother(
     Ok(builder.finish())
 }
 
-pub(super) fn glabels(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
+pub(super) fn glabels(source: &str, dpi: Dpi, fonts: &FontMap) -> Result<Imported, FormatError> {
     let format = InputFormat::Glabels;
     let doc = xml(format, source)?;
     let root = doc.root_element();
@@ -578,7 +578,7 @@ pub(super) fn glabels(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
     }
     if let Some(objects) = objects {
         for (index, node) in objects.children().filter(Node::is_element).enumerate() {
-            glabels_object(&mut builder, node, index + 1, layout)?;
+            glabels_object(&mut builder, node, index + 1, layout, fonts)?;
         }
     }
     Ok(builder.finish())
@@ -596,6 +596,7 @@ fn glabels_object(
     node: Node<'_, '_>,
     index: usize,
     layout: Layout<'_>,
+    fonts: &FontMap,
 ) -> Result<(), FormatError> {
     let fallback;
     let location = if let Some(name) =
@@ -648,6 +649,7 @@ fn glabels_object(
     let style = ObjectStyle::new(builder, location, (x, y, w, h), attr(node, &["rotation"]));
     match tag {
         "Object-text" => {
+            glabels_fonts(builder, node, location, fonts);
             let fragments = node
                 .children()
                 .filter(|n| n.is_element() || n.is_text())
@@ -744,6 +746,30 @@ fn glabels_object(
                 format!("gLabels object '{tag}' was not imported."),
             );
             Ok(())
+        }
+    }
+}
+
+fn glabels_fonts(builder: &mut Builder, node: Node<'_, '_>, location: &str, fonts: &FontMap) {
+    let families = node
+        .descendants()
+        .filter(Node::is_element)
+        .filter_map(|part| attr(part, &["font_family", "font-family"]))
+        .map(str::trim)
+        .filter(|family| !family.is_empty() && !family.eq_ignore_ascii_case("monospace"))
+        .collect::<std::collections::BTreeSet<_>>();
+    for family in families {
+        match fonts.get(family) {
+            Some(FontTarget::Monospace) => builder.warn(
+                "migration_font_mapped",
+                location,
+                format!("Mapped source font {family:?} to built-in monospace; source font metrics are not preserved."),
+            ),
+            None => builder.migration_blocker(
+                crate::migration::REQUIRED_FONT,
+                location,
+                format!("Source font {family:?} requires an explicit font map."),
+            ),
         }
     }
 }

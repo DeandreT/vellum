@@ -488,3 +488,144 @@ fn explicitly_mapped_svg_artwork_renders_identically_after_package_relocation() 
         expected
     );
 }
+
+#[test]
+fn explicit_font_and_stock_maps_reopen_without_source_dependencies() {
+    const LABEL: &str = include_str!("fixtures/font-stock-label.xml");
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    fs::write(dir.join("source.glabels"), LABEL).unwrap();
+    let original = success(dir, &["inspect", "source.glabels", "--report"]);
+    assert_eq!(original["migration"]["blocked"], true);
+    let font = &original["migration"]["diagnostics"][0];
+    assert_eq!(font["code"], "migration_required_font");
+    assert_eq!(font["location"], "caption");
+
+    let stock = &original["template"]["stock"];
+    let target = json!({
+        "width": 101.6, "height": 76.2, "gap": 2.0,
+        "margins": {"top": 4.0, "right": 4.0, "bottom": 4.0, "left": 4.0}
+    });
+    fs::write(
+        dir.join("stock.json"),
+        json!({"from": stock, "to": target}).to_string(),
+    )
+    .unwrap();
+    let refused = run(
+        dir,
+        &[
+            "import",
+            "source.glabels",
+            "--stock-map",
+            "stock.json",
+            "-o",
+            "refused.vellum",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!dir.join("refused.vellum").exists());
+
+    fs::write(
+        dir.join("fonts.json"),
+        r#"{"Legacy Warehouse Sans":"monospace"}"#,
+    )
+    .unwrap();
+    for (name, replacement, detail) in [
+        (
+            "small",
+            json!({"from":stock, "to":{"width":70.0,"height":76.2}}),
+            "replacement stock edge",
+        ),
+        (
+            "wrong",
+            json!({"from":{"width":120.0,"height":100.0}, "to":target}),
+            "does not match",
+        ),
+    ] {
+        let map = format!("{name}.json");
+        let output = format!("{name}.vellum");
+        fs::write(dir.join(&map), replacement.to_string()).unwrap();
+        let refused = run(
+            dir,
+            &[
+                "import",
+                "source.glabels",
+                "--font-map",
+                "fonts.json",
+                "--stock-map",
+                &map,
+                "-o",
+                &output,
+            ],
+        );
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(detail));
+        assert!(!dir.join(output).exists());
+    }
+    let mapped = success(
+        dir,
+        &[
+            "import",
+            "source.glabels",
+            "--font-map",
+            "fonts.json",
+            "--stock-map",
+            "stock.json",
+            "--strict",
+            "--report",
+            "-o",
+            "remapped.vellum",
+        ],
+    );
+    assert_eq!(mapped["migration"]["blocked"], false);
+    let diagnostics = mapped["migration"]["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.iter().any(|item| {
+        item["code"] == "migration_font_mapped"
+            && item["location"] == "caption"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("Legacy Warehouse Sans")
+    }));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item["code"] == "migration_stock_mapped")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("source.glabels")).unwrap(),
+        LABEL
+    );
+
+    success(dir, &["package", "remapped.vellum", "-o", "remapped.vpack"]);
+    let reopened = tempfile::tempdir().unwrap();
+    fs::copy(
+        dir.join("remapped.vpack"),
+        reopened.path().join("remapped.vpack"),
+    )
+    .unwrap();
+    fixture.close().unwrap();
+    let dir = reopened.path();
+    let inspection = success(dir, &["inspect", "remapped.vpack"]);
+    let converted = &inspection["template"];
+    assert_eq!(converted["stock"]["width"], 101.6);
+    assert_eq!(converted["stock"]["height"], 76.2);
+    assert_eq!(converted["stock"]["gap"], 2.0);
+    assert_eq!(converted["stock"]["margins"], target["margins"]);
+    assert_eq!(converted["elements"], original["template"]["elements"]);
+    success(
+        dir,
+        &[
+            "compile",
+            "remapped.vpack",
+            "-f",
+            "svg",
+            "-o",
+            "reopened.svg",
+        ],
+    );
+    let svg = fs::read_to_string(dir.join("reopened.svg")).unwrap();
+    assert!(svg.contains(r#"viewBox="0 0 101.6 76.2""#));
+    assert!(svg.contains(r#"font-family="monospace""#));
+    assert!(svg.contains(">RECEIVING 000042</text>"));
+}

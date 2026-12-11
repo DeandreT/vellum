@@ -15,7 +15,7 @@ use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use migration::{MigrationOrigin, MigrationReport};
+pub use migration::{FontMap, FontTarget, MigrationOrigin, MigrationReport, StockMapping};
 pub use thermal::{
     Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplResident,
 };
@@ -236,11 +236,27 @@ pub fn import(
     bytes: &[u8],
     options: &ImportOptions,
 ) -> Result<Imported, FormatError> {
+    import_with_font_map(format, bytes, options, &FontMap::new())
+}
+
+/// Import an editable layout with explicit source font substitutions.
+pub fn import_with_font_map(
+    format: InputFormat,
+    bytes: &[u8],
+    options: &ImportOptions,
+    fonts: &FontMap,
+) -> Result<Imported, FormatError> {
     if format == InputFormat::Btw {
         return Err(FormatError::BarTenderBinary);
     }
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(FormatError::InputTooLarge);
+    }
+    if !fonts.is_empty() && format != InputFormat::Glabels {
+        return Err(FormatError::Migration {
+            location: "font map".into(),
+            message: "Explicit font mapping is currently supported for gLabels layouts.".into(),
+        });
     }
     let imported = match format {
         InputFormat::Vellum => Imported {
@@ -257,7 +273,7 @@ pub fn import(
         InputFormat::Dymo
         | InputFormat::Brother
         | InputFormat::Glabels
-        | InputFormat::Nicelabel => vendor::import(format, bytes, options)?,
+        | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
         InputFormat::Btw => return Err(FormatError::BarTenderBinary),
     };
     imported.template.validate()?;

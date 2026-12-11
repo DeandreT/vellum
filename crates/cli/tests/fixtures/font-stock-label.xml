@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Glabels-document>
+  <Template description="Synthetic receiving label">
+    <Label-rectangle id="0" width="120mm" height="100mm">
+      <Markup-margin size="3mm"/>
+    </Label-rectangle>
+  </Template>
+  <Objects id="0">
+    <Object-text id="caption" x="10mm" y="12mm" w="80mm" h="11mm"
+                 font_family="Legacy Warehouse Sans" font_size="16pt">RECEIVING 000042</Object-text>
+    <Object-barcode id="symbol" x="10mm" y="36mm" w="76mm" h="22mm"
+                    style="Code39" module_width="0.5mm" data="000042" text="True"/>
+  </Objects>
+</Glabels-document>

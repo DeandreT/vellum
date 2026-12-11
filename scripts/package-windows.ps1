@@ -33,9 +33,11 @@ try {
         cargo test --locked --release --workspace --exclude web --target $target
     }
     cargo build --locked --release -p cli -p desktop --target $target
+    cargo build --locked --release --manifest-path integrations/Cargo.toml `
+        --bin vellum-integrations --target $target --target-dir target
 
     $stage = New-Item -ItemType Directory -Path (Join-Path $temp.FullName 'stage')
-    foreach ($exe in 'vellum.exe', 'vellum-desktop.exe') {
+    foreach ($exe in 'vellum.exe', 'vellum-desktop.exe', 'vellum-integrations.exe') {
         $binary = Join-Path "target\$target\release" $exe
         $headers = llvm-readobj --file-headers --coff-imports $binary
         if (-not ($headers -match 'Machine: IMAGE_FILE_MACHINE_AMD64')) {
@@ -65,7 +67,10 @@ try {
         Copy-Item -LiteralPath PRINTING.md -Destination $stage.FullName
     }
     Copy-Item examples -Destination $stage.FullName -Recurse
-    bash scripts/package-licenses.sh (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES') $target cli desktop
+    $integrationDocs = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'integrations')
+    Copy-Item integrations/README.md, integrations/fixtures -Destination $integrationDocs.FullName -Recurse
+    bash scripts/package-licenses.sh (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES') `
+        $target cli desktop integrations/Cargo.toml
 
     $zip = Join-Path $output.FullName "vellum-v$version-windows-x86_64.zip"
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage.FullName, $zip)
@@ -74,7 +79,8 @@ try {
 
     Push-Location $expanded
     try {
-        foreach ($file in 'vellum-desktop.exe', 'LICENSE', 'README.md', 'RELEASING.md', 'ARCHITECTURE.md',
+        foreach ($file in 'vellum-desktop.exe', 'vellum-integrations.exe', 'LICENSE', 'README.md', 'RELEASING.md', 'ARCHITECTURE.md',
+            'integrations\README.md', 'integrations\fixtures\wms-cartons.mapping.json',
             'THIRD-PARTY-NOTICES\LICENSES.txt', 'THIRD-PARTY-NOTICES\rust-standard-library\COPYRIGHT-library.html') {
             if ((Get-Item -LiteralPath $file).Length -eq 0) {
                 throw "Empty release file: $file"
@@ -116,6 +122,19 @@ try {
             throw 'The extracted CLI dry run did not match the compiled carton.'
         }
         Write-Host "Windows x64 ZIP: vellum $version compiled and dry-ran the 544-byte 203 dpi carton ($hash)."
+        $sqliteNotices = Get-ChildItem -Path 'THIRD-PARTY-NOTICES\libsqlite3-sys-*\SQLITE-NOTICE.txt' -File
+        if (-not ($sqliteNotices | Select-String -SimpleMatch 'The author disclaims copyright')) {
+            throw 'The packaged integration client is missing the bundled SQLite notice.'
+        }
+        $rootLicenses = Get-ChildItem -Path 'THIRD-PARTY-NOTICES\webpki-roots-*\LICENSE' -File
+        if (-not ($rootLicenses | Select-String -SimpleMatch 'Community Data License Agreement')) {
+            throw 'The packaged integration client is missing the bundled root certificate license.'
+        }
+        if (Test-Path Env:VELLUM_FIXTURE_PUBLICATION) {
+            throw 'Release smoke tests require the synthetic integration fixture.'
+        }
+        python -X utf8 "$PSScriptRoot/../integrations/tests/wms_contract.py" `
+            (Join-Path $expanded 'vellum-integrations.exe')
         $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host "Windows x64 ZIP SHA-256: $zipHash"
     }

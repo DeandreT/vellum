@@ -9,7 +9,8 @@ use std::collections::{BTreeSet, VecDeque};
 use expr::{BindingError, Bindings};
 use formats::{CompileOptions, Compiled, Diagnostic, FormatError, Imported, OutputFormat};
 use ir::{
-    Bounds, Content, Element, Invalid, Length, Point, Record, SheetPreset, Template, Value, Variable,
+    Bounds, Content, Element, Invalid, Length, Point, Record, SheetPreset, Template, Value,
+    Variable,
 };
 use thiserror::Error;
 

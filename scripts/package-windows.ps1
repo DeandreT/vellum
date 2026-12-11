@@ -70,6 +70,16 @@ try {
         if ((Get-Content README.md -Raw).Contains('(PILOT.md)')) {
             Get-Item -LiteralPath PILOT.md | Out-Null
         }
+        # The GPUI import of TaskDialogIndirect requires Common Controls v6 at load time.
+        $mt = Join-Path (Split-Path -Parent $env:GPUI_FXC_PATH) 'mt.exe'
+        $manifestPath = Join-Path $temp.FullName 'desktop.manifest'
+        & $mt '-nologo' '-inputresource:vellum-desktop.exe;#1' "-out:$manifestPath"
+        [xml]$manifest = Get-Content -LiteralPath $manifestPath -Raw
+        $controls = $manifest.SelectSingleNode('//*[local-name()="dependentAssembly"]/*[@name="Microsoft.Windows.Common-Controls" and @version="6.0.0.0"]')
+        if (-not $controls) {
+            throw 'The packaged desktop must embed a Common Controls v6 manifest.'
+        }
+        Write-Host 'Windows desktop manifest: Common Controls v6'
         if ((.\vellum.exe --version) -cne "vellum $version") {
             throw "The extracted CLI did not report version $version."
         }

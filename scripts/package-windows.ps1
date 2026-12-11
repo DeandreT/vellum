@@ -61,6 +61,9 @@ try {
     if (Test-Path -LiteralPath PILOT.md) {
         Copy-Item PILOT.md -Destination $stage.FullName
     }
+    if (Test-Path -LiteralPath PRINTING.md -PathType Leaf) {
+        Copy-Item -LiteralPath PRINTING.md -Destination $stage.FullName
+    }
     Copy-Item examples -Destination $stage.FullName -Recurse
     bash scripts/package-licenses.sh (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES') $target cli desktop
 
@@ -77,8 +80,14 @@ try {
                 throw "Empty release file: $file"
             }
         }
-        if ((Get-Content README.md -Raw).Contains('(PILOT.md)')) {
+        $readme = Get-Content README.md -Raw
+        if ($readme.Contains('(PILOT.md)')) {
             Get-Item -LiteralPath PILOT.md | Out-Null
+        }
+        if ($readme.Contains('(PRINTING.md)') -and
+            (-not (Test-Path -LiteralPath PRINTING.md -PathType Leaf) -or
+             (Get-Item -LiteralPath PRINTING.md).Length -eq 0)) {
+            throw 'The packaged README links to a missing or empty PRINTING.md.'
         }
         # The GPUI import of TaskDialogIndirect requires Common Controls v6 at load time.
         $manifestPath = Join-Path $temp.FullName 'desktop.manifest'

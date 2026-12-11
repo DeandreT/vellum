@@ -80,7 +80,9 @@ the version you want. Keep them together under `downloads/1.0.0` for the
 example below. Use `scripts/verify-release-asset.sh` from a reviewed Vellum
 source checkout. The install resolves the version tag to its source commit,
 verifies private copies against that ref and commit, then extracts and
-activates the verified native and web archives together.
+activates the verified native and web archives together. The signed manifest
+may also list other platforms; this installer checks the two tarballs it
+stages.
 
 Define these helpers in Bash:
 
@@ -117,7 +119,16 @@ stage_version() (
         cp "$downloads/$version/$asset" "$downloads/$version/$asset.sigstore.json" . &&
             bash "$verifier" "$asset" "refs/tags/v$version" "$sha" || exit 1
     done
-    sha256sum --strict --check SHA256SUMS &&
+    awk -v native="$native" -v web="$web" '
+        NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-f]/ ||
+            $2 !~ /^[A-Za-z0-9._-]+$/ || $0 != ($1 "  " $2) { exit 1 }
+        $2 == native || $2 == web { seen[$2]++; print }
+        END { if (seen[native] != 1 || seen[web] != 1) exit 1 }
+    ' SHA256SUMS > staged.sha256 || {
+        printf 'Invalid checksum manifest: expected one canonical entry for each tarball.\n' >&2
+        exit 1
+    }
+    sha256sum --strict --check staged.sha256 &&
         tar -xzf "$native" -C "$stage/release/native" &&
         tar -xzf "$web" -C "$stage/release/web" &&
         test "$("$stage/release/native/vellum" --version)" = "vellum $version" &&

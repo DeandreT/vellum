@@ -11,6 +11,7 @@ param runtimeIdentity string
 param runtimeClientId string
 param dbSecretUri string
 param dbSecretVersion string
+param postgresHost string
 param dbAuth string
 param blobUrl string
 param queueUrl string
@@ -74,6 +75,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
         env: concat([
           { name: 'VELLUM_MODE', value: 'azure' }
           { name: 'DATABASE_URL', secretRef: 'database-url' }
+          { name: 'VELLUM_EXPECTED_DATABASE_HOST', value: postgresHost }
           { name: 'AZURE_CLIENT_ID', value: runtimeClientId }
           { name: 'VELLUM_BLOB_URL', value: blobUrl }
           { name: 'VELLUM_QUEUE_URL', value: queueUrl }

@@ -2,6 +2,9 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 schema=${1:-}
+ops_image=${2:-}
+runtime=("${@:3}")
+if (( ${#runtime[@]} == 0 )); then runtime=(docker); fi
 pg_bin=$(pg_config --bindir)
 export PATH="$pg_bin:$PATH"
 temp=$(mktemp -d)
@@ -11,7 +14,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-initdb -D "$temp/data" --no-locale --auth-local=trust --auth-host=trust >/dev/null
+owner_password=$(openssl rand -hex 32)
+fence_password=$(openssl rand -hex 32)
+agent_password=$(openssl rand -hex 32)
+printf '%s\n' "$owner_password" > "$temp/pw"
+initdb -D "$temp/data" --no-locale --auth-local=trust --auth-host=scram-sha-256 --pwfile="$temp/pw" >/dev/null
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
   -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' \
   -keyout "$temp/data/server.key" -out "$temp/data/server.crt" 2>/dev/null
@@ -29,6 +36,7 @@ pg_ctl -D "$temp/data" -l "$temp/postgres.log" \
 export PGHOST=localhost PGHOSTADDR=127.0.0.1 PGUSER
 PGUSER=$(id -un)
 export PGSSLROOTCERT="$temp/data/server.crt" PGSSLMODE=verify-full
+export PGPASSWORD="$owner_password"
 createdb vellum
 export PGDATABASE=vellum
 
@@ -48,8 +56,21 @@ fi
 
 psql -Xq -v ON_ERROR_STOP=1 -c 'CREATE ROLE fixture_fence LOGIN' -c 'CREATE ROLE fixture_agent LOGIN' \
   -c 'GRANT SELECT ON print_grants TO fixture_agent'
+psql -Xq -v ON_ERROR_STOP=1 -v fence_password="$fence_password" -v agent_password="$agent_password" <<'SQL'
+ALTER ROLE fixture_fence PASSWORD :'fence_password';
+ALTER ROLE fixture_agent PASSWORD :'agent_password';
+SQL
 psql -Xq -v ON_ERROR_STOP=1 -v fence_role=fixture_fence -f "$root/infra/print-fence-grants.sql"
-fence() { PGUSER=fixture_fence bash "$root/infra/print-fence.sh" "$@"; }
+fence() {
+  if [[ -n $ops_image ]]; then
+    PGUSER=fixture_fence PGPASSWORD="$fence_password" "${runtime[@]}" run --rm --network host \
+      -e PGHOST -e PGHOSTADDR -e PGPORT -e PGUSER -e PGPASSWORD \
+      -e PGSSLROOTCERT=/run/vellum-test-ca.crt -v "$PGSSLROOTCERT:/run/vellum-test-ca.crt:ro" \
+      --entrypoint /bin/bash "$ops_image" /app/print-fence.sh "$@"
+  else
+    PGUSER=fixture_fence PGPASSWORD="$fence_password" bash "$root/infra/print-fence.sh" "$@"
+  fi
+}
 expect_failure() {
   if "$@" >/dev/null 2>&1; then
     printf 'Unexpected success: %s\n' "$*" >&2
@@ -59,8 +80,11 @@ expect_failure() {
 fence status | jq -e --arg epoch "$seed" '.epoch == $epoch and .enabled == false'
 expect_failure env PGHOST=wrong-host.invalid bash "$root/infra/print-fence.sh" status
 expect_failure fence open "$seed"
-expect_failure env PGUSER=fixture_agent psql -Xq -v ON_ERROR_STOP=1 -c 'UPDATE print_grants SET enabled = true'
-expect_failure env PGUSER=fixture_fence psql -Xq -v ON_ERROR_STOP=1 -c 'DELETE FROM print_grants'
+[[ $(PGUSER=fixture_agent PGPASSWORD="$agent_password" psql -XqAt -v ON_ERROR_STOP=1 -c 'SELECT enabled FROM print_grants') == f ]]
+expect_failure env PGUSER=fixture_agent PGPASSWORD="$agent_password" psql -Xq -v ON_ERROR_STOP=1 \
+  -c 'UPDATE print_grants SET enabled = true'
+expect_failure env PGUSER=fixture_fence PGPASSWORD="$fence_password" psql -Xq -v ON_ERROR_STOP=1 \
+  -c 'DELETE FROM print_grants'
 fence rotate "$seed" "$old" | jq -e --arg epoch "$old" '.epoch == $epoch and .enabled == false'
 fence open "$old" | jq -e '.enabled == true'
 expect_failure fence rotate "$old" "$next"

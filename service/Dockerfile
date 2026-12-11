@@ -26,6 +26,7 @@ COPY --from=source /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certific
 COPY --from=service /out/vellum-service /usr/local/bin/vellum-service
 COPY --from=web /out/studio /app/studio
 COPY LICENSE /app/LICENSE
+COPY --chmod=0755 infra/service-entrypoint.sh /usr/local/bin/vellum-entrypoint
 USER 65532:65532
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/vellum-service"]
+ENTRYPOINT ["/usr/local/bin/vellum-entrypoint"]

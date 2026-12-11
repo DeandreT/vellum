@@ -5,6 +5,7 @@ param image string
 param registryServer string
 param dbSecretVersion string
 param dbAuth string
+param postgresHost string
 param blobUrl string
 param queueUrl string
 
@@ -58,6 +59,7 @@ resource recovery 'Microsoft.App/jobs@2025-01-01' = {
         env: concat([
           { name: 'VELLUM_MODE', value: 'azure' }
           { name: 'DATABASE_URL', secretRef: 'database-url' }
+          { name: 'VELLUM_EXPECTED_DATABASE_HOST', value: postgresHost }
           { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
           { name: 'VELLUM_BLOB_URL', value: blobUrl }
           { name: 'VELLUM_QUEUE_URL', value: queueUrl }

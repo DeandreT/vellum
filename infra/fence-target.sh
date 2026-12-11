@@ -44,12 +44,13 @@ case "$operation" in
       revision=$(jq -er '.properties.latestReadyRevisionName | strings | select(length > 0)' <<< "$app")
       runtime=$(az containerapp revision show -g "$GROUP" -n "$VELLUM_NAME-$role" \
         --revision "$revision" --only-show-errors -o json)
-      jq -e --arg role "$role" --arg image "$expected_image" --arg epoch "$CLAIM_EPOCH" '
+      jq -e --arg role "$role" --arg image "$expected_image" --arg epoch "$CLAIM_EPOCH" --arg host "$PGHOST" '
         .properties.active and
         (if $role == "worker" then .properties.runningState == "Running" and .properties.replicas >= 1
          else .properties.healthState == "Healthy" end) and
         any(.properties.template.containers[]; .name == "vellum" and .image == $image and
           .args == [$role] and
+          any(.env[]; .name == "VELLUM_EXPECTED_DATABASE_HOST" and .value == $host) and
           ($role != "agent" or any(.env[]; .name == "VELLUM_CLAIM_EPOCH" and .value == $epoch)))
       ' <<< "$runtime" >/dev/null || fail "Unqualified $role revision."
       if [[ $role == api ]]; then

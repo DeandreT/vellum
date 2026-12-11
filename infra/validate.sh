@@ -17,4 +17,15 @@ python3 infra/test-contract.py "$temp"
 actionlint .github/workflows/azure-*.yml
 for script in infra/*.sh; do bash -n "$script"; done
 if command -v shellcheck >/dev/null; then shellcheck -x infra/*.sh; fi
+expect_db_rejection() {
+  if VELLUM_MODE=azure VELLUM_EXPECTED_DATABASE_HOST=isolated.postgres.database.azure.com \
+      DATABASE_URL="$1" bash infra/service-entrypoint.sh migrate >"$temp/guard" 2>&1; then
+    return 1
+  fi
+  grep -q 'does not match the approved Vellum database endpoint' "$temp/guard"
+}
+expect_db_rejection 'postgresql://fixture@source.postgres.database.azure.com/vellum'
+expect_db_rejection 'postgresql://fixture@source.postgres.database.azure.com?application_name=@isolated.postgres.database.azure.com/vellum'
+expect_db_rejection 'postgresql://fixture@isolated.postgres.database.azure.com/vellum?%68ost=source.postgres.database.azure.com'
+bash infra/test-teardown.sh
 bash infra/test-print-fence.sh "${1:-}"

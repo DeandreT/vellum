@@ -11,6 +11,7 @@ param expiresOn string
 @maxLength(71)
 param imageDigest string
 param registryServer string
+param postgresHost string
 @minLength(36)
 @maxLength(36)
 param entraTenant string
@@ -79,6 +80,7 @@ module apps './modules/runtime.bicep' = [for (role, i) in take(roles, 3): if (ph
     runtimeClientId: identity[i].properties.clientId
     dbSecretUri: '${vault.properties.vaultUri}secrets/db-${role}/${dbSecretVersions[role]}'
     dbSecretVersion: dbSecretVersions[role]
+    postgresHost: postgresHost
     dbAuth: isPasswordSandbox ? '' : 'managed-identity'
     blobUrl: '${storage.properties.primaryEndpoints.blob}artifacts'
     queueUrl: '${storage.properties.primaryEndpoints.queue}jobs'
@@ -132,6 +134,7 @@ resource migration 'Microsoft.App/jobs@2025-01-01' = if (phase == 'migration') {
         env: concat([
           { name: 'VELLUM_MODE', value: 'azure' }
           { name: 'DATABASE_URL', secretRef: 'database-url' }
+          { name: 'VELLUM_EXPECTED_DATABASE_HOST', value: postgresHost }
           { name: 'AZURE_CLIENT_ID', value: identity[3].properties.clientId }
         ], isPasswordSandbox ? [] : [{ name: 'VELLUM_DB_AUTH', value: 'managed-identity' }])
       }]

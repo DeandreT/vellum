@@ -16,12 +16,17 @@ jq -e '
 ' <<< "$DB_SECRET_VERSIONS" >/dev/null || fail 'Each database role requires a pinned Key Vault secret version.'
 
 postgres_mode=$(foundation_output postgresMode)
+postgres_host=$(foundation_output postgresHost)
 [[ $postgres_mode == new || $postgres_mode == recovered ]] || fail 'The foundation has no active database.'
+[[ $postgres_host =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]] || fail 'Invalid foundation database hostname.'
 if [[ $postgres_mode == recovered && $command != what-if ]]; then
   [[ $command == rollout ]] || fail 'Recovered databases must not be bootstrapped as empty.'
-  jq -e --arg instance "$INSTANCE" --arg host "$(foundation_output postgresHost)" '
+  jq -e --arg instance "$INSTANCE" --arg host "$postgres_host" \
+    --arg closed "${EXPECTED_EPOCH:-}" --arg next "$CLAIM_EPOCH" --arg uuid "$uuid" '
     .instance == $instance and .restoredHost == $host and
     (.referencesSha256 | strings | test("^[a-f0-9]{64}$")) and
+    (.sourceEpoch | strings | test($uuid)) and .sourceEpoch != $closed and .sourceEpoch != $next and
+    .closedEpoch == $closed and ($closed | test($uuid)) and
     .journalsReconciled == true and .readinessReconciled == true and
     .sourceFenceClosed == true and .previousQueuesIsolated == true
   ' <<< "${RECOVERY_APPROVAL:?Protected restore attach evidence is required}" >/dev/null ||
@@ -54,6 +59,7 @@ params=(
   "name=$VELLUM_NAME" "location=$REGION" "stage=$STAGE" "instanceId=$INSTANCE"
   "owner=$OWNER" "expiresOn=$EXPIRES" "imageDigest=$IMAGE_DIGEST"
   "registryServer=$SERVER"
+  "postgresHost=$postgres_host"
   "entraTenant=$AZURE_TENANT_ID" "entraAudience=$ENTRA_AUDIENCE"
   "claimEpoch=$CLAIM_EPOCH" "dbSecretVersions=$DB_SECRET_VERSIONS"
   "stableApiRevision=$stable" "apiCanaryPercent=0"

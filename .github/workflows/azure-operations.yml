@@ -143,6 +143,7 @@ jobs:
       REGION: ${{ vars.VELLUM_REGION }}
       INSTANCE: ${{ vars.VELLUM_INSTANCE }}
       CONFIRM_INSTANCE: ${{ inputs.epoch }}
+      APPROVED_ACR_ID: ${{ vars.VELLUM_ACR_RESOURCE_ID }}
       TEARDOWN_REASON: ${{ inputs.operation == 'teardown-failed' && 'failed' || 'expired' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

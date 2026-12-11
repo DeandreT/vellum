@@ -55,7 +55,7 @@ assert runtime["variables"]["health"]["httpGet"]["path"] == "/healthz"
 assert app["configuration"]["identitySettings"][0]["lifecycle"] == "None"
 container = app["template"]["containers"][0]
 for name in (
-    "VELLUM_MODE", "DATABASE_URL", "AZURE_CLIENT_ID", "VELLUM_BLOB_URL",
+    "VELLUM_MODE", "DATABASE_URL", "VELLUM_EXPECTED_DATABASE_HOST", "AZURE_CLIENT_ID", "VELLUM_BLOB_URL",
     "VELLUM_QUEUE_URL", "VELLUM_LISTEN", "VELLUM_ENTRA_TENANT",
     "VELLUM_ENTRA_AUDIENCE", "VELLUM_CLAIM_EPOCH", "VELLUM_STUDIO_DIST",
 ):

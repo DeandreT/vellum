@@ -10,25 +10,37 @@ if [[ ${TEARDOWN_REASON:-} != failed ]]; then
   (( $(date -u -d "$EXPIRES" +%s) <= $(date +%s) )) || fail 'Sandbox TTL has not elapsed.'
 fi
 
-# The central ACR is in a different custody group. Remove only this sandbox's
-# outside assignment while the managed identity still exists for comparison.
-deployment=$(az deployment group list -g "$GROUP" --only-show-errors \
-  --query "[?name=='vellum-foundation'].properties.outputs | [0]" -o json)
-assignment=$(jq -r '.pullAssignmentId.value // empty' <<< "$deployment")
-if [[ -n $assignment ]]; then
-  registry_target
-  scope=${assignment%/providers/Microsoft.Authorization/roleAssignments/*}
-  [[ ${scope,,} == "/subscriptions/$REGISTRY_SUB/resourcegroups/"*"/providers/microsoft.containerregistry/registries/$REGISTRY" &&
-    $scope != "$assignment" ]] || fail 'The retained assignment is not scoped to the expected ACR.'
-  principal=$(az identity show -g "$GROUP" -n "$VELLUM_NAME-pull" --query principalId -o tsv --only-show-errors)
-  matches=$(az role assignment list --subscription "$REGISTRY_SUB" --scope "$scope" --only-show-errors -o json |
-    jq -c --arg id "$assignment" '[.[] | select((.id | ascii_downcase) == ($id | ascii_downcase))]')
-  if [[ $matches != '[]' ]]; then
-    jq -e --arg principal "$principal" '
-     length == 1 and .[0].principalId == $principal and
-     (.[0].roleDefinitionId | endswith("/7f951dda-4ed3-4680-a7ca-43fe172d538d"))
-    ' <<< "$matches" >/dev/null || fail 'The external assignment is not this sandbox pull identity.'
-    az role assignment delete --ids "$assignment" --subscription "$REGISTRY_SUB" --only-show-errors
+# The identity can exist even when the foundation deployment did not finish.
+# Find only its own AcrPull role at the separately approved central ACR.
+pull=$(az identity list -g "$GROUP" --only-show-errors -o json |
+  jq -c --arg name "$VELLUM_NAME-pull" '[.[] | select(.name == $name)]')
+if [[ $pull != '[]' ]]; then
+  principal=$(jq -er --arg instance "$INSTANCE" '
+    select(length == 1 and .[0].tags.project == "vellum" and .[0].tags.stage == "sandbox" and
+      .[0].tags.instanceId == $instance) | .[0].principalId
+  ' <<< "$pull") || fail 'The managed identity does not match the sandbox custody tags.'
+  : "${APPROVED_ACR_ID:?Set the exact shared ACR resource ID in the protected teardown environment}"
+  scope=${APPROVED_ACR_ID,,}
+  [[ $principal =~ $uuid &&
+    $scope =~ ^/subscriptions/([a-f0-9-]{36})/resourcegroups/[^/]+/providers/microsoft.containerregistry/registries/[a-z0-9]{5,50}$ ]] ||
+    fail 'Invalid external pull identity or registry scope.'
+  registry_sub=${BASH_REMATCH[1]}
+  az resource show --ids "$APPROVED_ACR_ID" --only-show-errors -o json |
+    jq -e --arg scope "$scope" --arg region "$REGION" '
+      (.id | ascii_downcase) == $scope and .location == $region and
+      .tags.project == "vellum" and .tags.stage == "registry"
+    ' >/dev/null || fail 'The shared registry does not match the independent scope and custody record.'
+  assignments=$(az role assignment list --subscription "$registry_sub" --scope "$APPROVED_ACR_ID" \
+    --assignee-object-id "$principal" --only-show-errors -o json |
+    jq -r --arg principal "$principal" --arg scope "$scope" '
+      .[] | select(.principalId == $principal and (.scope | ascii_downcase) == $scope and
+        (.roleDefinitionId | ascii_downcase |
+          endswith("/microsoft.authorization/roledefinitions/7f951dda-4ed3-4680-a7ca-43fe172d538d"))) | .id
+    ')
+  if [[ -n $assignments ]]; then
+    [[ $assignments != *$'\n'* && ${assignments,,} == "$scope/providers/microsoft.authorization/roleassignments/"* ]] ||
+      fail 'The ACR assignment is ambiguous.'
+    az role assignment delete --ids "$assignments" --subscription "$registry_sub" --only-show-errors
   fi
 fi
 az group delete --name "$GROUP" --yes --only-show-errors

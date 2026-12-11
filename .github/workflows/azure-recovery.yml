@@ -60,6 +60,7 @@ jobs:
       REGION: ${{ vars.VELLUM_REGION }}
       INSTANCE: ${{ vars.VELLUM_INSTANCE }}
       DB_SECRET_VERSION: ${{ vars.VELLUM_RECOVERY_SECRET_VERSION }}
+      RESTORE_SOURCE_EPOCH: ${{ vars.VELLUM_RESTORE_SOURCE_EPOCH }}
       STAGE: ${{ inputs.stage }}
       IMAGE_DIGEST: ${{ inputs.image_digest }}
       SOURCE_COMMIT: ${{ inputs.source_commit }}

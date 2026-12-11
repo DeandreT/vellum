@@ -35,9 +35,11 @@ Mark identifiers such as SSCCs, lot codes and GTINs as `text` to retain leading
 zeros. `integer`, `decimal`, `boolean` and ISO calendar `date` are available
 through Vellum's typed record. The jobs API currently accepts exactly one label
 per submission; rows asking for any other count are reported without submission.
-The file format is UTF-8 CSV with one physical line per record (up to 64 KiB),
-including the header. Quoted commas and doubled quotes work; embedded line
-breaks are unsupported so an unterminated quote cannot swallow later records.
+The file format is UTF-8 CSV, with one physical line per record (up to 64 KiB),
+including the header. Quoted commas and doubled quotes work. A quoted field
+with line breaks is rejected as a single record; its continuation lines are
+never submitted. `row` is the physical record start after the header. An
+unclosed quoted field leaves the rest of the file ambiguous and unsubmitted.
 
 For unattended file delivery, stage each complete file under a temporary name
 and rename it atomically into the scheduler's intake location. Invoke the CLI
@@ -53,7 +55,8 @@ or report-writing failure. Filter `invalid_record` and `rejected` reports for
 review and correction. Keep `unconfirmed` input with its mapping and retry
 the same source item, payload and service actor. Short transient faults are
 retried automatically with the same idempotency key; long service-directed
-delays are left to the scheduler. A disconnected response may already have
+delays are left to the scheduler in `retry_after_seconds` when supplied.
+A disconnected response may already have
 created a job. A resubmitted file safely replays admitted rows under the same
 service actor; a changed payload for an admitted item returns `409`.
 

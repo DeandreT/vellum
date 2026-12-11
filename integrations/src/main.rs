@@ -15,7 +15,7 @@ use vellum_integrations::{Client, Mapping, submit_csv};
 #[derive(Parser)]
 #[command(about = "Submit production input through Vellum's jobs API")]
 struct Options {
-    #[arg(long, env = "VELLUM_URL")]
+    #[arg(long, env = "VELLUM_URL", hide_env_values = true)]
     url: String,
     #[command(subcommand)]
     command: Command,

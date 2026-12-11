@@ -97,6 +97,14 @@ impl ClientError {
         }
     }
 
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Http { retry_after, .. } => *retry_after,
+            Self::AfterRetry(error) => error.retry_after(),
+            _ => None,
+        }
+    }
+
     fn after_attempts(self, attempts: usize) -> Self {
         if attempts > 1 && !self.can_retry() {
             Self::AfterRetry(Box::new(self))
@@ -106,13 +114,8 @@ impl ClientError {
     }
 
     fn retry_delay(&self, fallback: Duration) -> Option<Duration> {
-        match self {
-            Self::Http {
-                retry_after: Some(delay),
-                ..
-            } if self.can_retry() => (*delay <= MAX_RETRY_DELAY).then_some(*delay),
-            _ => self.can_retry().then_some(fallback),
-        }
+        let delay = self.retry_after().unwrap_or(fallback);
+        (self.can_retry() && delay <= MAX_RETRY_DELAY).then_some(delay)
     }
 }
 

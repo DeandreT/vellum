@@ -52,6 +52,8 @@ pub enum Outcome {
     },
     Unconfirmed {
         http_status: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_after_seconds: Option<u64>,
         error: String,
     },
 }
@@ -65,9 +67,11 @@ pub fn submit_csv(
 ) -> Result<bool, BatchError> {
     let mut input = io::BufReader::new(input);
     let mut line = Vec::new();
-    read_line(&mut input, &mut line)?;
-    let headers =
-        decode(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line)).map_err(BatchError::Header)?;
+    let Some(quotes) = read_line(&mut input, &mut line, false, true)? else {
+        return Err(BatchError::Header("empty CSV file"));
+    };
+    let header = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+    let headers = decode(header, &quotes).map_err(BatchError::Header)?;
     mapping.check_columns(headers.iter())?;
     let index: BTreeMap<_, _> = headers
         .iter()
@@ -77,9 +81,15 @@ pub fn submit_csv(
     let mut all_admitted = true;
 
     let mut row = 0;
-    while read_line(&mut input, &mut line)? {
+    let mut continuation = false;
+    while let Some(quotes) = read_line(&mut input, &mut line, continuation, false)? {
         row += 1;
-        let record = decode(&line);
+        let interior = continuation;
+        continuation = quotes.is_open();
+        if interior {
+            continue;
+        }
+        let record = decode(&line, &quotes);
         let get = |name: &str| {
             let record = record.as_ref().ok()?;
             record.get(*index.get(name)?)
@@ -117,20 +127,56 @@ pub fn submit_csv(
     Ok(all_admitted)
 }
 
-fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+fn read_line(
+    input: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    continuation: bool,
+    header: bool,
+) -> io::Result<Option<Quoting>> {
     line.clear();
     input
         .take((MAX_ROW_BYTES + 1) as u64)
         .read_until(b'\n', line)?;
-    if line.len() > MAX_ROW_BYTES && !line.ends_with(b"\n") {
-        input.skip_until(b'\n')?;
+    if line.is_empty() {
+        return Ok(None);
     }
-    Ok(!line.is_empty())
+
+    let mut quotes = Quoting {
+        position: if continuation {
+            FieldPosition::Quoted
+        } else {
+            FieldPosition::Start
+        },
+        malformed: false,
+    };
+    let scan = if header {
+        line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)
+    } else {
+        line
+    };
+    quotes.scan(scan.strip_suffix(b"\n").unwrap_or(scan));
+
+    if line.len() > MAX_ROW_BYTES && !line.ends_with(b"\n") {
+        // Drain the remainder without allocating it. Even an over-size line
+        // can start or end a quoted field that continues across later lines.
+        loop {
+            let buffered = input.fill_buf()?;
+            if buffered.is_empty() {
+                break;
+            }
+            let end = buffered.iter().position(|byte| *byte == b'\n');
+            let consumed = end.map_or(buffered.len(), |end| end + 1);
+            quotes.scan(&buffered[..end.unwrap_or(consumed)]);
+            input.consume(consumed);
+            if end.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(Some(quotes))
 }
 
-// One physical record per line lets a damaged quoted record fail on its own.
-// Validate quoting before handing the field decoding to the CSV parser.
-fn decode(line: &[u8]) -> Result<StringRecord, &'static str> {
+fn decode(line: &[u8], quotes: &Quoting) -> Result<StringRecord, &'static str> {
     if line.len() > MAX_ROW_BYTES {
         return Err("CSV line exceeds 64 KiB");
     }
@@ -139,7 +185,7 @@ fn decode(line: &[u8]) -> Result<StringRecord, &'static str> {
     }
     let body = line.strip_suffix(b"\n").unwrap_or(line);
     let body = body.strip_suffix(b"\r").unwrap_or(body);
-    if body.contains(&b'\r') || !valid_quoting(body) {
+    if body.contains(&b'\r') || quotes.malformed || quotes.is_open() {
         return Err("invalid CSV quoting or embedded line break");
     }
     let mut reader = csv::ReaderBuilder::new()
@@ -152,28 +198,41 @@ fn decode(line: &[u8]) -> Result<StringRecord, &'static str> {
         .map_err(|_| "CSV line is not UTF-8")
 }
 
-fn valid_quoting(mut field: &[u8]) -> bool {
-    loop {
-        if let Some(quoted) = field.strip_prefix(b"\"") {
-            field = quoted;
-            loop {
-                let Some(end) = field.iter().position(|byte| *byte == b'"') else {
-                    return false;
-                };
-                field = &field[end + 1..];
-                let Some(escaped) = field.strip_prefix(b"\"") else {
-                    break;
-                };
-                field = escaped;
-            }
-        } else {
-            let end = field.iter().position(|byte| matches!(byte, b',' | b'"'));
-            field = end.map_or(&[][..], |end| &field[end..]);
+#[derive(Clone, Copy)]
+enum FieldPosition {
+    Start,
+    Bare,
+    Quoted,
+    AfterQuote,
+}
+
+struct Quoting {
+    position: FieldPosition,
+    malformed: bool,
+}
+
+impl Quoting {
+    fn is_open(&self) -> bool {
+        matches!(self.position, FieldPosition::Quoted)
+    }
+
+    // Only find record boundaries; the CSV parser decodes the actual fields.
+    fn scan(&mut self, bytes: &[u8]) {
+        use FieldPosition::*;
+        for &byte in bytes {
+            self.position = match (self.position, byte) {
+                (position, b'\r') => position,
+                (Start | AfterQuote, b'"') => Quoted,
+                (Quoted, b'"') => AfterQuote,
+                (Quoted, _) => Quoted,
+                (_, b',') => Start,
+                (Bare, b'"') | (AfterQuote, _) => {
+                    self.malformed = true;
+                    Bare
+                }
+                (Start | Bare, _) => Bare,
+            };
         }
-        let Some(next) = field.strip_prefix(b",") else {
-            return field.is_empty();
-        };
-        field = next;
     }
 }
 
@@ -190,6 +249,11 @@ fn submit(client: &Client, mapping: &Mapping, job: crate::PreparedJob) -> Outcom
             }
             http_status => Outcome::Unconfirmed {
                 http_status,
+                retry_after_seconds: error.retry_after().map(|delay| {
+                    delay
+                        .as_secs()
+                        .saturating_add(u64::from(delay.subsec_nanos() != 0))
+                }),
                 error: error.to_string(),
             },
         },

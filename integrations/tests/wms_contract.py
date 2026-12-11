@@ -217,6 +217,7 @@ class Contract(CliTest):
         deferred = self.submit()
         self.assertEqual(deferred[0]["status"], "unconfirmed")
         self.assertEqual(deferred[0]["http_status"], 429)
+        self.assertEqual(deferred[0]["retry_after_seconds"], 120)
         self.assertEqual(deferred[2]["status"], "submitted")
         self.assertEqual(len(self.fixture.requests), 2)
         self.fixture.fail_first = True
@@ -259,13 +260,18 @@ class Contract(CliTest):
             source = Path(temporary) / "damaged.csv"
             source.write_bytes(b"\r\n".join([
                 b"\xef\xbb\xbf" + header,
-                b'"unterminated quote',
+                b'"multiline starts',
+                first.replace(b"000042", b"000046"),
+                b'ends",remaining,data,would,be,invalid,1',
                 first,
                 b"too,few,columns",
                 b"\xff,invalid,utf8,values,here,24,1",
-                b"oversized" * 8192,
+                b"oversized" * 8192 + b',"another multiline field',
+                first.replace(b"000042", b"000047"),
+                b'ends",remaining,data,would,be,invalid,1',
                 second.replace(b"Synthetic, West", b'Synthetic ""West"", DC'),
-                b"final,invalid,row",
+                b'"unterminated quote',
+                first.replace(b"000042", b"000048"),
             ]))
             results = self.submit(batch=source)
         self.assertEqual(
@@ -273,13 +279,23 @@ class Contract(CliTest):
             ["invalid_record", "submitted", "invalid_record", "invalid_record",
              "invalid_record", "submitted", "invalid_record"],
         )
-        self.assertEqual([row["row"] for row in results], list(range(1, 8)))
+        self.assertEqual([row["row"] for row in results], [1, 4, 5, 6, 7, 10, 11])
         self.assertIn("quoting", results[0]["error"])
         self.assertIn("UTF-8", results[3]["error"])
         self.assertIn("64 KiB", results[4]["error"])
+        self.assertEqual(len(self.fixture.jobs), 2)
         key = uuid.UUID(results[5]["idempotency_key"])
         request, _ = self.fixture.jobs[key]
         self.assertEqual(request["data"]["destination"]["value"], 'Synthetic "West", DC')
+
+    def test_help_does_not_print_service_url_from_environment(self):
+        env = {**self.env, "VELLUM_URL": "https://foo:synthetic-password@example.test"}
+        result = subprocess.run(
+            [str(BINARY), "--help"], env=env, capture_output=True, text=True, timeout=12
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("VELLUM_URL", result.stdout)
+        self.assertNotIn("synthetic-password", result.stdout + result.stderr)
 
 
 class ServiceContract(CliTest):

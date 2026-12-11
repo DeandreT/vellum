@@ -155,6 +155,10 @@ record of the run, not a load SLO.
 
 ## F08 · Hardware station and physical evidence
 
+Use the [print station sample and synthetic SSCC-96 pairs](../examples/print-qualification/README.md)
+as software inputs. Record printer/reader evidence separately when a station
+is available.
+
 Create a versioned hardware-profile appendix before candidate freeze. List the
 required profiles and variants for logistics carton, retail, small lab/item,
 manufacturing/asset, postal, sheet and RFID. Map Windows USB and Linux network

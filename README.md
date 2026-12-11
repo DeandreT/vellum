@@ -75,6 +75,9 @@ default); its receipt confirms a local stream write. `print --dry-run` reports t
 payload's byte count and SHA-256 without sending it.
 For configured queues, durable local submission and connected site agents, see
 [Managed printing](PRINTING.md).
+For SSCC-96 cartons, use [`vellum rfid prepare` and `vellum agent reconcile-rfid`](examples/print-qualification/README.md#f08-rfid-sscc96)
+to prepare an EPC payload from a bound label and compare independently supplied
+item observations offline.
 `inspect` and `import` accept both thermal source and vendor layout files;
 `import --strict` refuses any import with unsupported-feature diagnostics.
 Output files are written atomically without overwriting existing files.
@@ -83,6 +86,14 @@ Use `vellum inspect input --report` to see the recovered objects, their field
 references, and losses before converting. An editable layout can retain field
 bindings. A rendered capture can reconstruct objects or recover placed
 artwork, but has no live binding unless you supply an explicit token map.
+
+For SVG with linked images, pass `--asset-map assets.json` to `inspect`,
+`import`, or `import-batch`. Each key is the exact SVG image reference, and
+its value is a local PNG path relative to the map file. The drawing's
+references are never opened or fetched. Unmapped images block conversion.
+Mapped artwork is embedded as grayscale pixels, so the package renders
+without access to the SVG, map, or PNG. The report records the source PNG's
+digest; these objects have no recovered field bindings.
 
 For an external merge with supported text and barcode fields, pass
 `--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every

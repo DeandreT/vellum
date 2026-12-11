@@ -105,6 +105,28 @@ errors. For retried runs, retain the exact input snapshot and query in addition
 to the mapping. The test database is an actual SQLite database; the three
 upstream systems and the deployed label revision are represented by fixtures.
 
+## Submit a scheduled HTTP export
+
+Give the scheduler a complete CSV export endpoint and a private directory for
+retained source snapshots. Inject the endpoint's bearer token, if required,
+as `VELLUM_SOURCE_TOKEN`; the jobs API still uses the separate `VELLUM_TOKEN`.
+The source endpoint must use HTTPS outside the local fixture. It may be set
+through `VELLUM_SOURCE_URL` or passed as the command's final argument.
+
+```sh
+integrations/target/debug/vellum-integrations submit-http \
+  --mapping wms-cartons.v1.json --snapshot intake/shift-42.csv > shift-42-results.jsonl
+```
+
+The job client downloads the export over a nonredirecting GET. The source
+must return an uncompressed `200` response with one `Content-Length` of up
+to 64 MiB; chunked responses are unsupported. It verifies the received byte
+count and publishes the snapshot at the requested new path before submitting
+any row. An incomplete response stops the run without a snapshot or job
+request. An existing snapshot is preserved; use `submit-csv` with that
+retained file, mapping and service actor for safe replay. Use the scheduler's
+private intake directory and distinct snapshot path for each external batch.
+
 ## Run the local contract fixture
 
 ```sh

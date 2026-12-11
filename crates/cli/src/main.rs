@@ -1,6 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod migration;
+mod rfid;
 
 use std::{
     error::Error,
@@ -94,6 +95,8 @@ enum Command {
     Agent(managed::Agent),
     /// Inspect an explicit Linux CUPS server or control a journaled queue job.
     Queue(managed::Queue),
+    /// Prepare an offline RFID payload from a bound label.
+    Rfid(rfid::Rfid),
 }
 
 #[derive(Args)]
@@ -229,6 +232,7 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Agent(agent) => agent.run(),
         Command::Queue(queue) => queue.run(),
+        Command::Rfid(rfid) => rfid.run(),
     }
 }
 

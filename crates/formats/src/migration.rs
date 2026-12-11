@@ -8,6 +8,7 @@ use crate::{Diagnostic, FormatError, Imported, Severity};
 pub(crate) const EXTERNAL_MERGE: &str = "migration_external_merge";
 pub(crate) const REQUIRED_SYMBOL: &str = "migration_required_symbol";
 pub(crate) const COUNTER_STATE: &str = "migration_counter_state";
+pub(crate) const REQUIRED_ARTWORK: &str = "migration_required_artwork";
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,7 +47,7 @@ impl Imported {
         if let Some(diagnostic) = self.diagnostics.iter().find(|item| {
             matches!(
                 item.code.as_str(),
-                EXTERNAL_MERGE | REQUIRED_SYMBOL | COUNTER_STATE
+                EXTERNAL_MERGE | REQUIRED_SYMBOL | COUNTER_STATE | REQUIRED_ARTWORK
             )
         }) {
             return Err(FormatError::Migration {

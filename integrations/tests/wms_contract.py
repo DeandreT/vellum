@@ -24,6 +24,7 @@ BATCH = FIXTURE / "wms-cartons.csv"
 LOOKUP = FIXTURE / "carton-lookup.sql"
 LOOKUP_MAPPING = FIXTURE / "carton-lookup.mapping.json"
 TOKEN = "synthetic-integration-operator"
+SOURCE_TOKEN = "synthetic-feed-only"
 TENANT = "10000000-0000-4000-8000-000000000001"
 JOBS = f"/v1/tenants/{TENANT}/jobs"
 CARTON_SHA256 = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2"
@@ -38,9 +39,15 @@ class JobsFixture(http.server.HTTPServer):
         self.deny_replay = False
         self.defer_first = False
         self.fail_first = False
+        self.feed_mode = "complete"
+        self.feed_requests = []
+        self.expected_snapshot = None
+        self.snapshots_at_submission = []
 
 
 class JobsHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *args):
         pass
 
@@ -49,6 +56,7 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
@@ -66,6 +74,9 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         if self.path != JOBS:
             self.reply(404, {})
             return
+        if self.server.expected_snapshot is not None:
+            path = self.server.expected_snapshot
+            self.server.snapshots_at_submission.append(path.read_bytes() if path.exists() else None)
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         data = json.loads(raw)
         key = uuid.UUID(self.headers["Idempotency-Key"])
@@ -100,6 +111,9 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         self.reply(201, {"job_id": job})
 
     def do_GET(self):
+        if self.path.startswith("/synthetic-carton-export"):
+            self.reply_feed()
+            return
         if not self.authorized():
             return
         for data, job in self.server.jobs.values():
@@ -117,6 +131,31 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
         self.reply(404, {})
+
+    def reply_feed(self):
+        self.server.feed_requests.append((self.path, self.headers.get("Authorization")))
+        if self.headers.get("Authorization") != f"Bearer {SOURCE_TOKEN}":
+            self.reply(401, {})
+            return
+        if self.server.feed_mode == "redirect":
+            self.reply(302, {}, {"Location": "/synthetic-carton-export?redirected"})
+            return
+        body = BATCH.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv")
+        self.send_header("Connection", "close")
+        if self.server.feed_mode in ("chunked", "chunked_early_close"):
+            self.send_header("Transfer-Encoding", "chunked")
+            body = b"%x\r\n" % len(body) + body + b"\r\n0\r\n"
+            if self.server.feed_mode == "chunked":
+                body += b"\r\n"
+        elif self.server.feed_mode == "oversized_length":
+            self.send_header("Content-Length", str(64 * 1024 * 1024 + 1))
+        elif self.server.feed_mode != "lengthless":
+            extra = 64 if self.server.feed_mode == "truncated" else 0
+            self.send_header("Content-Length", str(len(body) + extra))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class CliTest(unittest.TestCase):
@@ -420,6 +459,45 @@ class Contract(CliTest):
         request, _ = self.fixture.jobs[uuid.UUID(output[0]["idempotency_key"])]
         self.assertEqual(request["data"]["active"], {"type": "boolean", "value": True})
         self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
+
+    def test_http_intake_retains_exact_snapshot_before_submitting(self):
+        self.env["VELLUM_SOURCE_TOKEN"] = SOURCE_TOKEN
+        self.env["VELLUM_SOURCE_URL"] = self.env["VELLUM_URL"] + "/synthetic-carton-export?site=west"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "retained.csv"
+            self.fixture.expected_snapshot = path
+            command = ("submit-http", "--mapping", MAPPING, "--snapshot", path)
+            first = self.run_cli(*command, code=2)
+            self.assertEqual(path.read_bytes(), BATCH.read_bytes())
+            self.assertEqual(self.fixture.snapshots_at_submission, [BATCH.read_bytes()] * 2)
+            self.assertEqual([row["status"] for row in first],
+                             ["submitted", "invalid_record", "submitted", "invalid_record"])
+            self.assertEqual(self.fixture.feed_requests,
+                             [("/synthetic-carton-export?site=west", f"Bearer {SOURCE_TOKEN}")])
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(len(self.fixture.feed_requests), 1)
+            replay = self.submit(batch=path)
+            for item in (0, 2):
+                self.assertTrue(replay[item]["replayed"])
+                self.assertEqual(replay[item]["job_id"], first[item]["job_id"])
+            self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_http_failures_leave_no_snapshot_or_admitted_items(self):
+        self.env["VELLUM_SOURCE_TOKEN"] = SOURCE_TOKEN
+        self.env["VELLUM_SOURCE_URL"] = self.env["VELLUM_URL"] + "/synthetic-carton-export"
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "retained.csv"
+            command = ("submit-http", "--mapping", MAPPING, "--snapshot", path)
+            modes = ("truncated", "redirect", "chunked", "chunked_early_close",
+                     "lengthless", "oversized_length")
+            for mode in modes:
+                with self.subTest(mode=mode):
+                    self.fixture.feed_mode = mode
+                    self.assertEqual(self.run_cli(*command, code=1), [])
+                    self.assertEqual(list(directory.iterdir()), [])
+                    self.assertEqual(len(self.fixture.requests), 0)
+        self.assertEqual(len(self.fixture.feed_requests), len(modes))
 
 
 class ServiceContract(CliTest):

@@ -5,7 +5,10 @@ use std::{
 
 use calamine::{DataRef, Reader, Xlsx};
 use ir::Value;
-use quick_xml::{Reader as XmlReader, events::Event};
+use quick_xml::{
+    Reader as XmlReader,
+    events::{BytesStart, Event, attributes::Attribute},
+};
 use roxmltree::{Document, ParsingOptions};
 use zip::ZipArchive;
 
@@ -213,9 +216,7 @@ fn check_sheet_rows(input: &mut impl BufRead) -> Result<(), BatchError> {
                 in_sheet = true;
             }
             Ok(Event::Start(node)) if in_sheet && node.local_name().as_ref() == b"row" => {
-                let row = node
-                    .try_get_attribute("r")
-                    .map_err(quick_xml::Error::from)?
+                let row = row_reference(&node)?
                     .map(|attr| worksheet_row(&attr.value))
                     .transpose()?
                     .unwrap_or(next_row);
@@ -231,10 +232,7 @@ fn check_sheet_rows(input: &mut impl BufRead) -> Result<(), BatchError> {
                 if !in_row {
                     return Err(BatchError::WorkbookShape("worksheet cell is outside a row"));
                 }
-                if let Some(address) = node
-                    .try_get_attribute("r")
-                    .map_err(quick_xml::Error::from)?
-                {
+                if let Some(address) = row_reference(&node)? {
                     let column = address
                         .value
                         .iter()
@@ -273,6 +271,19 @@ fn check_sheet_rows(input: &mut impl BufRead) -> Result<(), BatchError> {
             _ => {}
         }
     }
+}
+
+fn row_reference<'a>(node: &'a BytesStart<'_>) -> Result<Option<Attribute<'a>>, BatchError> {
+    let mut reference = None;
+    // Read every attribute: a duplicate coordinate must never reach the
+    // cell reader with a different row from the one checked here.
+    for attribute in node.attributes() {
+        let attribute = attribute.map_err(quick_xml::Error::from)?;
+        if attribute.key.as_ref() == b"r" {
+            reference = Some(attribute);
+        }
+    }
+    Ok(reference)
 }
 
 fn worksheet_row(address: &[u8]) -> Result<u32, BatchError> {

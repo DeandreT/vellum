@@ -42,7 +42,7 @@ TYPED_CARTON = {
 
 
 def write_carton_workbook(path, records, shared_count=None, *, shared_path="xl/sharedStrings.xml",
-                          split_row=False, crossed_coordinate=False):
+                          split_row=False, crossed_coordinate=False, duplicate_coordinate=False):
     sheet = ET.Element("worksheet", {"xmlns": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"})
     rows = ET.SubElement(sheet, "sheetData")
     for number, source in enumerate([list(TYPED_CARTON), *records], start=1):
@@ -101,7 +101,10 @@ def write_carton_workbook(path, records, shared_count=None, *, shared_path="xl/s
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
 </styleSheet>""")
-        package.writestr("xl/worksheets/sheet1.xml", ET.tostring(sheet, encoding="utf-8"))
+        sheet_xml = ET.tostring(sheet, encoding="utf-8")
+        if duplicate_coordinate:
+            sheet_xml = sheet_xml.replace(b'r="A2"', b'r="A2" r="A3"', 1)
+        package.writestr("xl/worksheets/sheet1.xml", sheet_xml)
         if shared_count is not None:
             package.writestr(shared_path, f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
 
@@ -691,6 +694,7 @@ class Contract(CliTest):
                 {"shared_count": 500_001, "shared_path": "XL/SHAREDSTRINGS.XML"},
                 {"split_row": True},
                 {"crossed_coordinate": True},
+                {"duplicate_coordinate": True},
             ):
                 with self.subTest(variant=variant):
                     write_carton_workbook(path, [list(first.values())], **variant)

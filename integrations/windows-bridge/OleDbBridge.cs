@@ -216,6 +216,8 @@ internal static class OleDbBridge
                             case "bigint":
                             case "decimal":
                             case "numeric":
+                            case "money":
+                            case "smallmoney":
                             case "real":
                             case "float":
                             case "bit":

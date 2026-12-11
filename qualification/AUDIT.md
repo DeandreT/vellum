@@ -64,9 +64,10 @@ qualification. For older file compatibility, run the
 against genuine artifacts and fixture files for the named versions.
 
 For connected work, run local fault cases before disposable Azure, staged
-recovery and an approved site/hardware pilot. Use `service/scripts/test-local.sh`
-when the service runner is present; it should use disposable resources and
-test the HTTP roles and actual SDK paths. Record a failed or unavailable
+recovery and an approved site/hardware pilot. Once the service lane exists,
+every service PR must pass `13-LOCAL` against disposable, digest-pinned Floci
+and real PostgreSQL through the actual SDK and HTTP role paths. Use
+`service/scripts/test-local.sh` once it lands. Record a failed or unavailable
 dependency as missing/partial, never as a pass. A completion receipt needs
 both success and denial/fault outcomes where named: authorization, repeated
 submission, rollback and restore, and operator reconciliation of ambiguous

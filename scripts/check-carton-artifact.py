@@ -25,7 +25,7 @@ def check(cli, examples, version, directory):
             [str(cli), *args], cwd=directory, capture_output=True,
             encoding="utf-8", errors="replace", timeout=90,
         )
-        if failure:
+        if failure is not None:
             require(result.returncode != 0 and failure in result.stderr.lower(),
                     f"{args[0]} did not reject the fixture: {result.stderr.strip()}")
         else:
@@ -62,13 +62,19 @@ def check(cli, examples, version, directory):
                         "payload": {"bytes": len(zpl), "sha256": ZPL_SHA}},
             "Dry-run receipt does not identify the exact reference payload")
 
-    bad_record = json.loads((directory / record).read_text(encoding="utf-8"))
-    bad_record["sscc"]["value"] = "000123456789012344"
-    (directory / "invalid.json").write_text(json.dumps(bad_record), encoding="utf-8")
+    values = json.loads((directory / record).read_text(encoding="utf-8"))
+    invalid = {**values, "sscc": {"type": "text", "value": "000123456789012344"}}
+    (directory / "invalid.json").write_text(json.dumps(invalid), encoding="utf-8")
     run("compile", carton, "--data", "invalid.json", "--format", "zpl",
         "--output", "invalid.zpl", failure="check digit")
     require(not (directory / "invalid.zpl").exists(), "Invalid input created output")
-    run("compile", carton, *compiled, "--output", "carton.zpl", failure="already exists")
+    del values["sscc"]
+    (directory / "missing.json").write_text(json.dumps(values), encoding="utf-8")
+    run("compile", carton, "--data", "missing.json", "--format", "zpl",
+        "--output", "missing.zpl", failure="sscc")
+    require(not (directory / "missing.zpl").exists(), "Missing SSCC created output")
+    # The OS error text for an existing file varies by platform and locale.
+    run("compile", carton, *compiled, "--output", "carton.zpl", failure="")
     require((directory / "carton.zpl").read_bytes() == zpl, "Existing output was overwritten")
     return receipt
 

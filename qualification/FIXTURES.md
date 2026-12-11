@@ -111,12 +111,17 @@ where relevant:
 
 1. Before any claim/possible handoff: prove safe retry if the service can
    establish that no attempt reached a device.
-2. Lose the accepted claim response: the unique irrevocable attempt remains
-   unresolved; it must not be automatically reissued even across restart.
-3. Lose acknowledgement after possible device output; record an explicit
-   uncertain receipt. It is terminal for automated dispatch and cannot be
-   changed or reclaimed. A reasoned operator reconciliation/reprint is a
-   separate event linked to the original values, revision and serials.
+2. Lose the accepted claim response: recover the same durable attempt by
+   retrying with the same UUID idempotency key; an unrelated claimant may
+   not take it over. If recovery of the same attempt cannot be established,
+   leave it unresolved instead of issuing a new attempt.
+3. Lose the HTTP acknowledgement after the site agent stores its local
+   outcome. Replay the same stored captured, accepted, or uncertain receipt;
+   do not hand the bytes to the device again. If only a durable start or
+   possible handoff survives, reconcile as uncertain and do not resend.
+   An uncertain receipt is terminal for automated dispatch. A reasoned
+   operator reconciliation/reprint is a separate event linked to the
+   original values, revision and serials.
 
 Record capture/backend acknowledgement, device state, physical evidence and
 uncertainty separately. No scenario may describe a capture as printed output.
@@ -128,10 +133,18 @@ IDs `J01-0001` through `J20-0500`. Each record 1–250 per job reserves
 one serial; each record 251–500 reserves two. Print two copies of each serial.
 Expected totals: 10,000 records, 15,000 serial allocations and 30,000 label
 instances. Identical copies are intentional; repeated allocations are not.
-Track ordering where required per job and printer. Start 20 concurrent jobs,
-replay keys for jobs 3 and 7, introduce reversed deliveries for selected queue
-IDs, and isolate site B while its offline range is temporarily valid. Run
-before and after expiry, restart the site/worker, reconnect and reconcile.
+Start 20 concurrent jobs. Assign jobs 1–10 to queue A, 11–20 to queue B.
+Require ascending record number within each job and enforce submitted job
+sequence within each ordered queue; interleaving between queues is immaterial.
+Deliver job 7's queue ID before job 6's despite their recorded order, and
+deliver the original IDs for jobs 3 and 7 twice. Verify the ordered path
+emits job 6 first and each logical job only once.
+
+For the separate offline subcase, disconnect site B and use a controlled
+clock, an approved test range, a pinned revision and expiry `T`. Submit the
+prepared order at `T−1s` and a fresh order at `T+1s`. The first may proceed
+only inside the prepared range; the second must be denied. Restart the
+site/worker, reconnect and reconcile exact journal and server counts.
 Reprint job 7/record 250 once with reason `damaged-label`; count it outside
 original totals and require the original serial/revision and a linked audit.
 Use synthetic serial namespaces and no real inventory. Timings provide a
@@ -139,13 +152,22 @@ record of the run, not a load SLO.
 
 ## F08 · Hardware station and physical evidence
 
+Create a versioned hardware-profile appendix before candidate freeze. List the
+required profiles and variants for logistics carton, retail, small lab/item,
+manufacturing/asset, postal, sheet and RFID. Map Windows USB and Linux network
+routes, 203/300/600 dpi, thermal direct/transfer, sheet and multi-up, sensors,
+and cut/peel/rewind to the intended profiles. One profile can cover several
+variants; record the reason and authorization for any excluded variant.
+
 Label every run with printer model/firmware, OS/driver/queue and mode,
 connection, stock/ribbon/inlay lot, DPI, sensor/finisher settings, scanner
 and verifier model/calibration. Use `F01` on cartons, `F02` on item labels,
 plus declared retail, small lab/item, manufacturing/asset and postal
 profiles. For each approved profile freeze the independent decoder input,
-expected symbol family/data/HRI, intended quality threshold, count,
-dimensions and registration tolerance before the run. For RFID record the
+expected symbol family/data/HRI, approved minimum grade (if claimed), exact
+count, dimensions and registration tolerance before the run. Any approved
+threshold not yet available prevents qualification of its required variant.
+For RFID record the
 expected EPC for each synthetic item and the actual readback; place a control
 tag adjacent to the job label and inject bad/interrupted encode attempts.
 Keep readbacks, photos and measurement/grade receipts; never count a spooler
@@ -158,7 +180,9 @@ Use only bounded disposable test endpoints until an Azure profile is approved.
 Locally pin Floci Azure 0.18.0 by digest, real PostgreSQL, and an actual SDK
 client. Exercise `F06`: conditional Blob writes and stale ETags, queue delivery,
 stale pop receipt, delayed visibility, duplicate/reorder and poison handling,
-and DB/agent restart. Simulate failure between DB/outbox commit and send,
+and DB/agent restart. Inspect the real queue messages: carry job IDs only
+and no labels, records, render bytes or credentials; agents fetch them only
+with authorized access. Simulate failure between DB/outbox commit and send,
 render and durable attempt, and claim and response. Promotional images and
 real identity tests are separate from local emulation.
 
@@ -166,7 +190,9 @@ In approved Azure, freeze region/topology, TTL/owner, network routes, real
 tenant/role and site identities, scopes and denied combinations. Deploy
 the exact approved signed digest with Bicep and GitHub OIDC; check managed
 identity, private DNS/TLS, scoped agent mTLS, revocation/rotation and outbox
-wake. Verify unauthorized job, Blob and audit access fails. Include worker
+wake. Verify unauthorized job, Blob and audit access fails. Verify the
+service has no direct printer route and a synthetic label reaches the capture
+endpoint only through the outbound enrolled site agent. Include worker
 restart, device lag, role rotation, controlled drain and rollback. Restore
 real test DB plus Blob into an isolated recovery environment; check exact
 payload contents against surviving agent journals before resuming. Record

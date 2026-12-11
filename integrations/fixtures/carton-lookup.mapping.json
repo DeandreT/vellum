@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "mapping_version": 1,
+  "source_id": "d4140221-7b25-483d-88db-94b676a526de",
+  "tenant_id": "10000000-0000-4000-8000-000000000001",
+  "site_id": "20000000-0000-4000-8000-000000000001",
+  "printer_id": "carton-capture",
+  "revision_id": "40000000-0000-4000-8000-000000000002",
+  "item_key_column": "carton_id",
+  "copies_column": "copies",
+  "fields": {
+    "active": {"column": "active", "kind": "boolean"},
+    "due": {"column": "due", "kind": "date"},
+    "gtin": {"column": "gtin", "kind": "text"},
+    "item_id": {"column": "item_id", "kind": "text"},
+    "lot": {"column": "lot", "kind": "text"},
+    "order": {"column": "order_id", "kind": "text"},
+    "sscc": {"column": "sscc", "kind": "text"},
+    "station": {"column": "station", "kind": "text"},
+    "title": {"column": "title", "kind": "text"},
+    "units": {"column": "units", "kind": "integer"},
+    "weight_grams": {"column": "total_grams", "kind": "integer"}
+  }
+}

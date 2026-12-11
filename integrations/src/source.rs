@@ -8,7 +8,13 @@ use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{Client, Mapping, MappingError};
+use crate::{Client, Mapping, MappingError, SourceValue};
+
+mod json_lines;
+mod sqlite;
+
+pub use json_lines::submit_json_lines;
+pub use sqlite::submit_sqlite;
 
 const MAX_ROW_BYTES: usize = 64 * 1024;
 
@@ -16,12 +22,16 @@ const MAX_ROW_BYTES: usize = 64 * 1024;
 pub enum BatchError {
     #[error(transparent)]
     Mapping(#[from] MappingError),
-    #[error("could not read CSV input: {0}")]
+    #[error("could not read input: {0}")]
     Input(#[from] io::Error),
     #[error("invalid CSV header: {0}")]
     Header(&'static str),
     #[error("could not write remaining item reports: {0}")]
     Report(#[source] io::Error),
+    #[error("SQLite query failed: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("invalid SQLite query configuration: {0}")]
+    Query(&'static str),
 }
 
 #[derive(Debug, Serialize)]
@@ -63,7 +73,7 @@ pub fn submit_csv(
     client: &Client,
     mapping: &Mapping,
     input: impl io::Read,
-    mut report: impl FnMut(ItemReport) -> io::Result<()>,
+    report: impl FnMut(ItemReport) -> io::Result<()>,
 ) -> Result<bool, BatchError> {
     let mut input = io::BufReader::new(input);
     let mut line = Vec::new();
@@ -78,7 +88,7 @@ pub fn submit_csv(
         .enumerate()
         .map(|(i, name)| (name, i))
         .collect();
-    let mut all_admitted = true;
+    let mut batch = Batch::new(client, mapping, report);
 
     let mut row = 0;
     let mut continuation = false;
@@ -92,28 +102,63 @@ pub fn submit_csv(
         let record = decode(&line, &quotes);
         let get = |name: &str| {
             let record = record.as_ref().ok()?;
-            record.get(*index.get(name)?)
+            record.get(*index.get(name)?).map(SourceValue::Text)
         };
-        let identity =
-            get(mapping.item_key_column()).and_then(|id| mapping.key(id).ok().map(|key| (id, key)));
-        let requested_copies =
-            get(mapping.copies_column()).and_then(|raw| mapping.copies(raw).ok());
-        let outcome = match &record {
-            Ok(record) if record.len() == headers.len() => match mapping.prepare(get) {
-                Ok(job) => submit(client, mapping, job),
+        let issue = match &record {
+            Ok(record) if record.len() == headers.len() => None,
+            Ok(_) => Some("CSV row does not match header width"),
+            Err(error) => Some(*error),
+        };
+        batch.item(row, get, issue)?;
+    }
+    Ok(batch.all_admitted())
+}
+
+struct Batch<'a, Report> {
+    client: &'a Client,
+    mapping: &'a Mapping,
+    report: Report,
+    all_admitted: bool,
+}
+
+impl<'a, Report: FnMut(ItemReport) -> io::Result<()>> Batch<'a, Report> {
+    fn new(client: &'a Client, mapping: &'a Mapping, report: Report) -> Self {
+        Self {
+            client,
+            mapping,
+            report,
+            all_admitted: true,
+        }
+    }
+
+    fn all_admitted(&self) -> bool {
+        self.all_admitted
+    }
+
+    fn item<'record>(
+        &mut self,
+        row: u64,
+        get: impl Fn(&str) -> Option<SourceValue<'record>>,
+        issue: Option<&str>,
+    ) -> Result<(), BatchError> {
+        let mapping = self.mapping;
+        let identity = get(mapping.item_key_column())
+            .and_then(SourceValue::text)
+            .and_then(|id| mapping.key(id).ok().map(|key| (id, key)));
+        let requested_copies = mapping.source_copies(get(mapping.copies_column())).ok();
+        let outcome = match issue {
+            None => match mapping.prepare_typed(get) {
+                Ok(job) => submit(self.client, mapping, job),
                 Err(error) => Outcome::InvalidRecord {
                     error: error.to_string(),
                 },
             },
-            Ok(_) => Outcome::InvalidRecord {
-                error: "CSV row does not match header width".into(),
-            },
-            Err(error) => Outcome::InvalidRecord {
-                error: (*error).into(),
+            Some(error) => Outcome::InvalidRecord {
+                error: error.into(),
             },
         };
-        all_admitted &= matches!(outcome, Outcome::Submitted { .. });
-        report(ItemReport {
+        self.all_admitted &= matches!(outcome, Outcome::Submitted { .. });
+        (self.report)(ItemReport {
             row,
             source_id: mapping.source(),
             mapping_version: mapping.version(),
@@ -122,9 +167,8 @@ pub fn submit_csv(
             idempotency_key: identity.map(|(_, key)| key),
             outcome,
         })
-        .map_err(BatchError::Report)?;
+        .map_err(BatchError::Report)
     }
-    Ok(all_admitted)
 }
 
 fn read_line(

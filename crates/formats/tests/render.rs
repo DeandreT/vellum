@@ -273,6 +273,26 @@ fn pdf_recovers_one_bit_artwork_with_row_padding_and_inverted_decode() {
             .contains("/F05")
     );
 
+    let image_type = pdf.add_object(Object::Name(b"Image".to_vec()));
+    pdf.get_object_mut(photo)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .dict
+        .set("Subtype", image_type);
+    pdf.objects.insert(
+        commands,
+        Stream::new(dictionary! {}, b"/F05 Do 30 50 10 10 re f".to_vec()).into(),
+    );
+    bytes.clear();
+    pdf.save_to(&mut bytes).unwrap();
+    let indirect = import(InputFormat::Pdf, &bytes, &ImportOptions::default()).unwrap();
+    assert_eq!(indirect.template.elements.len(), 1);
+    assert!(matches!(
+        indirect.require_conversion(false),
+        Err(formats::FormatError::Migration { location, .. }) if location == "/F05"
+    ));
+
     let form = Stream::new(
         dictionary! {
             "Type" => "XObject",
@@ -282,10 +302,6 @@ fn pdf_recovers_one_bit_artwork_with_row_padding_and_inverted_decode() {
         b"0 0 1 1 re f".to_vec(),
     );
     pdf.objects.insert(photo, form.into());
-    pdf.objects.insert(
-        commands,
-        Stream::new(dictionary! {}, b"/F05 Do 30 50 10 10 re f".to_vec()).into(),
-    );
     bytes.clear();
     pdf.save_to(&mut bytes).unwrap();
     let with_form = import(InputFormat::Pdf, &bytes, &ImportOptions::default()).unwrap();

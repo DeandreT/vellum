@@ -652,7 +652,11 @@ impl<'b> Reader<'_, 'b> {
         };
         let dict = &stream.dict;
         let prop = |key| dict.get(key).ok();
-        if prop(b"Subtype").and_then(|v| v.as_name().ok()) != Some(b"Image") {
+        let subtype = dict
+            .get_deref(b"Subtype", self.doc)
+            .and_then(Object::as_name)
+            .ok();
+        if subtype != Some(b"Image") {
             self.warn_once("Do image", "Non-image PDF external objects were omitted.");
             return Ok(());
         }

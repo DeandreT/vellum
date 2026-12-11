@@ -355,6 +355,9 @@ def interrupted_handoff(vellum, directory, carton):
                     agent.kill()
         with journal.open("ab") as file:
             file.write(b'{"event":"finished"')  # Simulate a torn final record.
+        torn = journal.read_bytes()
+        assert invoke(status)["outcome"] is None
+        assert journal.read_bytes() == torn, "read-only inspection modified the journal"
         invoke(run, ok=False)  # Attempt receipt committed; acknowledgement lost.
         invoke(run)
         evidence = invoke(status)
@@ -375,6 +378,53 @@ def interrupted_handoff(vellum, directory, carton):
         ])
         assert finding["reconciliation"][0]["disposition"] == "unresolved"
         assert finding["outcome"]["status"] == "uncertain"
+
+
+def progressing_handoff(vellum, directory, carton):
+    payload = carton * 40_000
+    with SiteFixture(payload) as fixture, socket.socket() as printer:
+        printer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        printer.bind(("127.0.0.1", 0))
+        printer.listen()
+        printer.settimeout(15)
+        host, port = printer.getsockname()
+        run, status, _, _ = commands(
+            vellum, directory / "slow-agent", fixture,
+            {"type": "raw_tcp", "address": f"{host}:{port}"},
+        )
+        with subprocess.Popen(run, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as agent:
+            try:
+                stream, _ = printer.accept()
+                with stream:
+                    stream.settimeout(0.5)
+                    progress = bytearray()
+                    done = threading.Event()
+
+                    def drain():
+                        while not done.wait(0.03):
+                            try:
+                                data = stream.recv(2048)
+                            except TimeoutError:
+                                continue
+                            if not data:
+                                return
+                            progress.extend(data)
+
+                    worker = threading.Thread(target=drain, daemon=True)
+                    worker.start()
+                    try:
+                        _, stderr = agent.communicate(timeout=8)
+                        assert agent.returncode == 0, stderr
+                    finally:
+                        done.set()
+                        worker.join(timeout=2)
+                assert len(carton) < len(progress) < len(payload)
+                assert progress[:len(carton)] == carton
+            finally:
+                if agent.poll() is None:
+                    agent.kill()
+        assert fixture.receipts == [{"outcome": "uncertain"}]
+        assert invoke(status)["outcome"]["status"] == "uncertain"
 
 
 def main():
@@ -399,8 +449,9 @@ def main():
         capture_replay(vellum, directory, payload)
         rejects_corrupt_payload(vellum, directory, payload)
         interrupted_handoff(vellum, directory, payload)
+        progressing_handoff(vellum, directory, payload)
     print("Managed print: exact carton capture, claim/receipt replay, digest rejection, "
-          "and interrupted handoff without a second printer connection.")
+          "interrupted handoff without a second printer connection, and a bounded slow handoff.")
     if options.cups:
         print("CUPS: installed lp submitted one RAW and one driver-queue job to the IPP capture fixture.")
 

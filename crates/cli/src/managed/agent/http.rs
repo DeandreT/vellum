@@ -72,6 +72,15 @@ impl<'a> Client<'a> {
         if !valid_id(&connection.agent_id) {
             return Err(io::Error::other("invalid local agent ID").into());
         }
+        if cfg!(windows) && scheme == "https" {
+            let version = Command::new("curl").args(["-q", "--version"]).output()?;
+            if !version.status.success() || !uses_openssl(&String::from_utf8_lossy(&version.stdout))
+            {
+                return Err(io::Error::other(
+                    "site HTTPS with separate PEM credentials on Windows requires trusted curl built with OpenSSL",
+                ).into());
+            }
+        }
         Ok(Self {
             connection,
             protocols,
@@ -184,5 +193,26 @@ impl<'a> Client<'a> {
             status,
             body: bytes,
         })
+    }
+}
+
+fn uses_openssl(version: &str) -> bool {
+    version.lines().next().is_some_and(|line| {
+        line.split_ascii_whitespace()
+            .any(|word| word.starts_with("OpenSSL/"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_openssl;
+
+    #[test]
+    fn accepts_only_active_openssl_for_windows_pem_credentials() {
+        assert!(uses_openssl("curl 8.23.0 libcurl/8.23.0 OpenSSL/4.1.0"));
+        assert!(!uses_openssl("curl 8.23.0 libcurl/8.23.0 Schannel"));
+        assert!(!uses_openssl(
+            "curl 8.23.0 libcurl/8.23.0 Schannel (OpenSSL/4.1.0)"
+        ));
     }
 }

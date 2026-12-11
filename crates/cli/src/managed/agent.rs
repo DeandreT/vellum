@@ -116,6 +116,7 @@ impl Agent {
                 journal,
                 connection,
             } => {
+                Journal::require_writable_platform()?;
                 let client = Client::new(&connection)?;
                 if !unresolved(&client)?.is_empty() {
                     return Err(io::Error::other("enrollment has unresolved grants; recover the original journal or reconcile them in the service").into());
@@ -129,6 +130,7 @@ impl Agent {
                 once,
                 connection,
             } => {
+                Journal::require_writable_platform()?;
                 let client = Client::new(&connection)?;
                 let scope = connection.scope();
                 Journal::open(&journal)?.require_scope(&scope)?;
@@ -147,24 +149,10 @@ impl Agent {
             }
             Action::Unresolved { connection } => stdout(&unresolved(&Client::new(&connection)?)?),
             Action::Status { journal, job_id } => {
-                let mut journal = Journal::open(&journal)?;
+                let journal = Journal::read(&journal)?;
                 match job_id {
-                    Some(id) => {
-                        journal.finish_interrupted(&id)?;
-                        stdout(journal.entry(&id)?)
-                    }
-                    None => {
-                        let interrupted = journal
-                            .entries
-                            .values()
-                            .filter(|entry| entry.outcome.is_none())
-                            .map(|entry| entry.job_id.clone())
-                            .collect::<Vec<_>>();
-                        for id in interrupted {
-                            journal.finish_interrupted(&id)?;
-                        }
-                        stdout(&journal.entries.values().collect::<Vec<_>>())
-                    }
+                    Some(id) => stdout(journal.entry(&id)?),
+                    None => stdout(&journal.entries.values().collect::<Vec<_>>()),
                 }
             }
             Action::Reconcile {

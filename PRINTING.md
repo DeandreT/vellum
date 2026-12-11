@@ -7,6 +7,11 @@ returns the existing result without contacting the destination. A second
 intentional submission needs a new job ID. `--dry-run` and the original
 `--tcp` remain available.
 
+Durable managed submission and agent journaling are available on Linux.
+On Windows `print --route` and journal-writing agent commands refuse before
+dispatch until durable namespace publication is supported. Compilation,
+dry-run, the original `--tcp`, and read-only agent commands are unaffected.
+
 ## Configure a route
 
 Keep the route file and the journal directory writable only by the local
@@ -61,6 +66,9 @@ outbound only, with a `curl` executable in its trusted `PATH`. Keep the
 credential file and client key private. In a production-shaped configuration,
 use the service's HTTPS origin, a client certificate/key and a bearer
 credential belonging to the same enrolled agent.
+For read-only HTTPS from Windows, put a trusted OpenSSL build of `curl`
+first in `PATH`. The default Windows Schannel build does not accept this
+profile's separate PEM certificate and key.
 
 ```sh
 vellum agent init --journal site-a.jsonl --endpoint https://agent.example.test \
@@ -90,7 +98,9 @@ issue new offline grants.
 
 Inspect the local entry before resolving a handoff. Check the specific queue
 or device using the stored destination, queue ID when present, and job ID. Use
-physical counts or independently retained device records when needed:
+physical counts or independently retained device records when needed.
+A read-only `agent status` can show a started attempt with `outcome: null`;
+after a stopped process, this is a possible handoff awaiting recovery.
 
 ```sh
 vellum agent reconcile --journal site-a.jsonl --job-id <job-uuid> \

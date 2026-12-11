@@ -98,12 +98,13 @@ impl Journal {
     }
 
     pub fn create(path: &Path, scope: Scope) -> Result<Self> {
+        Self::require_writable_platform()?;
         let parent = path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let pending = tempfile::NamedTempFile::new_in(parent)?;
-        let mut journal = Self::locked(pending.reopen()?)?;
+        let mut journal = Self::locked(pending.reopen()?, true)?;
         journal.append(Event::Initialized {
             version: JOURNAL_VERSION,
             scope,
@@ -116,7 +117,26 @@ impl Journal {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let mut journal = Self::locked(OpenOptions::new().read(true).write(true).open(path)?)?;
+        Self::require_writable_platform()?;
+        Self::load(OpenOptions::new().read(true).write(true).open(path)?, true)
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        Self::load(File::open(path)?, false)
+    }
+
+    pub fn require_writable_platform() -> Result<()> {
+        if !cfg!(unix) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "managed print needs durable journal publication, which is unavailable on this platform",
+            ).into());
+        }
+        Ok(())
+    }
+
+    fn load(file: File, writable: bool) -> Result<Self> {
+        let mut journal = Self::locked(file, writable)?;
         let mut reader = BufReader::new(journal.file.try_clone()?);
         let mut line = Vec::new();
         let mut offset = 0;
@@ -124,8 +144,10 @@ impl Journal {
             if !line.ends_with(b"\n") {
                 // No terminal newline can have been committed by append(). A torn
                 // result leaves its previously synced Started record intact.
-                journal.file.set_len(offset)?;
-                journal.file.sync_all()?;
+                if writable {
+                    journal.file.set_len(offset)?;
+                    journal.file.sync_all()?;
+                }
                 break;
             }
             journal.apply(serde_json::from_slice(&line)?)?;
@@ -133,20 +155,25 @@ impl Journal {
             line.clear();
         }
         drop(reader);
-        journal.file.seek(SeekFrom::End(0))?;
-        // A previous writer can be killed after its write but before its sync.
-        // Commit visible records before using them to choose a next action.
-        journal.file.sync_all()?;
+        if writable {
+            journal.file.seek(SeekFrom::End(0))?;
+            // Commit records a previous writer may have written but not synced
+            // before using them to choose an action.
+            journal.file.sync_all()?;
+        }
         if journal.scope.is_none() {
             return Err(io::Error::other("journal has no initialized scope").into());
         }
         Ok(journal)
     }
 
-    fn locked(file: File) -> Result<Self> {
-        file.try_lock().map_err(|error| {
-            io::Error::other(format!("cannot exclusively lock print journal: {error}"))
-        })?;
+    fn locked(file: File, writable: bool) -> Result<Self> {
+        let lock = if writable {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        lock.map_err(|error| io::Error::other(format!("cannot lock print journal: {error}")))?;
         Ok(Self {
             file,
             scope: None,

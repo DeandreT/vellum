@@ -1,5 +1,4 @@
 use std::{
-    fs,
     io::{self, Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -139,10 +138,17 @@ fn capture(directory: &Path, entry: &Entry, bytes: &[u8]) -> Submission {
 
 pub(super) fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    fs::File::open(path)?.sync_all()?;
+    {
+        std::fs::File::open(path)?.sync_all()
+    }
     #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "durable directory publication is unsupported",
+        ))
+    }
 }
 
 fn cups_address(server: &str, queue: &str, tls: bool) -> bool {

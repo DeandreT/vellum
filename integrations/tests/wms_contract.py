@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Run the actual CLI against a disposable jobs HTTP contract fixture."""
+
+import argparse
+import copy
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.parse
+import uuid
+
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "integrations" / "fixtures"
+MAPPING = FIXTURE / "wms-cartons.mapping.json"
+BATCH = FIXTURE / "wms-cartons.csv"
+TOKEN = "synthetic-integration-operator"
+TENANT = "10000000-0000-4000-8000-000000000001"
+JOBS = f"/v1/tenants/{TENANT}/jobs"
+CARTON_SHA256 = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2"
+
+
+class JobsFixture(http.server.HTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), JobsHandler)
+        self.jobs = {}
+        self.requests = []
+        self.drop_first_receipt = False
+        self.deny_replay = False
+        self.defer_first = False
+        self.fail_first = False
+
+
+class JobsHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, value, headers=None):
+        body = json.dumps(value).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authorized(self):
+        if self.headers.get("Authorization") == f"Bearer {TOKEN}":
+            return True
+        self.reply(401, {})
+        return False
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        if self.path != JOBS:
+            self.reply(404, {})
+            return
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        data = json.loads(raw)
+        key = uuid.UUID(self.headers["Idempotency-Key"])
+        self.server.requests.append((key, raw))
+        if self.server.defer_first:
+            self.server.defer_first = False
+            self.reply(429, {}, {"Retry-After": "120"})
+            return
+        if self.server.fail_first:
+            self.server.fail_first = False
+            self.reply(503, {}, {"Retry-After": "0"})
+            return
+        if set(data) != {"revision_id", "site_id", "printer_id", "data"}:
+            self.reply(422, {})
+            return
+        if key in self.server.jobs:
+            old, job = self.server.jobs[key]
+            if self.server.deny_replay:
+                self.reply(401, {})
+            elif old == data:
+                self.reply(200, {"job_id": job})
+            else:
+                self.reply(409, {})
+            return
+
+        job = str(uuid.uuid4())
+        self.server.jobs[key] = (data, job)
+        if self.server.drop_first_receipt:
+            self.server.drop_first_receipt = False
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        self.reply(201, {"job_id": job})
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        for data, job in self.server.jobs.values():
+            if self.path == f"{JOBS}/{job}":
+                route = {name: data[name] for name in ("revision_id", "site_id", "printer_id")}
+                self.reply(
+                    200,
+                    {
+                        **route,
+                        "job_id": job,
+                        "state": "captured",
+                        "content_sha256": CARTON_SHA256,
+                        "content_length": 544,
+                    },
+                )
+                return
+        self.reply(404, {})
+
+
+class CliTest(unittest.TestCase):
+    def run_cli(self, *args, code):
+        result = subprocess.run(
+            [str(BINARY), *map(str, args)],
+            env=self.env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        self.assertEqual(result.returncode, code, result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def submit(self, *, mapping=MAPPING, batch=BATCH, code=2):
+        return self.run_cli("submit-csv", "--mapping", mapping, batch, code=code)
+
+
+class Contract(CliTest):
+    def setUp(self):
+        self.fixture = JobsFixture()
+        self.worker = threading.Thread(
+            target=self.fixture.serve_forever, kwargs={"poll_interval": 0.05}
+        )
+        self.worker.start()
+        self.addCleanup(self.cleanup_fixture)
+        self.env = {
+            **os.environ,
+            "VELLUM_URL": f"http://127.0.0.1:{self.fixture.server_port}",
+            "VELLUM_TOKEN": TOKEN,
+        }
+
+    def cleanup_fixture(self):
+        self.fixture.shutdown()
+        self.worker.join()
+        self.fixture.server_close()
+
+    def test_cartons_have_stable_jobs_and_typed_source_values(self):
+        first = self.submit()
+        self.assertEqual([r["item_id"] for r in first], ["000042", "000043", "000044", "000045"])
+        self.assertEqual(
+            [r["status"] for r in first],
+            ["submitted", "invalid_record", "submitted", "invalid_record"],
+        )
+        self.assertIn("unit_count", first[1]["error"])
+        self.assertEqual(first[3]["requested_copies"], 2)
+        self.assertIn("exactly one", first[3]["error"])
+        self.assertEqual(len(self.fixture.jobs), 2)
+        mapping = json.loads(MAPPING.read_text())
+        expected_key = uuid.uuid5(uuid.UUID(mapping["source_id"]), "000042")
+        self.assertEqual(first[0]["idempotency_key"], str(expected_key))
+        request, job = self.fixture.jobs[expected_key]
+        self.assertEqual(
+            request,
+            {
+                "data": json.loads((ROOT / "examples" / "carton-data.json").read_text()),
+                **{key: mapping[key] for key in ("revision_id", "site_id", "printer_id")},
+            },
+        )
+        later, _ = self.fixture.jobs[uuid.UUID(first[2]["idempotency_key"])]
+        self.assertEqual(later["data"]["destination"]["value"], "Synthetic, West")
+        self.assertEqual(later["data"]["sscc"]["value"], "000123456789012367")
+
+        status, = self.run_cli("status", "--tenant", TENANT, job, code=0)
+        self.assertEqual(status["job_id"], job)
+        self.assertEqual(status["state"], "captured")
+        self.assertEqual(status["content_length"], 544)
+
+        second = self.submit()
+        for slot in (0, 2):
+            self.assertFalse(first[slot]["replayed"])
+            self.assertTrue(second[slot]["replayed"])
+            self.assertEqual(first[slot]["job_id"], second[slot]["job_id"])
+            self.assertEqual(first[slot]["idempotency_key"], second[slot]["idempotency_key"])
+        self.assertEqual(len(self.fixture.jobs), 2)
+        self.assertEqual(self.fixture.requests[:2], self.fixture.requests[2:])
+
+    def test_lost_receipt_reuses_key_and_payload(self):
+        self.fixture.drop_first_receipt = True
+        result = self.submit()
+        self.assertEqual(result[0]["status"], "submitted")
+        self.assertTrue(result[0]["replayed"])
+        self.assertEqual(len(self.fixture.jobs), 2)
+        self.assertEqual(len(self.fixture.requests), 3)
+        self.assertEqual(self.fixture.requests[0], self.fixture.requests[1])
+
+    def test_rejected_retry_does_not_hide_earlier_unconfirmed_attempt(self):
+        self.fixture.drop_first_receipt = True
+        self.fixture.deny_replay = True
+        result = self.submit()
+        self.assertEqual(result[0]["status"], "unconfirmed")
+        self.assertEqual(result[0]["http_status"], 401)
+        self.assertEqual(len(self.fixture.jobs), 2)
+        self.fixture.deny_replay = False
+        self.assertTrue(self.submit()[0]["replayed"])
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_retry_after_handles_deferral_without_losing_other_rows(self):
+        self.fixture.defer_first = True
+        deferred = self.submit()
+        self.assertEqual(deferred[0]["status"], "unconfirmed")
+        self.assertEqual(deferred[0]["http_status"], 429)
+        self.assertEqual(deferred[0]["retry_after_seconds"], 120)
+        self.assertEqual(deferred[2]["status"], "submitted")
+        self.assertEqual(len(self.fixture.requests), 2)
+        self.fixture.fail_first = True
+        retried = self.submit()
+        self.assertEqual(retried[0]["attempts"], 2)
+        self.assertFalse(retried[0]["replayed"])
+        self.assertTrue(retried[2]["replayed"])
+        self.assertEqual(self.fixture.requests[0], self.fixture.requests[2])
+        self.assertEqual(self.fixture.requests[2], self.fixture.requests[3])
+
+    def test_corrected_rows_and_mapping_rollback(self):
+        first = self.submit()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / "corrected.csv"
+            lines = BATCH.read_text().splitlines()
+            source.write_text("\n".join([lines[0], lines[2].replace("twenty", "20")]) + "\n")
+            fixed, = self.submit(batch=source, code=0)
+            self.assertEqual(fixed["idempotency_key"], first[1]["idempotency_key"])
+            self.assertEqual(len(self.fixture.jobs), 3)
+
+            original = json.loads(MAPPING.read_text())
+            changed = copy.deepcopy(original)
+            changed.update(mapping_version=2, revision_id=str(uuid.uuid4()))
+            revised = directory / "revision-2.json"
+            revised.write_text(json.dumps(changed))
+            conflicting = self.submit(mapping=revised)
+            self.assertEqual(conflicting[0]["mapping_version"], 2)
+            self.assertEqual(conflicting[0]["idempotency_key"], first[0]["idempotency_key"])
+            self.assertEqual(conflicting[0]["status"], "rejected")
+            self.assertEqual(conflicting[0]["http_status"], 409)
+            rolled_back = self.submit()
+            self.assertEqual(rolled_back[0]["job_id"], first[0]["job_id"])
+            self.assertTrue(rolled_back[0]["replayed"])
+            self.assertEqual(len(self.fixture.jobs), 3)
+
+    def test_invalid_physical_records_do_not_hide_next_carton(self):
+        header, first, _, second, _ = BATCH.read_bytes().splitlines()
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "damaged.csv"
+            source.write_bytes(b"\r\n".join([
+                b"\xef\xbb\xbf" + header,
+                b'"multiline starts',
+                first.replace(b"000042", b"000046"),
+                b'ends",remaining,data,would,be,invalid,1',
+                first,
+                b"too,few,columns",
+                b"\xff,invalid,utf8,values,here,24,1",
+                b"oversized" * 8192 + b',"another multiline field',
+                first.replace(b"000042", b"000047"),
+                b'ends",remaining,data,would,be,invalid,1',
+                second.replace(b"Synthetic, West", b'Synthetic ""West"", DC'),
+                b'"unterminated quote',
+                first.replace(b"000042", b"000048"),
+            ]))
+            results = self.submit(batch=source)
+        self.assertEqual(
+            [row["status"] for row in results],
+            ["invalid_record", "submitted", "invalid_record", "invalid_record",
+             "invalid_record", "submitted", "invalid_record"],
+        )
+        self.assertEqual([row["row"] for row in results], [1, 4, 5, 6, 7, 10, 11])
+        self.assertIn("quoting", results[0]["error"])
+        self.assertIn("UTF-8", results[3]["error"])
+        self.assertIn("64 KiB", results[4]["error"])
+        self.assertEqual(len(self.fixture.jobs), 2)
+        key = uuid.UUID(results[5]["idempotency_key"])
+        request, _ = self.fixture.jobs[key]
+        self.assertEqual(request["data"]["destination"]["value"], 'Synthetic "West", DC')
+
+    def test_help_does_not_print_service_url_from_environment(self):
+        env = {**self.env, "VELLUM_URL": "https://foo:synthetic-password@example.test"}
+        result = subprocess.run(
+            [str(BINARY), "--help"], env=env, capture_output=True, text=True, timeout=12
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("VELLUM_URL", result.stdout)
+        self.assertNotIn("synthetic-password", result.stdout + result.stderr)
+
+    def test_prefixed_quote_rejects_entire_ambiguous_record(self):
+        header, first, _, second, _ = BATCH.read_bytes().splitlines()
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "prefixed-quotes.csv"
+            source.write_bytes(b"\n".join([
+                header,
+                b'\xef\xbb\xbf"record begins after unexpected BOM',
+                first.replace(b"000042", b"000049"),
+                b'ends",remaining,data,would,be,invalid,1',
+                first,
+                b' "record begins after whitespace',
+                second.replace(b"000044", b"000050"),
+                b'ends",remaining,data,would,be,invalid,1',
+                second,
+            ]))
+            results = self.submit(batch=source)
+        self.assertEqual(
+            [(row["row"], row["status"], row["item_id"]) for row in results],
+            [(1, "invalid_record", None), (4, "submitted", "000042"),
+             (5, "invalid_record", None), (8, "submitted", "000044")],
+        )
+        self.assertEqual(len(self.fixture.requests), 2)
+
+
+class ServiceContract(CliTest):
+    def test_wms_fixture_on_real_service(self):
+        api = os.environ["VELLUM_FIXTURE_API_URL"]
+        url = urllib.parse.urlsplit(api)
+        self.assertEqual(url.scheme, "http")
+        self.assertIn(url.hostname, ("127.0.0.1", "::1"))
+        self.assertEqual(os.environ["VELLUM_FIXTURE_PRINTER_ID"], "carton-capture")
+        self.env = {
+            **os.environ,
+            "VELLUM_URL": api,
+            "VELLUM_TOKEN": os.environ["VELLUM_FIXTURE_OPERATOR_TOKEN"],
+        }
+        mapping = json.loads(MAPPING.read_text())
+        mapping.update(
+            revision_id=json.loads(os.environ["VELLUM_FIXTURE_PUBLICATION"])["revision_id"],
+            tenant_id=os.environ["VELLUM_FIXTURE_TENANT_ID"],
+            site_id=os.environ["VELLUM_FIXTURE_SITE_ID"],
+            printer_id=os.environ["VELLUM_FIXTURE_PRINTER_ID"],
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "wms-cartons.mapping.json"
+            path.write_text(json.dumps(mapping))
+            first = self.submit(mapping=path)
+            second = self.submit(mapping=path)
+        self.assertEqual(
+            [row["status"] for row in first],
+            ["submitted", "invalid_record", "submitted", "invalid_record"],
+        )
+        self.assertEqual(first[0]["item_id"], "000042")
+        for index in (0, 2):
+            self.assertFalse(first[index]["replayed"])
+            self.assertTrue(second[index]["replayed"])
+            self.assertEqual(first[index]["job_id"], second[index]["job_id"])
+        self.assertNotEqual(first[0]["job_id"], first[2]["job_id"])
+        status, = self.run_cli("status", "--tenant", mapping["tenant_id"], first[0]["job_id"], code=0)
+        self.assertEqual(status["revision_id"], mapping["revision_id"])
+        self.assertEqual(status["content_length"], 544)
+        self.assertEqual(status["content_sha256"], CARTON_SHA256)
+
+
+if __name__ == "__main__":
+    if "VELLUM_FIXTURE_PUBLICATION" in os.environ:
+        BINARY = Path(os.environ["VELLUM_INTEGRATIONS_BIN"]).resolve()
+        target = "ServiceContract"
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("binary", type=Path)
+        args = parser.parse_args()
+        BINARY = args.binary.resolve()
+        target = "Contract"
+    unittest.main(argv=[__file__], defaultTest=target, verbosity=2)

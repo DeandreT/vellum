@@ -12,8 +12,9 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json, submit_json_lines, submit_sqlite,
-    submit_tsv, submit_xlsx, submit_xml,
+    Client, JetStreamInput, Mapping, Outcome, fetch_csv_snapshot, submit_csv, submit_jetstream_one,
+    submit_json, submit_json_event, submit_json_lines, submit_sqlite, submit_tsv, submit_xlsx,
+    submit_xml,
 };
 
 #[derive(Parser)]
@@ -64,6 +65,25 @@ enum Command {
         #[arg(long)]
         mapping: PathBuf,
         input: PathBuf,
+    },
+    /// Submit one complete JSON event, including a previously retained delivery
+    SubmitEvent {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Handle one delivery from an existing durable JetStream consumer
+    SubmitJetstream {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long, env = "VELLUM_EVENT_BROKER", hide_env_values = true)]
+        broker: String,
+        #[arg(long)]
+        stream: String,
+        #[arg(long)]
+        consumer: String,
+        #[arg(long)]
+        archive: PathBuf,
     },
     /// Submit a read-only SQLite query, binding source keys as text
     SubmitSqlite {
@@ -131,6 +151,42 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
         Command::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json_lines(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitEvent { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_json_event(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitJetstream {
+            mapping,
+            broker,
+            stream,
+            consumer,
+            archive,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let token = env::var("VELLUM_EVENT_TOKEN")
+                .map_err(|_| "VELLUM_EVENT_TOKEN must contain a broker token")?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let result = runtime
+                .block_on(submit_jetstream_one(
+                    client,
+                    mapping,
+                    JetStreamInput {
+                        broker: &broker,
+                        token: &token,
+                        stream: &stream,
+                        consumer: &consumer,
+                        archive: &archive,
+                    },
+                ))
+                .map_err(|error| -> Box<dyn Error> { error })?;
+            let Some(event) = result else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            write_json_line(&mut output, &event)?;
+            matches!(event.item.outcome, Outcome::Submitted { .. })
         }
         Command::SubmitSqlite {
             mapping,

@@ -15,7 +15,7 @@ mod sqlite;
 mod xlsx;
 mod xml;
 
-pub use json::{submit_json, submit_json_lines};
+pub use json::{submit_json, submit_json_event, submit_json_lines};
 pub use sqlite::submit_sqlite;
 pub use xlsx::submit_xlsx;
 pub use xml::submit_xml;

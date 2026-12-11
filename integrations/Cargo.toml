@@ -9,9 +9,11 @@ rust-version = "1.90"
 license = "GPL-3.0-only"
 
 [dependencies]
+async-nats = { version = "0.52", default-features = false, features = ["jetstream", "ring"] }
 calamine = "0.36"
 clap = { version = "4.6", features = ["derive", "env"] }
 csv = "1.4"
+futures-util = "0.3"
 httpdate = "1"
 ir = { path = "../crates/ir" }
 roxmltree = "0.21"
@@ -20,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
 ureq = { version = "3.3", default-features = false, features = ["json", "rustls"] }
 uuid = { version = "1", features = ["serde", "v5"] }
 zip = { version = "8.6", default-features = false, features = ["deflate"] }

@@ -75,12 +75,26 @@ pub enum SourceValue<'a> {
     Integer(i64),
     Decimal(f64),
     Boolean(bool),
+    /// Workbook numeric cells do not inherently distinguish whole and decimal values.
+    WorkbookNumber(f64),
 }
 
 impl<'a> SourceValue<'a> {
     pub(crate) fn text(self) -> Option<&'a str> {
         match self {
             Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn integer(self) -> Option<i64> {
+        match self {
+            Self::Integer(value) => Some(value),
+            Self::WorkbookNumber(value)
+                if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 =>
+            {
+                Some(value as i64)
+            }
             _ => None,
         }
     }
@@ -175,13 +189,14 @@ impl Mapping {
     }
 
     pub(crate) fn source_copies(&self, value: Option<SourceValue<'_>>) -> Result<u32, RecordError> {
-        match value {
-            Some(SourceValue::Text(raw)) => self.copies(raw),
-            Some(SourceValue::Integer(raw)) if raw > 0 => {
-                u32::try_from(raw).map_err(|_| RecordError::Copies(self.copies_column.clone()))
-            }
-            _ => Err(RecordError::Copies(self.copies_column.clone())),
+        if let Some(SourceValue::Text(raw)) = value {
+            return self.copies(raw);
         }
+        value
+            .and_then(SourceValue::integer)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| RecordError::Copies(self.copies_column.clone()))
     }
 
     pub(crate) fn check_columns<'a>(
@@ -242,8 +257,10 @@ fn typed_value(raw: SourceValue<'_>, kind: ValueType) -> Option<Value> {
             ValueType::Boolean => Value::Boolean(raw.parse().ok()?),
             ValueType::Date => Value::Date(raw.to_owned()),
         },
-        (SourceValue::Integer(value), ValueType::Integer) => Value::Integer(value),
-        (SourceValue::Decimal(value), ValueType::Decimal) => Value::Decimal(value),
+        (value, ValueType::Integer) => Value::Integer(value.integer()?),
+        (SourceValue::Decimal(value) | SourceValue::WorkbookNumber(value), ValueType::Decimal) => {
+            Value::Decimal(value)
+        }
         (SourceValue::Boolean(value), ValueType::Boolean) => Value::Boolean(value),
         _ => return None,
     };

@@ -4,6 +4,7 @@
 import argparse
 import copy
 import csv
+from datetime import date
 import http.server
 import io
 import json
@@ -18,6 +19,7 @@ import unittest
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +39,61 @@ TYPED_CARTON = {
     "lot": "L0042", "units": "2", "total_grams": "250", "order_id": "WO-0107",
     "station": "CAPTURE-1", "due": "2026-02-03", "copies": "1",
 }
+
+
+def write_carton_workbook(path, records, shared_count=None):
+    sheet = ET.Element("worksheet", {"xmlns": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"})
+    rows = ET.SubElement(sheet, "sheetData")
+    for number, source in enumerate([list(TYPED_CARTON), *records], start=1):
+        row = ET.SubElement(rows, "row", {"r": str(number)})
+        for index, value in enumerate(source):
+            if value is None:
+                continue
+            coordinate = f"{chr(ord('A') + index)}{number}"
+            cell = ET.SubElement(row, "c", {"r": coordinate})
+            if isinstance(value, str):
+                cell.set("t", "inlineStr")
+                ET.SubElement(ET.SubElement(cell, "is"), "t").text = value
+                continue
+            if isinstance(value, bool):
+                cell.set("t", "b")
+                value = int(value)
+            elif isinstance(value, date):
+                cell.set("s", "1")
+                value = (value - date(1899, 12, 30)).days
+            elif isinstance(value, tuple):
+                formula, value = value
+                ET.SubElement(cell, "f").text = formula
+            ET.SubElement(cell, "v").text = str(value)
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        package.writestr("[Content_Types].xml", """
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>""")
+        package.writestr("_rels/.rels", """
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="workbook" Target="xl/workbook.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>
+</Relationships>""")
+        package.writestr("xl/workbook.xml", """
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Cartons" sheetId="1" r:id="sheet"/></sheets>
+</workbook>""")
+        package.writestr("xl/_rels/workbook.xml.rels", """
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="sheet" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/>
+</Relationships>""")
+        package.writestr("xl/styles.xml", """
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+</styleSheet>""")
+        package.writestr("xl/worksheets/sheet1.xml", ET.tostring(sheet, encoding="utf-8"))
+        if shared_count is not None:
+            package.writestr("xl/sharedStrings.xml", f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
 
 
 class JobsFixture(http.server.HTTPServer):
@@ -576,6 +633,43 @@ class Contract(CliTest):
         self.assertEqual(self.run_cli(*command, stdin=xml[:-5], code=1), [])
         self.assertEqual(len(self.fixture.requests), requests)
         self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_xlsx_imports_typed_cells_and_isolates_bad_records(self):
+        typed = {
+            **TYPED_CARTON, "due": date(2026, 2, 3), "active": True,
+            "units": 2, "total_grams": 250, "copies": 1,
+        }
+        records = [list(row.values()) for row in (
+            typed,
+            {**typed, "carton_id": "CARTON-0043", "item_id": 42},
+            {**typed, "carton_id": "CARTON-0044", "units": ("1+1", 2)},
+            {**typed, "lot": "changed-lot"},
+            {**typed, "carton_id": "CARTON-0046", "due": None},
+            {**typed, "carton_id": "CARTON-0045"},
+        )]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cartons.xlsx"
+            write_carton_workbook(path, records)
+            command = ("submit-xlsx", "--mapping", LOOKUP_MAPPING, "--sheet", "Cartons", path)
+            results = self.run_cli(*command, code=2)
+            self.assertEqual(
+                [row["status"] for row in results],
+                ["submitted", "invalid_record", "invalid_record", "rejected",
+                 "invalid_record", "submitted"],
+            )
+            self.assertIn("item_id", results[1]["error"])
+            self.assertIn("literal", results[2]["error"])
+            self.assertEqual(results[3]["http_status"], 409)
+            self.assertIn("due", results[4]["error"])
+            self.assert_typed_file_record(results[0])
+            replay = self.run_cli(*command, code=2)
+            self.assertEqual(results[0]["job_id"], replay[0]["job_id"])
+            self.assertTrue(replay[0]["replayed"])
+            requests = len(self.fixture.requests)
+            write_carton_workbook(path, records, shared_count=10**12)
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(len(self.fixture.requests), requests)
+            self.assertEqual(len(self.fixture.jobs), 2)
 
 
 class ServiceContract(CliTest):

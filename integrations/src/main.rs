@@ -13,7 +13,7 @@ use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
     Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json_lines, submit_sqlite, submit_tsv,
-    submit_xml,
+    submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -43,6 +43,14 @@ enum Command {
     SubmitXml {
         #[arg(long)]
         mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map literal workbook cells from a named XLSX worksheet
+    SubmitXlsx {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        sheet: String,
         input: PathBuf,
     },
     /// Map one JSON object per line from a file or standard input (-)
@@ -101,6 +109,14 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
         Command::SubmitXml { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xml(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitXlsx {
+            mapping,
+            sheet,
+            input,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_xlsx(&client, &mapping, open_input(&input)?, &sheet, report)?
         }
         Command::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;

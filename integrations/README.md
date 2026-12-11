@@ -90,6 +90,17 @@ fail their record. XML documents with invalid syntax or a DTD are refused
 before any row is submitted. The XML input limit is 16 MiB. Both commands
 also accept `-` for standard input.
 
+Use `submit-xlsx --mapping mapping.json --sheet Cartons orders.xlsx` for a
+named worksheet in an XLSX values export. Put unique text headers in row 1.
+Store carton IDs, GTINs and other identifiers in text cells: applying a
+visual leading-zero format to a numeric cell does not restore the original
+identifier. The adapter reads Unicode strings, native booleans and numbers,
+and native or ISO dates containing an entire calendar day. Use literal
+exported values; formula cells and spreadsheet errors invalidate their
+row without stopping later rows. Blank rows are skipped. Input archives are
+bounded to 16 MiB compressed, 64 MiB expanded and 500,000 cells in the
+selected worksheet.
+
 ## Ingest JSON Lines or join database records
 
 Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON

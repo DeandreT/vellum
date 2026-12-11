@@ -152,7 +152,7 @@ fn read_line(
     let scan = if header {
         line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)
     } else {
-        line
+        line.as_slice()
     };
     quotes.scan(scan.strip_suffix(b"\n").unwrap_or(scan));
 

@@ -65,6 +65,31 @@ new intake by selecting an earlier version. For outstanding work, always retain
 the mapping used to submit it. Changing the mapping version does not change
 the source idempotency key or make an admitted job eligible to print again.
 
+## Ingest tab-delimited and XML exports
+
+Run `submit-tsv --mapping mapping.json orders.tsv` for tab-separated fields,
+with the same UTF-8, single-line records and quote handling as CSV. With
+`submit-xml --mapping mapping.json orders.xml`, use a complete UTF-8 document
+containing `<records><record>…</record></records>`. Each child element inside
+a record is one named source field containing text. For example:
+
+```xml
+<records>
+  <record>
+    <item_id>000042</item_id>
+    <due>2026-02-03</due>
+    <title>Café 箱</title>
+    <copies>1</copies>
+  </record>
+</records>
+```
+
+Use the mapping to declare `item_id` as text and `due` as a date. XML fields
+are unqualified, without attributes or nested elements; duplicate field names
+fail their record. XML documents with invalid syntax or a DTD are refused
+before any row is submitted. The XML input limit is 16 MiB. Both commands
+also accept `-` for standard input.
+
 ## Ingest JSON Lines or join database records
 
 Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON

@@ -20,6 +20,7 @@ formats.workspace = true
 spooler.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+png = "0.18"
 windows-print = { path = "../windows-print" }
 
 [lints]

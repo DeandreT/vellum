@@ -1,6 +1,7 @@
 mod agent;
 mod journal;
 mod routes;
+mod windows_driver;
 
 use std::{collections::BTreeMap, io, path::PathBuf};
 

@@ -1,7 +1,7 @@
 source
 | extend f = parse_json(Log).fields
 | extend event = tostring(f.event)
-| where event in (dynamic(__EVENTS__))
+| where event in (parse_json('__EVENTS__'))
 | extend
     logical_queue_depth = tolong(f.logical_queue_depth),
     oldest_uncompleted_age_seconds = tolong(f.oldest_uncompleted_age_seconds),
@@ -15,14 +15,14 @@ source
       (isnull(oldest_pending_outbox_age_seconds) or oldest_pending_outbox_age_seconds >= 0))
 | where event != "ready_latency" or ready_latency_seconds >= 0
 | where event != "agent_heartbeat" or agent_id matches regex "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-| where event != "receipt_committed" or outcome in (dynamic(__RECEIPTS__))
-| where event != "restore_operation" or outcome in (dynamic(__RESTORE__))
+| where event != "receipt_committed" or outcome in (parse_json('__RECEIPTS__'))
+| where event != "restore_operation" or outcome in (parse_json('__RESTORE__'))
 | project TimeGenerated, ContainerAppName, JobName, EnvironmentName, RevisionName,
     Log = tostring(case(
-      event == "queue_sample", bag_pack("event", event, "logical_queue_depth", logical_queue_depth,
+      event == "queue_sample", pack("event", event, "logical_queue_depth", logical_queue_depth,
         "oldest_uncompleted_age_seconds", oldest_uncompleted_age_seconds,
         "oldest_pending_outbox_age_seconds", oldest_pending_outbox_age_seconds),
-      event == "ready_latency", bag_pack("event", event, "ready_latency_seconds", ready_latency_seconds),
-      event == "agent_heartbeat", bag_pack("event", event, "agent_id", agent_id),
-      event in ("receipt_committed", "restore_operation"), bag_pack("event", event, "outcome", outcome),
-      bag_pack("event", event)))
+      event == "ready_latency", pack("event", event, "ready_latency_seconds", ready_latency_seconds),
+      event == "agent_heartbeat", pack("event", event, "agent_id", agent_id),
+      event in ("receipt_committed", "restore_operation"), pack("event", event, "outcome", outcome),
+      pack("event", event)))

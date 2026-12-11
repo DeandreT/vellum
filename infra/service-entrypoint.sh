@@ -2,15 +2,18 @@
 set -euo pipefail
 
 recovery=false
+report_restore() {
+  local status=$? outcome=failed
+  if (( status == 0 )); then outcome=completed; fi
+  printf '{"fields":{"event":"restore_operation","outcome":"%s"}}\n' "$outcome"
+}
 if [[ ${VELLUM_MODE:-} == azure ]]; then
-  if [[ ${1:-} == recover-job ]]; then
-    recovery=true
-    trap 'if (( $? == 0 )); then
-      printf "%s\n" '\''{"fields":{"event":"restore_operation","outcome":"completed"}}'\''
-    else
-      printf "%s\n" '\''{"fields":{"event":"restore_operation","outcome":"failed"}}'\'' >&2
-    fi' EXIT
-  fi
+  case "${1:-}" in
+    prepare-restore|hold-restored-job|recover-job)
+      recovery=true
+      trap report_restore EXIT
+      ;;
+  esac
   # The private endpoint is selected by ARM. A copied Key Vault secret must not
   # silently attach an isolated recovery job or workload to its source server.
   invalid_dsn() {

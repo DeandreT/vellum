@@ -15,7 +15,7 @@ jq -e --arg id "$INSTANCE" --arg region "$REGION" --arg stage "$STAGE" --arg uui
   (.retentionDays | type == "number" and floor == . and . >= 30 and . <= 365) and
   ([.maxQueueDepth, .maxQueueAgeSeconds, .maxJobAgeSeconds, .maxReadinessLatencySeconds] |
     all(.[]; type == "number" and floor == . and . > 0)) and
-  (.contactDeadlineMinutes | type == "number" and floor == . and . >= 2 and . <= 30) and
+  (.contactDeadlineMinutes | type == "number" and floor == . and . >= 5 and . <= 30) and
   (.expectedAgents | type == "array" and length <= 250 and unique == sort and
     all(.[]; strings | test($uuid))) and
   (if $stage == "sandbox" then true else .expectedAgents != [] end)
@@ -38,6 +38,10 @@ if [[ $phase == alerts ]]; then
   action_group=$(jq -er '.actionGroupId' "$policy")
   [[ ${action_group,,} =~ ^/subscriptions/[a-f0-9-]{36}/resourcegroups/[^/]+/providers/microsoft.insights/actiongroups/[^/]+$ ]] ||
     fail 'An approved action group is required for alerts.'
+  if [[ $STAGE != sandbox ]]; then
+    jq -e '.redactionVerified == true and (.redactionEvidence | strings | startswith("https://"))' "$policy" >/dev/null ||
+      fail 'Qualify the redaction with synthetic console and system logs before enabling persistent collection.'
+  fi
 else
   action_group=''
 fi

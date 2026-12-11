@@ -16,7 +16,7 @@ param maxQueueAgeSeconds int
 param maxJobAgeSeconds int
 @minValue(1)
 param maxReadinessLatencySeconds int
-@minValue(2)
+@minValue(5)
 @maxValue(30)
 param contactDeadlineMinutes int = 5
 @description('Opaque enrolled agent UUIDs expected to contact this environment. No names or printer IDs.')
@@ -123,7 +123,7 @@ var rules = [
     key: 'worker-silence'
     title: 'Vellum queue telemetry missing'
     severity: 2
-    query: '${samples} | summarize Value = iff(count() == 0, 1, 0)'
+    query: '${samples} | summarize Samples = count() | project Value = iff(Samples == 0, 1, 0)'
     threshold: 0
   }
   {
@@ -144,7 +144,7 @@ var rules = [
     key: 'restore-failure'
     title: 'Vellum isolated restore operation failed'
     severity: 1
-    query: '${readConsole} | where JobName == "${name}-recovery" and signal.event == "restore_operation" and signal.outcome == "failed" | summarize Value = count()'
+    query: '${readConsole} | where (JobName == "${name}-recovery" or JobName startswith "${name}-recovery-") and signal.event == "restore_operation" and signal.outcome == "failed" | summarize Value = count()'
     threshold: 0
   }
 ]

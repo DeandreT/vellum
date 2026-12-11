@@ -8,7 +8,9 @@ license.workspace = true
 [dependencies]
 barcoders = { version = "2", default-features = false }
 datamatrix = "0.3"
+percent-encoding = "2.3"
 qrcodegen = "1.8"
+url = "2.5"
 thiserror.workspace = true
 ir.workspace = true
 expr.workspace = true

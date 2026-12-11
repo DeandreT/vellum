@@ -242,7 +242,10 @@ fn emit_native(
                 }
             }
             if layout.caption.is_some()
-                || matches!(style.symbology, Symbology::Qr | Symbology::DataMatrix)
+                || matches!(
+                    style.symbology,
+                    Symbology::Qr | Symbology::Gs1DigitalLinkQr | Symbology::DataMatrix
+                )
             {
                 return Ok(None);
             }

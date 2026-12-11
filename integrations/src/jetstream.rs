@@ -1,7 +1,6 @@
 use std::{
     error::Error,
-    fs::File,
-    io::{self, Write},
+    io,
     net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -15,7 +14,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use ureq::http::Uri;
 
-use crate::{Client, ItemReport, Mapping, Outcome, submit_json_event};
+use crate::{Client, ItemReport, Mapping, Outcome, snapshot::Snapshot, submit_json_event};
 
 type DeliveryError = Box<dyn Error + Send + Sync>;
 
@@ -158,7 +157,7 @@ fn process_event(
     // comes from the configured source ID and payload, not the broker sequence.
     write_evidence(&directory, "source.json", payload)?;
     #[cfg(unix)]
-    File::open(&archive)?.sync_all()?;
+    std::fs::File::open(&archive)?.sync_all()?;
     let mut item = None;
     submit_json_event(client, mapping, payload, |report| {
         item = Some(report);
@@ -178,11 +177,9 @@ fn process_event(
 }
 
 fn write_evidence(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let mut output = tempfile::NamedTempFile::new_in(directory)?;
-    output.write_all(bytes)?;
-    output.as_file().sync_all()?;
-    output.persist_noclobber(directory.join(name))?;
-    #[cfg(unix)]
-    File::open(directory)?.sync_all()?;
+    let destination = directory.join(name);
+    let mut snapshot = Snapshot::new(&destination)?;
+    snapshot.copy(bytes, bytes.len() as u64)?;
+    snapshot.publish()?;
     Ok(())
 }

@@ -13,7 +13,9 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use formats::{CompileOptions, Diagnostic, MAX_INPUT_BYTES, OutputFormat};
+use formats::{
+    CompileOptions, Diagnostic, MAX_INPUT_BYTES, OutputFormat, ResidentInventory, ThermalProfile,
+};
 use ir::{Dpi, Record, RevisionPackage, Template};
 use migration::{ImportBatch, Source};
 use serde_json::json;
@@ -70,6 +72,16 @@ enum Command {
         #[command(flatten)]
         render: Render,
     },
+    /// Create an offline ZPL asset download file and list its exact inventory.
+    ThermalProvision {
+        input: PathBuf,
+        #[arg(long)]
+        thermal_profile: PathBuf,
+        #[arg(long)]
+        font_file: Option<PathBuf>,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Build a deterministic revision package (`.vpack`).
     Package {
         input: PathBuf,
@@ -100,6 +112,12 @@ struct Render {
     dpi: u16,
     #[arg(long)]
     data: Option<PathBuf>,
+    /// Require a station's declared thermal language, DPI and output policy.
+    #[arg(long)]
+    thermal_profile: Option<PathBuf>,
+    /// Verified station inventory required for a ZPL stored-form profile.
+    #[arg(long, requires = "thermal_profile")]
+    resident_inventory: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -141,6 +159,21 @@ impl Render {
         let options = CompileOptions {
             dpi: Dpi::try_from(self.dpi)?,
         };
+        if let Some(profile) = &self.thermal_profile {
+            let profile: ThermalProfile = json_file(profile)?;
+            let inventory = self
+                .resident_inventory
+                .as_deref()
+                .map(json_file::<ResidentInventory>)
+                .transpose()?;
+            return Ok(profile.compile(
+                &template,
+                &record,
+                format.into(),
+                options,
+                inventory.as_ref(),
+            )?);
+        }
         Ok(formats::compile(
             &template,
             &record,
@@ -187,6 +220,19 @@ fn run(command: Command) -> Result<()> {
             stdout(
                 &json!({ "path": output, "format": compiled.format, "bytes": compiled.bytes.len(), "sha256": compiled.sha256 }),
             )
+        }
+        Command::ThermalProvision {
+            input,
+            thermal_profile,
+            font_file,
+            output,
+        } => {
+            let template = load_template(&input)?;
+            let profile: ThermalProfile = json_file(&thermal_profile)?;
+            let font = font_file.as_deref().map(read).transpose()?;
+            let provisioning = profile.provision(&template, font.as_deref())?;
+            save(&output, &provisioning.bytes)?;
+            stdout(&provisioning.inventory)
         }
         Command::Package { input, output } => {
             let package = RevisionPackage::new(&load_template(&input)?)?;

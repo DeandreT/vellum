@@ -135,3 +135,58 @@ Retain exact artifact, OS/driver, route, device settings, media, independent
 readback, physical measurements and failure evidence together for each tested
 profile. A loopback capture, queue ID, emulator or compatibility build cannot
 qualify a physical profile.
+
+### Declare a thermal output profile
+
+Use `--thermal-profile profile.json` with `vellum compile` or `vellum print` to
+pin the language, DPI and rendering policy. The values must match `--format`
+and `--dpi`. For example:
+
+```json
+{"format":"zpl","dpi":203,"output":{"mode":"native"}}
+```
+
+ZPL, EPL, TSPL and CPCL support `native` and `raster`. Native sends only
+supported printer commands, using built-in fonts for text; it fails if the
+label needs raster graphics. Raster sends a monochrome image in the declared
+language and fails if the renderer lacks a required glyph. Omitting the profile
+keeps the existing automatic behavior. Use a RAW route for these payloads.
+
+ZPL also supports `zpl_recall` for layouts with static native elements, bound
+ASCII text fields, and named, dot-matched resident graphics. Profiles can
+select a resident TrueType font by name and SHA-256:
+
+```json
+{
+  "format": "zpl",
+  "dpi": 203,
+  "output": {
+    "mode": "zpl_recall",
+    "form": "R:DOCK.ZPL",
+    "graphics": {"logo-element": "R:LOGO.GRF"}
+  }
+}
+```
+
+Build the download bytes separately with `vellum thermal-provision
+label.vellum --thermal-profile profile.json --output provision.zpl`. If the
+profile declares `font: {"name":"E:LABEL.TTF","sha256":"…"}`, also pass the exact
+TrueType file with `--font-file`. The command emits the expected inventory as
+JSON on stdout and does not contact a printer. Form and graphic names use
+1–8 uppercase letters or digits. `R:` storage is volatile.
+
+Provision only a declared station, then independently confirm its resident
+objects and retain the station inventory. Pass that JSON as
+`--resident-inventory` when compiling or printing a recall. Missing names and
+mismatched versions fail before output. The expected font digest hashes the
+TTF bytes, the graphic digest hashes the four-byte big-endian row stride
+followed by packed rows, and the form digest hashes the generated `^DF` block.
+The CLI compares the supplied inventory; it cannot read the station or detect
+an unreported reset. Stored forms with variable barcodes, and asset download
+or form recall for EPL, TSPL and CPCL, are outside this profile.
+
+Run `scripts/check-thermal-profiles.py` against a built CLI and an approved test
+TTF to retain four-language payloads and the ZPL download and recall fixtures.
+Use [F08](qualification/FIXTURES.md#f08--hardware-station-and-physical-evidence)
+to confirm the commands, object readback, media and physical output on each
+supported firmware.

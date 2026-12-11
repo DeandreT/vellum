@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use migration::{MigrationOrigin, MigrationReport};
+pub use thermal::{
+    Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplResident,
+};
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 

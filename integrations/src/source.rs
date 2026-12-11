@@ -10,12 +10,12 @@ use uuid::Uuid;
 
 use crate::{Client, Mapping, MappingError, SourceValue};
 
-mod json_lines;
+mod json;
 mod sqlite;
 mod xlsx;
 mod xml;
 
-pub use json_lines::submit_json_lines;
+pub use json::{submit_json, submit_json_lines};
 pub use sqlite::submit_sqlite;
 pub use xlsx::submit_xlsx;
 pub use xml::submit_xml;
@@ -36,6 +36,10 @@ pub enum BatchError {
     Database(#[from] rusqlite::Error),
     #[error("invalid SQLite query configuration: {0}")]
     Query(&'static str),
+    #[error("invalid JSON document: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid JSON intake: {0}")]
+    JsonShape(&'static str),
     #[error("invalid XML document: {0}")]
     Xml(#[from] roxmltree::Error),
     #[error("invalid XML intake: {0}")]

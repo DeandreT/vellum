@@ -101,7 +101,14 @@ row without stopping later rows. Blank rows are skipped. Input archives are
 bounded to 16 MiB compressed, 64 MiB expanded and 500,000 cells in the
 selected worksheet.
 
-## Ingest JSON Lines or join database records
+## Ingest JSON documents or JSON Lines
+
+Use `submit-json --mapping mapping.json orders.json` for a complete UTF-8
+JSON array of records. The command validates document syntax and the outer
+array before submitting anything. The limit is 16 MiB and 100,000 items.
+Each array element has a one-based report ordinal. Non-record elements, invalid
+field values and items over 64 KiB fail individually. Validate item IDs as text
+in the same mapping used by other sources.
 
 Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON
 objects, one per line. Use `-` for standard input. Each object can contain
@@ -112,6 +119,8 @@ mapped value, duplicate JSON key or malformed line is reported without
 stopping later lines. Archive delivered events before reading them from
 standard input if the upstream sender cannot replay them. The command
 does not subscribe to or settle deliveries with a message broker.
+
+## Join database records
 
 Use `submit-sqlite` with a read-only SQLite database or a consistent,
 versioned source snapshot. The connector uses bundled SQLite 3.54.1.

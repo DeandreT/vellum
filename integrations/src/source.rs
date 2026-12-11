@@ -16,7 +16,8 @@ mod xml;
 
 pub use json_lines::submit_json_lines;
 pub use sqlite::submit_sqlite;
-pub use xml::submit_xml;
+pub use xml::{SoapResponse, SoapVersion, submit_soap_xml, submit_xml};
+pub(crate) use xml::{has_soap_operation, parse_xml, read_xml};
 
 const MAX_ROW_BYTES: usize = 64 * 1024;
 

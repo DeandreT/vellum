@@ -8,12 +8,13 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot, submit_csv,
-    submit_json_lines, submit_sqlite, submit_tsv, submit_xml,
+    Client, Mapping, SoapResponse, SoapVersion, fetch_csv_snapshot, fetch_sftp_snapshot,
+    fetch_soap_snapshot, retain_file_snapshot, submit_csv, submit_json_lines, submit_soap_xml,
+    submit_sqlite, submit_tsv, submit_xml,
 };
 
 #[derive(Parser)]
@@ -93,12 +94,69 @@ enum Command {
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
     },
+    /// Request a SOAP export, retain the envelope and submit its records
+    SubmitSoap {
+        #[command(flatten)]
+        response: SoapOptions,
+        #[arg(long)]
+        action: String,
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
+    },
+    /// Submit a retained SOAP response without repeating the export request
+    SubmitSoapSnapshot {
+        #[command(flatten)]
+        response: SoapOptions,
+        snapshot: PathBuf,
+    },
     /// Get an admitted job's state from the service
     Status {
         #[arg(long)]
         tenant: Uuid,
         job_id: Uuid,
     },
+}
+
+#[derive(Args)]
+struct SoapOptions {
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long, default_value = "1.2", value_parser = parse_soap_version)]
+    soap_version: SoapVersion,
+    #[arg(long)]
+    response_namespace: String,
+    #[arg(long)]
+    response_element: String,
+}
+
+impl SoapOptions {
+    fn profile(&self) -> SoapResponse<'_> {
+        SoapResponse {
+            version: self.soap_version,
+            namespace: &self.response_namespace,
+            element: &self.response_element,
+        }
+    }
+}
+
+fn parse_soap_version(value: &str) -> Result<SoapVersion, &'static str> {
+    match value {
+        "1.1" => Ok(SoapVersion::V11),
+        "1.2" => Ok(SoapVersion::V12),
+        _ => Err("expected SOAP version 1.1 or 1.2"),
+    }
+}
+
+fn source_token() -> Result<Option<String>, env::VarError> {
+    match env::var("VELLUM_SOURCE_TOKEN") {
+        Ok(token) => Ok(Some(token)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -157,12 +215,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             source,
         } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
-            let source_token = match env::var("VELLUM_SOURCE_TOKEN") {
-                Ok(token) => Some(token),
-                Err(env::VarError::NotPresent) => None,
-                Err(error) => return Err(error.into()),
-            };
-            let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
+            let input = fetch_csv_snapshot(&source, source_token()?.as_deref(), &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
         Command::SubmitFile {
@@ -185,6 +238,34 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitSoap {
+            response,
+            action,
+            request,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
+            let input = fetch_soap_snapshot(
+                &source,
+                source_token()?.as_deref(),
+                response.soap_version,
+                &action,
+                File::open(request)?,
+                &snapshot,
+            )?;
+            submit_soap_xml(&client, &mapping, input, response.profile(), report)?
+        }
+        Command::SubmitSoapSnapshot { response, snapshot } => {
+            let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
+            submit_soap_xml(
+                &client,
+                &mapping,
+                File::open(snapshot)?,
+                response.profile(),
+                report,
+            )?
         }
         Command::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;

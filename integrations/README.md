@@ -181,6 +181,32 @@ the retained mapping, actor and snapshot to retry without contacting the
 source. A scheduler should retain reports from exit code `2` for per-record
 handling and retry `unconfirmed` items according to the recorded retry delay.
 
+## Submit a SOAP export
+
+Use a configured document/literal SOAP operation that exports a complete
+batch. Supply the request envelope and the expected namespace and name of
+the response operation. This profile supports SOAP 1.1 and 1.2 with one
+operation in the Body, no SOAP Header, and one unqualified `<records>`
+payload inside the response operation. Records use the same flat,
+unqualified fields as `submit-xml`.
+
+```sh
+vellum-integrations submit-soap --mapping mapping.json --soap-version 1.2 \
+  --action urn:example:export --request request.xml --snapshot retained/response.xml \
+  --response-namespace urn:example:wms --response-element ExportResponse \
+  https://source.example/soap
+vellum-integrations submit-soap-snapshot --mapping mapping.json --soap-version 1.2 \
+  --response-namespace urn:example:wms --response-element ExportResponse retained/response.xml
+```
+
+The fetch uses the same HTTPS, separate source bearer token and complete
+response framing as `submit-http`, with a POST instead of a GET. Each run
+sends the export request once. The raw response is retained at a fresh path,
+and a fault, unexpected operation or malformed envelope stops all admission.
+Only use a read-only export operation. Replay a retained envelope with
+`submit-soap-snapshot`, the same mapping and the same service actor; the
+source is not contacted again.
+
 ## Run the local contract fixture
 
 ```sh

@@ -2,11 +2,12 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Seek, Write},
     process::{Command, Stdio},
+    thread,
 };
 
 use serde_json::{Value, json};
 
-use super::routes::{CupsProcessError, wait_cups};
+use super::routes::wait_cups;
 
 pub(super) const PRINT_JOB: u16 = 0x0002;
 pub(super) const VALIDATE_JOB: u16 = 0x0004;
@@ -131,7 +132,6 @@ impl Request {
         input.write_all(&self.bytes)?;
         input.write_all(document)?;
         input.rewind()?;
-        let mut output = tempfile::tempfile()?;
         let mut errors = tempfile::tempfile()?;
         let mut curl = Command::new("curl");
         curl.args([
@@ -170,14 +170,29 @@ impl Request {
         }
         curl.arg(self.http_url)
             .stdin(Stdio::from(input))
-            .stdout(Stdio::from(output.try_clone()?))
+            .stdout(Stdio::piped())
             .stderr(Stdio::from(errors.try_clone()?));
-        let status = wait_cups(curl).map_err(|error| match error {
-            CupsProcessError::Start(error) => {
-                io::Error::other(format!("cannot start curl: {error}"))
-            }
-            CupsProcessError::Wait(error) => error,
+        let mut child = curl
+            .spawn()
+            .map_err(|error| io::Error::other(format!("cannot start curl: {error}")))?;
+        let output = child.stdout.take().ok_or_else(invalid)?;
+        // Older curl releases only enforce --max-filesize when the server
+        // supplied a length. Close the bounded pipe even for chunked replies.
+        let (status, bytes) = thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                let mut bytes = Vec::new();
+                output.take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
+                Ok::<_, io::Error>(bytes)
+            });
+            let status = wait_cups(&mut child);
+            let bytes = reader
+                .join()
+                .map_err(|_| io::Error::other("CUPS response reader failed"))??;
+            Ok::<_, io::Error>((status?, bytes))
         })?;
+        if bytes.len() as u64 > MAX_RESPONSE {
+            return Err(io::Error::other("CUPS response exceeds the maximum size"));
+        }
         if !status.success() {
             errors.rewind()?;
             let mut detail = Vec::new();
@@ -186,12 +201,6 @@ impl Request {
                 "CUPS HTTP request failed ({status}): {}",
                 String::from_utf8_lossy(&detail).trim()
             )));
-        }
-        output.rewind()?;
-        let mut bytes = Vec::new();
-        output.take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RESPONSE {
-            return Err(io::Error::other("CUPS response exceeds the maximum size"));
         }
         Response::parse(&bytes)
     }

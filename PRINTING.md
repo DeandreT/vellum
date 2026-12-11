@@ -78,9 +78,12 @@ formats when the queue provides them. Validation checks the one-copy ticket
 without sending a document. A valid ticket does not grant access to submit.
 The server authorizes both submission and cancellation.
 
-Job lookup and cancellation use the stored server, queue and spool ID from the
-journal, and check the live job name and queue first. A confirmed cancellation
-does not update the original handoff record or prove that no paper came out.
+Job lookup and cancellation use the server, queue and spool ID from the
+journal, and check the live queue and job title first. New job titles include
+a unique submission ID so a reused spool number cannot authorize cancellation
+of a different job. Older records can still be inspected; they cannot be used
+to cancel. A confirmed cancellation does not update the original handoff
+record or prove that no paper came out.
 If a request fails after sending, check the job state before taking further
 action.
 

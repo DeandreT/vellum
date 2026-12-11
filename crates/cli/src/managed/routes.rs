@@ -1,7 +1,7 @@
 use std::{
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, ExitStatus},
     thread,
     time::{Duration, Instant},
 };
@@ -9,6 +9,7 @@ use std::{
 use formats::{Compiled, OutputFormat};
 use serde::{Deserialize, Serialize};
 use spooler::{PrintError, PrintJob, StreamTarget, Tcp9100, Transport};
+use uuid::Uuid;
 
 use super::{Entry, Evidence, Outcome};
 use crate::Result;
@@ -194,20 +195,39 @@ fn cups(
     entry: &Entry,
     compiled: &Compiled,
 ) -> Submission {
-    if tls {
-        let spool_id =
-            super::queue::print_ipps(server, queue, raw, &entry.job_id, &compiled.bytes)?;
-        return Ok(Evidence::QueueAccepted { spool_id });
-    }
+    let submission_id = Uuid::new_v4();
+    let title = cups_title(&entry.job_id, submission_id);
+    let spool_id = if tls {
+        super::queue::print_ipps(server, queue, raw, &title, &compiled.bytes)?
+    } else {
+        cups_lp(server, queue, raw, &title, &compiled.bytes)?
+    };
+    Ok(Evidence::QueueAccepted {
+        spool_id,
+        submission_id: Some(submission_id),
+    })
+}
+
+pub(super) fn cups_title(job_id: &str, submission_id: Uuid) -> String {
+    format!("{job_id} [vellum {submission_id}]")
+}
+
+fn cups_lp(
+    server: &str,
+    queue: &str,
+    raw: bool,
+    title: &str,
+    bytes: &[u8],
+) -> std::result::Result<String, PrintError> {
     let mut input = tempfile::tempfile().map_err(PrintError::Open)?;
-    input.write_all(&compiled.bytes).map_err(PrintError::Open)?;
+    input.write_all(bytes).map_err(PrintError::Open)?;
     input.rewind().map_err(PrintError::Open)?;
     let mut output = tempfile::tempfile().map_err(PrintError::Open)?;
     let mut errors = tempfile::tempfile().map_err(PrintError::Open)?;
     let mut command = Command::new("lp");
     command
         .env("LC_ALL", "C")
-        .args(["-h", server, "-d", queue, "-n", "1", "-t", &entry.job_id])
+        .args(["-h", server, "-d", queue, "-n", "1", "-t", title])
         .stdin(input)
         .stdout(output.try_clone().map_err(PrintError::Open)?)
         .stderr(errors.try_clone().map_err(PrintError::Open)?);
@@ -217,10 +237,8 @@ fn cups(
         command.args(["-o", "document-format=application/pdf"]);
     }
     command.arg("-");
-    let status = wait_cups(command).map_err(|error| match error {
-        CupsProcessError::Start(error) => PrintError::Open(error),
-        CupsProcessError::Wait(error) => PrintError::DeliveryUnknown(error),
-    })?;
+    let mut child = command.spawn().map_err(PrintError::Open)?;
+    let status = wait_cups(&mut child).map_err(PrintError::DeliveryUnknown)?;
     if !status.success() {
         let mut detail = Vec::new();
         if errors.rewind().is_ok() {
@@ -246,9 +264,7 @@ fn cups(
         .ok_or_else(|| {
             PrintError::DeliveryUnknown(io::Error::other("CUPS did not return a queue job ID"))
         })?;
-    Ok(Evidence::QueueAccepted {
-        spool_id: spool_id.into(),
-    })
+    Ok(spool_id.into())
 }
 
 pub(super) fn cups_job_number(queue: &str, spool_id: &str) -> Option<u32> {
@@ -257,15 +273,7 @@ pub(super) fn cups_job_number(queue: &str, spool_id: &str) -> Option<u32> {
     (name.eq_ignore_ascii_case(queue) && (1..=i32::MAX as u32).contains(&number)).then_some(number)
 }
 
-pub(super) enum CupsProcessError {
-    Start(io::Error),
-    Wait(io::Error),
-}
-
-pub(super) fn wait_cups(
-    mut command: Command,
-) -> std::result::Result<std::process::ExitStatus, CupsProcessError> {
-    let mut child = command.spawn().map_err(CupsProcessError::Start)?;
+pub(super) fn wait_cups(child: &mut Child) -> io::Result<ExitStatus> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         match child.try_wait() {
@@ -274,9 +282,9 @@ pub(super) fn wait_cups(
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(CupsProcessError::Wait(result.err().unwrap_or_else(|| {
+                return Err(result.err().unwrap_or_else(|| {
                     io::Error::new(io::ErrorKind::TimedOut, "CUPS command timed out")
-                })));
+                }));
             }
         }
     };

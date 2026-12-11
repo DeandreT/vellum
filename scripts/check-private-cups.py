@@ -204,6 +204,7 @@ def exercise(binary, root, port, sink, env, cert):
             assert receipt["payload"]["sha256"] == hashlib.sha256(data).hexdigest(), receipt
             status = inspect(f"{name}-job", "job", name)
             assert status["spool_id"] == evidence["spool_id"], status
+            assert status["attributes"]["job-name"] == f"{name} [vellum {evidence['submission_id']}]"
             return data
 
         discover = vellum("discover", "queue", "discover", "--server", secured, "--tls")
@@ -243,6 +244,21 @@ def exercise(binary, root, port, sink, env, cert):
         inspect("cancel-denied", "cancel", "held-print", ok=False)
         assert "cancellation unconfirmed" in (receipts / "cancel-denied.err").read_text()
         admin("-p", "held", "-o", "printer-op-policy=default")
+        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        accepted = next(record["outcome"]["evidence"] for record in records
+                        if record["event"] == "finished" and record["job_id"] == "held-print")
+        stale = root / "stale-job.jsonl"
+        accepted["submission_id"] = "12345678-1234-4234-8234-123456789012"
+        stale.write_text("".join(json.dumps(record) + "\n" for record in records))
+        vellum("cancel-stale", "queue", "cancel", "--journal", stale,
+               "--job-id", "held-print", ok=False)
+        assert "does not match" in (receipts / "cancel-stale.err").read_text()
+        del accepted["submission_id"]
+        stale.write_text("".join(json.dumps(record) + "\n" for record in records))
+        vellum("cancel-legacy", "queue", "cancel", "--journal", stale,
+               "--job-id", "held-print", ok=False)
+        assert "legacy queue record" in (receipts / "cancel-legacy.err").read_text()
+        assert inspect("held-after-wrong-id", "job", "held-print") == pending
         canceled = inspect("cancel-accepted", "cancel", "held-print")
         assert canceled["spool_id"] == held["outcome"]["evidence"]["spool_id"]
         assert inspect("canceled-job", "job", "held-print")["attributes"]["job-state"] == 7

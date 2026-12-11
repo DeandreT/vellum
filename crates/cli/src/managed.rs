@@ -159,7 +159,11 @@ enum Outcome {
 enum Evidence {
     CaptureFile { path: PathBuf },
     LocalStream,
-    QueueAccepted { spool_id: String },
+    QueueAccepted {
+        spool_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission_id: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

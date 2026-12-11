@@ -5,7 +5,7 @@ use std::{
 };
 
 use clap::Args;
-use formats::{ImportOptions, Imported, InputFormat, MigrationOrigin, Severity};
+use formats::{ImportOptions, Imported, InputFormat, MigrationOrigin};
 use ir::{Dpi, RevisionPackage, Sha256Digest};
 use serde_json::{Value, json};
 
@@ -114,14 +114,15 @@ pub(super) fn inspect(path: &Path, source: &Source, report: bool) -> Result<()> 
         };
         let mut result = json!({ "manifest": package.manifest(), "template": imported.template });
         if report {
-            result["migration"] = json!(imported.migration_report(MigrationOrigin::Editable));
+            result["migration"] =
+                json!(imported.migration_report(MigrationOrigin::Editable, false));
         }
         return stdout(&result);
     }
     let (imported, origin) = source.load(path)?;
     let mut result = json!({ "template": imported.template, "diagnostics": imported.diagnostics });
     if report {
-        result["migration"] = json!(imported.migration_report(origin));
+        result["migration"] = json!(imported.migration_report(origin, false));
     }
     stdout(&result)
 }
@@ -137,24 +138,22 @@ pub(super) fn convert(
     diagnostics(&imported.diagnostics)?;
     let mut result = write(&imported, output, strict)?;
     if report {
-        result["migration"] = json!(imported.migration_report(origin));
+        result["migration"] = json!(imported.migration_report(origin, strict));
     }
     stdout(&result)
 }
 
 fn write(imported: &Imported, output: &Path, strict: bool) -> Result<Value> {
-    imported.require_resolved()?;
-    if strict
-        && imported
-            .diagnostics
-            .iter()
-            .any(|item| item.severity == Severity::Unsupported)
-    {
-        return Err(io::Error::other("strict import refused unsupported features").into());
-    }
+    imported.require_conversion(strict)?;
+    let path = reportable_path(output)?;
     let bytes = imported.template.canonical_json()?;
     save(output, &bytes)?;
-    Ok(json!({ "path": output, "bytes": bytes.len(), "sha256": Sha256Digest::of(&bytes) }))
+    Ok(json!({ "path": path, "bytes": bytes.len(), "sha256": Sha256Digest::of(&bytes) }))
+}
+
+fn reportable_path(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .ok_or_else(|| io::Error::other(format!("path is not valid UTF-8: {}", path.display())))
 }
 
 impl ImportBatch {
@@ -167,7 +166,7 @@ impl ImportBatch {
             .inputs
             .iter()
             .map(|input| {
-                let mut result = json!({ "input": input });
+                let mut result = json!({ "input": input.to_string_lossy() });
                 match self.convert_one(input, &mut result) {
                     Ok(()) => {}
                     Err(error) => {
@@ -188,6 +187,7 @@ impl ImportBatch {
     }
 
     fn convert_one(&self, input: &Path, result: &mut Value) -> Result<()> {
+        reportable_path(input)?;
         let mut name = input
             .file_name()
             .ok_or_else(|| io::Error::other("batch input must name a file"))?
@@ -195,7 +195,7 @@ impl ImportBatch {
         name.push(".vellum");
         let output = self.output_dir.join(name);
         let (imported, origin) = self.source.load(input)?;
-        result["migration"] = json!(imported.migration_report(origin));
+        result["migration"] = json!(imported.migration_report(origin, self.strict));
         result["output"] = write(&imported, &output, self.strict)?;
         Ok(())
     }

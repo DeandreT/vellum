@@ -92,7 +92,10 @@ vellum import-batch --strict -o converted label.vpack capture.zpl > conversion.j
 Each successful input produces `<input filename>.vellum`; the JSON report
 records the output digest, recovered objects, losses, and any per-input
 failure. A batch continues after an individual failure and exits nonzero if
-any file failed. It never changes the source files or replaces earlier output.
+any file failed. Paths that cannot be represented as UTF-8 in the report
+are refused per input before writing. The migration report's `blocked` flag
+reflects the selected strict policy. The batch never changes the source
+files or replaces earlier output.
 
 Example templates also include a [pick-face bin label](examples/bin-location.vellum)
 and a [pallet SKU/lot label](examples/pallet-lot.vellum). The carton uses typed data

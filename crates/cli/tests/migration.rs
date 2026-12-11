@@ -186,3 +186,142 @@ fn batch_reports_rendered_artwork_and_blocks_symbol_loss_and_counter_reset() {
         assert!(!dir.join("unsafe.vellum").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn batch_reports_non_utf8_paths_and_continues_without_writing_them() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let invalid = OsStr::from_bytes(b"bad-\xff.zpl");
+    for name in [OsStr::new("first.zpl"), invalid, OsStr::new("last.zpl")] {
+        fs::write(dir.join(name), GRAPHIC).unwrap();
+    }
+    fs::create_dir(dir.join("converted")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vellum"))
+        .current_dir(dir)
+        .args(["import-batch", "first.zpl"])
+        .arg(invalid)
+        .args(["last.zpl", "-o", "converted"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = report["results"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["output"]["path"], "converted/first.zpl.vellum");
+    assert!(
+        entries[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("valid UTF-8")
+    );
+    assert_eq!(entries[2]["output"]["path"], "converted/last.zpl.vellum");
+    assert_eq!(fs::read_dir(dir.join("converted")).unwrap().count(), 2);
+
+    let invalid_output = OsStr::from_bytes(b"converted-\xff");
+    fs::create_dir(dir.join(invalid_output)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vellum"))
+        .current_dir(dir)
+        .args(["import-batch", "first.zpl", "-o"])
+        .arg(invalid_output)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("valid UTF-8")
+    );
+    assert_eq!(fs::read_dir(dir.join(invalid_output)).unwrap().count(), 0);
+}
+
+#[test]
+fn explicit_literal_module_must_fit_and_strict_batch_reports_its_policy() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let source = EDITABLE.replace(r#"<Merge src="never-open-this.csv"/>"#, "");
+    let literal = source.replace(r#"field="carton"/>"#, r#"data="00001234567890"/>"#);
+    fs::write(
+        dir.join("oversize.glabels"),
+        literal.replace(r#"module_width="0.5mm""#, r#"module_width="2mm""#),
+    )
+    .unwrap();
+    let inspected = success(dir, &["inspect", "oversize.glabels", "--report"]);
+    assert_eq!(inspected["migration"]["blocked"], true);
+    assert!(
+        inspected["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["code"] == "migration_required_symbol"
+                    && item["location"] == "symbol"
+                    && item["message"].as_str().unwrap().contains("quiet zones")
+            })
+    );
+    let refused = run(
+        dir,
+        &["import", "oversize.glabels", "-o", "oversize.vellum"],
+    );
+    assert!(!refused.status.success());
+    assert!(!dir.join("oversize.vellum").exists());
+
+    let automatic = literal.replace(r#" module_width="0.5mm""#, "");
+    fs::write(dir.join("automatic.glabels"), &automatic).unwrap();
+    success(
+        dir,
+        &[
+            "import",
+            "automatic.glabels",
+            "--strict",
+            "-o",
+            "automatic.vellum",
+        ],
+    );
+    fs::write(
+        dir.join("row.json"),
+        r#"{"carton":{"type":"text","value":"TEST"}}"#,
+    )
+    .unwrap();
+    success(
+        dir,
+        &[
+            "compile",
+            "automatic.vellum",
+            "--data",
+            "row.json",
+            "-f",
+            "png",
+            "-o",
+            "auto.png",
+        ],
+    );
+
+    let unsupported = automatic.replace("</Objects>", r#"<Unmapped id="omitted"/></Objects>"#);
+    fs::write(dir.join("lossy.glabels"), unsupported).unwrap();
+    assert_eq!(
+        success(dir, &["inspect", "lossy.glabels", "--report"])["migration"]["blocked"],
+        false
+    );
+    fs::create_dir(dir.join("converted")).unwrap();
+    let refused = run(
+        dir,
+        &[
+            "import-batch",
+            "lossy.glabels",
+            "--strict",
+            "-o",
+            "converted",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let entry = &report["results"][0];
+    assert_eq!(entry["migration"]["blocked"], true);
+    assert_eq!(entry["error"], "strict import refused unsupported features");
+    assert_eq!(fs::read_dir(dir.join("converted")).unwrap().count(), 0);
+}

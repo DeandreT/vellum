@@ -158,6 +158,8 @@ pub enum FormatError {
     Render { location: String, message: String },
     #[error("migration blocked at {location}: {message}")]
     Migration { location: String, message: String },
+    #[error("strict import refused unsupported features")]
+    StrictImport,
     #[error(transparent)]
     Invalid(#[from] ir::Invalid),
 }

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ir::{Content, Expr};
 use serde::Serialize;
 
-use crate::{Diagnostic, FormatError, Imported};
+use crate::{Diagnostic, FormatError, Imported, Severity};
 
 pub(crate) const EXTERNAL_MERGE: &str = "migration_external_merge";
 pub(crate) const REQUIRED_SYMBOL: &str = "migration_required_symbol";
@@ -57,6 +57,19 @@ impl Imported {
         Ok(())
     }
 
+    pub fn require_conversion(&self, strict: bool) -> Result<(), FormatError> {
+        self.require_resolved()?;
+        if strict
+            && self
+                .diagnostics
+                .iter()
+                .any(|item| item.severity == Severity::Unsupported)
+        {
+            return Err(FormatError::StrictImport);
+        }
+        Ok(())
+    }
+
     /// Map source field names to local typed record keys. Never opens a source data connection.
     pub fn map_fields(mut self, names: &BTreeMap<String, String>) -> Result<Self, FormatError> {
         for source in names.keys() {
@@ -101,9 +114,10 @@ impl Imported {
         if external
             && !required.is_empty()
             && required.iter().all(|name| names.contains_key(name))
-            && !self.diagnostics.iter().any(|item| {
-                item.severity == crate::Severity::Unsupported && item.code != EXTERNAL_MERGE
-            })
+            && !self
+                .diagnostics
+                .iter()
+                .any(|item| item.severity == Severity::Unsupported && item.code != EXTERNAL_MERGE)
         {
             for item in &mut self.diagnostics {
                 if item.code == EXTERNAL_MERGE {
@@ -119,10 +133,10 @@ impl Imported {
         Ok(self)
     }
 
-    pub fn migration_report(&self, origin: MigrationOrigin) -> MigrationReport<'_> {
+    pub fn migration_report(&self, origin: MigrationOrigin, strict: bool) -> MigrationReport<'_> {
         MigrationReport {
             origin,
-            blocked: self.require_resolved().is_err(),
+            blocked: self.require_conversion(strict).is_err(),
             objects: self
                 .template
                 .elements

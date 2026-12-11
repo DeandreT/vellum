@@ -14,6 +14,7 @@ use zip::ZipArchive;
 use crate::{
     FormatError, ImportOptions, Imported, InputFormat,
     ingest::{Builder, bounds, mm, point, text_style, text_width},
+    migration::REQUIRED_SYMBOL,
 };
 
 const XML_LIMIT: usize = 8 * 1024 * 1024;
@@ -330,7 +331,8 @@ impl ObjectStyle {
         dpi: Dpi,
     ) -> Result<(), FormatError> {
         let Some(symbology) = vendor_symbology(symbol) else {
-            builder.unsupported(
+            builder.migration_blocker(
+                REQUIRED_SYMBOL,
                 &self.name,
                 format!("Barcode type '{symbol}' is outside the supported set."),
             );
@@ -361,7 +363,8 @@ impl ObjectStyle {
             (width.min(height).min(0.5) * scale + 0.000_001).floor() / scale
         });
         if module <= 0.0 {
-            builder.unsupported(
+            builder.migration_blocker(
+                REQUIRED_SYMBOL,
                 &self.name,
                 "The barcode cannot fit even one-dot modules at the import DPI.",
             );

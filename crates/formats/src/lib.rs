@@ -1,6 +1,7 @@
 //! Label imports and deterministic rendering targets.
 
 mod ingest;
+mod migration;
 mod pdf;
 mod raster;
 mod scene;
@@ -13,6 +14,8 @@ use std::{collections::BTreeMap, path::Path};
 use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use migration::{MigrationOrigin, MigrationReport};
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -153,6 +156,8 @@ pub enum FormatError {
     },
     #[error("cannot render {location}: {message}")]
     Render { location: String, message: String },
+    #[error("migration blocked at {location}: {message}")]
+    Migration { location: String, message: String },
     #[error(transparent)]
     Invalid(#[from] ir::Invalid),
 }

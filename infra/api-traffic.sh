@@ -2,12 +2,26 @@
 set -euo pipefail
 # shellcheck source=infra/azure-target.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
+# shellcheck source=infra/stage-gate.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/stage-gate.sh"
 
 require_live_target
 verify_artifact
 : "${API_REVISION:?}" "${API_WEIGHT:?}"
 [[ $API_REVISION == "$VELLUM_NAME-api--"* && $API_WEIGHT =~ ^([1-9]|[1-9][0-9]|100)$ ]] ||
   fail 'Set a named API revision and a 1–100 percent weight.'
+case "${API_INTENT:?Set canary, promote or rollback}" in
+  canary)
+    (( API_WEIGHT < 100 )) || fail 'A canary must preserve stable traffic.'
+    require_stage_approval canary
+    ;;
+  promote)
+    (( API_WEIGHT == 100 )) || fail 'Promotion requires 100 percent named traffic.'
+    require_stage_approval promote
+    ;;
+  rollback) (( API_WEIGHT == 100 )) || fail 'Rollback returns all traffic to the verified revision.' ;;
+  *) fail 'Unknown API traffic operation.' ;;
+esac
 check_revision() {
   az containerapp revision show -g "$GROUP" -n "$VELLUM_NAME-api" --revision "$1" --only-show-errors -o json |
     jq -e --arg image "$2" '.properties.active and .properties.healthState == "Healthy" and

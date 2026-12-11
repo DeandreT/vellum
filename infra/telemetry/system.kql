@@ -1,0 +1,3 @@
+source
+| where Reason in ("BackOff", "Unhealthy", "Failed", "FailedMount", "ErrImagePull", "ImagePullBackOff")
+| project TimeGenerated, ContainerAppName, JobName, EnvironmentName, RevisionName, Reason, Count

@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+recovery=false
 if [[ ${VELLUM_MODE:-} == azure ]]; then
+  if [[ ${1:-} == recover-job ]]; then
+    recovery=true
+    trap 'if (( $? == 0 )); then
+      printf "%s\n" '\''{"fields":{"event":"restore_operation","outcome":"completed"}}'\''
+    else
+      printf "%s\n" '\''{"fields":{"event":"restore_operation","outcome":"failed"}}'\'' >&2
+    fi' EXIT
+  fi
   # The private endpoint is selected by ARM. A copied Key Vault secret must not
   # silently attach an isolated recovery job or workload to its source server.
   invalid_dsn() {
@@ -32,4 +41,8 @@ if [[ ${VELLUM_MODE:-} == azure ]]; then
   fi
 fi
 
-exec /usr/local/bin/vellum-service "$@"
+if [[ $recovery == true ]]; then
+  /usr/local/bin/vellum-service "$@" >/dev/null 2>&1
+else
+  exec /usr/local/bin/vellum-service "$@"
+fi

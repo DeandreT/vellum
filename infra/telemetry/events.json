@@ -1,0 +1,23 @@
+{
+  "errors": [
+    "database_operation_failed",
+    "service_dependency_failed",
+    "outbox_iteration_failed",
+    "queue_consume_failed",
+    "queue_dispatch_failed",
+    "queue_receive_failed",
+    "queue_message_quarantined",
+    "postgres_identity_refresh_failed",
+    "entra_keys_refresh_failed"
+  ],
+  "measurements": [
+    "queue_sample",
+    "queue_sample_failed",
+    "ready_latency",
+    "agent_heartbeat",
+    "receipt_committed",
+    "restore_operation"
+  ],
+  "receiptOutcomes": ["accepted", "captured", "uncertain"],
+  "restoreOutcomes": ["completed", "failed"]
+}

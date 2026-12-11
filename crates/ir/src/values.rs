@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod lookup_json;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueType {
@@ -86,7 +88,9 @@ pub type Schema = BTreeMap<String, Variable>;
 #[serde(deny_unknown_fields)]
 pub struct LookupTable {
     pub key: String,
+    #[serde(deserialize_with = "lookup_json::columns")]
     pub columns: BTreeMap<String, ValueType>,
+    #[serde(deserialize_with = "lookup_json::rows")]
     pub rows: Vec<Record>,
 }
 

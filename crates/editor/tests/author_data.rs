@@ -150,6 +150,39 @@ fn f04_bad_source_rows_are_actionable_and_cannot_render() {
 }
 
 #[test]
+fn duplicate_lookup_json_members_are_rejected_before_replacing_preview_data() {
+    let mut studio = open();
+    let original = svg(&studio);
+    let raw = std::str::from_utf8(RECORD).unwrap();
+    for (from, to, expected) in [
+        (
+            r#""item_id": { "type": "text", "value": "000042" }"#,
+            r#""item_id": {"type": "text", "value": "000107"}, "item_id": {"type": "text", "value": "000042"}"#,
+            r#"duplicate member "item_id" in lookup row 1"#,
+        ),
+        (
+            r#""qty": { "type": "integer", "value": 2 }"#,
+            r#""qty": {"type": "integer", "value": 3}, "qty": {"type": "integer", "value": 2}"#,
+            r#"duplicate member "qty" in lookup row 1"#,
+        ),
+        (
+            r#""qty": "integer""#,
+            r#""qty": "text", "qty": "integer""#,
+            r#"duplicate member "qty" in lookup columns"#,
+        ),
+    ] {
+        let duplicate = raw.replacen(from, to, 1);
+        assert_ne!(duplicate, raw);
+        let message = studio
+            .load_preview_data(duplicate.as_bytes())
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(svg(&studio), original);
+    }
+}
+
+#[test]
 fn author_expression_edits_use_the_normal_inspector_and_revision() {
     let mut studio = open();
     studio.editor.select(["due"]).unwrap();

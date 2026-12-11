@@ -263,6 +263,17 @@ struct VariableInputs {
 struct Draft {
     editor: Editor,
     inputs: VariableInputs,
+    save_defaults: bool,
+}
+
+impl Draft {
+    fn new(editor: Editor) -> Self {
+        Self {
+            editor,
+            inputs: VariableInputs::default(),
+            save_defaults: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -312,10 +323,7 @@ impl Studio {
         }
         let next = match self.drafts.remove(&sample) {
             Some(editor) => editor,
-            None => Draft {
-                editor: sample.open()?,
-                inputs: VariableInputs::default(),
-            },
+            None => Draft::new(sample.open()?),
         };
         self.swap_draft(next);
         self.sample = Some(sample);
@@ -381,14 +389,7 @@ impl Studio {
             gap: Length::ZERO,
         };
         let editor = Editor::new(Template::new(name, stock))?;
-        self.open_local(
-            name.into(),
-            Draft {
-                editor,
-                inputs: VariableInputs::default(),
-            },
-            LocalDraft::Blank,
-        );
+        self.open_local(name.into(), Draft::new(editor), LocalDraft::Blank);
         self.blank = None;
         Ok(())
     }
@@ -429,14 +430,7 @@ impl Studio {
             .and_then(|name| name.to_str())
             .unwrap_or(name)
             .to_owned();
-        self.open_local(
-            name,
-            Draft {
-                editor: next,
-                inputs: VariableInputs::default(),
-            },
-            LocalDraft::Imported,
-        );
+        self.open_local(name, Draft::new(next), LocalDraft::Imported);
         self.imported = None;
         Ok(())
     }
@@ -452,6 +446,7 @@ impl Studio {
         let previous = Draft {
             editor: std::mem::replace(&mut self.editor, next.editor),
             inputs: std::mem::replace(&mut self.inputs, next.inputs),
+            save_defaults: std::mem::replace(&mut self.save_defaults, next.save_defaults),
         };
         if let Some(sample) = self.sample {
             self.drafts.insert(sample, previous);

@@ -1,17 +1,15 @@
-use std::{
-    fs::File,
-    io::{self, Read, Seek},
-    path::Path,
-    time::Duration,
+use std::{fs::File, io, path::Path, time::Duration};
+
+use thiserror::Error;
+use ureq::{
+    Body,
+    http::{Response, header},
 };
 
-use tempfile::NamedTempFile;
-use thiserror::Error;
-use ureq::http::header;
-
-use crate::client::{bearer_header, http_agent};
-
-const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+use crate::{
+    client::{bearer_header, http_agent},
+    snapshot::{MAX_SNAPSHOT_BYTES, Snapshot},
+};
 
 #[derive(Debug, Error)]
 pub enum HttpSourceError {
@@ -41,18 +39,7 @@ pub fn fetch_csv_snapshot(
     destination: &Path,
 ) -> Result<File, HttpSourceError> {
     let agent = http_agent(url, true, Duration::from_secs(30)).ok_or(HttpSourceError::Url)?;
-    if destination.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "source snapshot already exists",
-        )
-        .into());
-    }
-    let parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temporary = NamedTempFile::new_in(parent)?;
+    let snapshot = Snapshot::new(destination)?;
     let mut request = agent
         .get(url)
         .header(header::ACCEPT, "text/csv")
@@ -63,7 +50,14 @@ pub fn fetch_csv_snapshot(
             bearer_header(token).ok_or(HttpSourceError::Token)?,
         );
     }
-    let mut response = request.call().map_err(|_| HttpSourceError::Transport)?;
+    let response = request.call().map_err(|_| HttpSourceError::Transport)?;
+    retain_http_response(response, snapshot)
+}
+
+pub(crate) fn retain_http_response(
+    mut response: Response<Body>,
+    mut snapshot: Snapshot<'_>,
+) -> Result<File, HttpSourceError> {
     if response.status() != 200 {
         return Err(HttpSourceError::Http(response.status().as_u16()));
     }
@@ -89,17 +83,9 @@ pub fn fetch_csv_snapshot(
         return Err(HttpSourceError::TooLarge);
     }
 
-    let mut input = response.body_mut().as_reader().take(length + 1);
-    let count = io::copy(&mut input, &mut temporary)?;
+    let count = snapshot.copy(response.body_mut().as_reader(), length)?;
     if count != length {
         return Err(HttpSourceError::Transport);
     }
-    temporary.as_file().sync_all()?;
-    temporary.as_file_mut().rewind()?;
-    let retained = temporary
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
-    #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
-    Ok(retained)
+    Ok(snapshot.publish()?)
 }

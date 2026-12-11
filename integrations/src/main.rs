@@ -12,8 +12,8 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json, submit_json_lines, submit_sqlite,
-    submit_tsv, submit_xlsx, submit_xml,
+    Client, Mapping, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot, submit_csv,
+    submit_json, submit_json_lines, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -81,6 +81,29 @@ enum Command {
         mapping: PathBuf,
         #[arg(long)]
         snapshot: PathBuf,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
+    },
+    /// Retain a scheduler-selected CSV and submit its records
+    SubmitFile {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        source: PathBuf,
+    },
+    /// Download a host-key-pinned SFTP CSV, retain it and submit its records
+    SubmitSftp {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        user: String,
+        #[arg(long, env = "VELLUM_SFTP_KEY", hide_env_values = true)]
+        key: PathBuf,
+        #[arg(long)]
+        host_sha256: String,
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
     },
@@ -166,6 +189,27 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 Err(error) => return Err(error.into()),
             };
             let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
+            submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitFile {
+            mapping,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let input = retain_file_snapshot(&source, &snapshot)?;
+            submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitSftp {
+            mapping,
+            snapshot,
+            user,
+            key,
+            host_sha256,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
         Command::Status { tenant, job_id } => {

@@ -129,8 +129,15 @@ release, clean Windows 11 run, or two-version Windows upgrade/rollback.
 the prior carton package with exact reference ZPL. Missing live counter mapping
 and explicit barcode overflow in physical or dot-rounded geometry refused
 before output. Fitting explicit and legacy auto-sized barcodes rendered as SVG,
-PDF and PNG. This does not establish live counter continuation, studio
-operation, asset relocation or paper output.
+PDF and PNG.
+
+[PR #72](https://github.com/DeandreT/vellum/pull/72) landed at
+`c91b2df20ef663223f0c1d0317823491109e7109`. Its joined CLI check reproduced
+identical raster output after relocating an explicitly mapped SVG package.
+Direct and indirect PDF image types follow the same policy: supported
+1-bit artwork is placed and unsupported required artwork refuses before
+writing. Neither receipt establishes studio operation, other asset or font
+profiles, live counter continuation, or paper output.
 
 ### Synthetic print station fixtures
 

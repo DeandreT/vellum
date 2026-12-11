@@ -12,7 +12,7 @@ use axum::{
     routing::put,
 };
 use ir::Sha256Digest;
-use vellum_service::storage::Storage;
+use vellum_service::storage::{Storage, init_http_tls};
 
 const PINNED: &[u8] = b"synthetic pinned blob";
 
@@ -58,9 +58,7 @@ async fn get_blob(Path(name): Path<String>, State(reads): State<Arc<AtomicUsize>
 
 #[tokio::test]
 async fn pin_verifies_both_existing_blob_responses_and_propagates_other_conflicts() {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .unwrap();
+    init_http_tls();
     let reads = Arc::new(AtomicUsize::new(0));
     let router = Router::new()
         .route("/fixture/{name}", put(put_blob).get(get_blob))

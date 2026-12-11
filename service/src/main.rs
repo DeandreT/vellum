@@ -9,20 +9,14 @@ use vellum_service::{
     auth::{Auth, Entra},
     database,
     recovery::{self, VerifiedPending},
-    storage::Storage,
+    storage::{Storage, init_http_tls},
     worker,
 };
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow::anyhow!("TLS provider already initialized"))?;
-    tracing_subscriber::fmt()
-        .json()
-        .finish()
-        .try_init()
-        .map_err(anyhow::Error::from_boxed)?;
+    init_http_tls();
+    tracing_subscriber::fmt().json().finish().try_init()?;
     let mut args = env::args().skip(1);
     let mode = args
         .next()

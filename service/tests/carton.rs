@@ -21,7 +21,11 @@ use ir::{RevisionPackage, Sha256Digest, Template};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
-use vellum_service::{MIGRATIONS, database, storage::Storage, worker};
+use vellum_service::{
+    MIGRATIONS, database,
+    storage::{Storage, init_http_tls},
+    worker,
+};
 
 const CARTON_SHA256: &str = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2";
 const TENANT: &str = "10000000-0000-4000-8000-000000000001";
@@ -296,9 +300,7 @@ async fn set_printer_assignment(db: &sqlx::PgPool, enabled: bool) {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL and Floci Azure fixtures"]
 async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .unwrap();
+    init_http_tls();
     let database_url = env::var("DATABASE_URL").unwrap();
     let db = ready(async || database::connect(&database_url, false, None).await.ok()).await;
     managed_identity_migration().await;

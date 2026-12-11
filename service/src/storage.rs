@@ -22,6 +22,11 @@ use uuid::Uuid;
 pub const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_CONTENT: usize = 2 * 1024 * 1024;
 
+pub fn init_http_tls() {
+    // Install Rustls's selected provider before the SDK and reqwest use it.
+    let _ = rustls::ClientConfig::builder();
+}
+
 #[derive(Clone)]
 pub struct Storage {
     pub blobs: Arc<BlobContainerClient>,

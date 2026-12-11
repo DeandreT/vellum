@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from contextlib import contextmanager
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -40,6 +41,7 @@ class SiteFixture(http.server.ThreadingHTTPServer):
         self.bad_payload = bad_payload
         self.drop_claim = drop_claim
         self.drop_receipt = drop_receipt
+        self.refuse_receipts = False
         self.claim_keys = []
         self.receipts = []
         self.payload_reads = 0
@@ -122,6 +124,8 @@ class SiteRequest(http.server.BaseHTTPRequestHandler):
             return self.send(404)
         fixture = self.server
         receipt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if fixture.refuse_receipts:
+            return self.send(503)
         if fixture.receipts and fixture.receipts[0] != receipt:
             return self.send(409)
         fixture.receipts.append(receipt)
@@ -130,7 +134,7 @@ class SiteRequest(http.server.BaseHTTPRequestHandler):
         self.send(204)
 
 
-def commands(vellum, directory, fixture, destination):
+def commands(vellum, directory, fixture, destination, prepared=False):
     directory.mkdir()
     journal = directory / "journal.jsonl"
     token = directory / "token"
@@ -145,7 +149,13 @@ def commands(vellum, directory, fixture, destination):
         "--token-file", token, "--allow-insecure-loopback",
     ]
     prefix = [vellum, "agent"]
-    invoke(prefix + ["init", "--journal", journal] + connection)
+    init = prefix + ["init", "--journal", journal] + connection
+    if prepared:
+        ledger = directory / "capture.bin"
+        journal.touch(exist_ok=False)
+        ledger.touch(exist_ok=False)
+        init += ["--prepared-ledger", ledger]
+    invoke(init)
     run = prefix + ["run", "--once", "--journal", journal, "--routes", routes] + connection
     status = prefix + ["status", "--journal", journal, "--job-id", JOB]
     return run, status, journal, connection
@@ -300,6 +310,7 @@ def cups_capture(vellum, directory, payload):
         worker = threading.Thread(target=queue.serve_forever, daemon=True)
         worker.start()
         try:
+            submission_ids = set()
             for mode, fmt in (("raw", "zpl"), ("driver", "pdf")):
                 routes = directory / f"cups-{mode}.json"
                 routes.write_text(json.dumps({
@@ -322,7 +333,12 @@ def cups_capture(vellum, directory, payload):
                     record = invoke(args)
                 except AssertionError as error:
                     raise AssertionError(f"IPP operations reached: {queue.operations!r}") from error
-                assert record["outcome"]["evidence"] == {"kind": "queue_accepted", "spool_id": "capture-17"}
+                evidence = record["outcome"]["evidence"]
+                assert evidence["kind"] == "queue_accepted", evidence
+                assert evidence["spool_id"] == "capture-17", evidence
+                submission_id = uuid.UUID(evidence["submission_id"])
+                assert submission_id.version == 4 and submission_id not in submission_ids, evidence
+                submission_ids.add(submission_id)
                 assert invoke(args) == record
         finally:
             queue.shutdown()
@@ -447,11 +463,203 @@ def progressing_handoff(vellum, directory, carton):
         assert invoke(status)["outcome"]["status"] == "uncertain"
 
 
+def export_capture(vellum, journal, job_id, expected):
+    result = subprocess.run(
+        [vellum, "agent", "export-capture", "--journal", journal, "--job-id", job_id],
+        capture_output=True, timeout=30,
+    )
+    if expected is None:
+        assert result.returncode != 0 and not result.stdout
+    else:
+        assert result.returncode == 0 and result.stdout == expected, result.stderr
+
+
+@contextmanager
+def shared_ledger(ledger):
+    import fcntl  # Prepared writes are currently supported only on Unix.
+
+    with ledger.open("rb") as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+
+
+def prepared_site_replay(vellum, directory, payload):
+    path = directory / "prepared-site"
+    with SiteFixture(payload, drop_claim=True, drop_receipt=True) as fixture:
+        run, status, journal, _ = commands(
+            vellum, path, fixture, {"type": "capture_ledger"}, prepared=True,
+        )
+        ledger = path / "capture.bin"
+        initial_journal, initial_ledger = journal.read_bytes(), ledger.read_bytes()
+        with shared_ledger(ledger):
+            invoke(run, ok=False)
+        assert not fixture.claim_keys and not fixture.payload_reads and not fixture.receipts
+        assert journal.read_bytes() == initial_journal and ledger.read_bytes() == initial_ledger
+
+        invoke(run, ok=False)  # Claim response lost; retry must be the same key.
+        pending_claim = journal.read_bytes()
+        with shared_ledger(ledger):
+            invoke(run, ok=False)
+        assert len(fixture.claim_keys) == 1 and not fixture.payload_reads and not fixture.receipts
+        assert journal.read_bytes() == pending_claim and ledger.read_bytes() == initial_ledger
+
+        invoke(run, ok=False)  # Durable capture and receipt; ACK was lost.
+        original = ledger.read_bytes()
+        evidence = invoke(status)["outcome"]["evidence"]
+        assert evidence["kind"] == "capture_ledger"
+        assert original[evidence["offset"] + 64:] == payload
+        assert fixture.receipts == [{"outcome": "captured"}]
+        export_capture(vellum, journal, JOB, payload)
+        ledger.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        invoke(run, ok=False)
+        export_capture(vellum, journal, JOB, None)
+        assert fixture.receipts == [{"outcome": "captured"}]
+        ledger.write_bytes(original)
+        with shared_ledger(ledger):
+            export_capture(vellum, journal, JOB, payload)
+            invoke(run)  # Replay the captured receipt without append access.
+        invoke(run)  # Already acknowledged; no grant to send.
+        assert ledger.read_bytes() == original
+        assert fixture.payload_reads == 1
+        assert len(fixture.claim_keys) == 3 and fixture.claim_keys[0] == fixture.claim_keys[1]
+        assert fixture.receipts == [{"outcome": "captured"}] * 2
+
+
+def prepared_site_interrupted(vellum, directory, payload):
+    path = directory / "prepared-site-interrupted"
+    with SiteFixture(payload) as fixture:
+        fixture.refuse_receipts = True
+        run, status, journal, _ = commands(
+            vellum, path, fixture, {"type": "capture_ledger"}, prepared=True,
+        )
+        invoke(run, ok=False)
+        assert not fixture.receipts
+        ledger = path / "capture.bin"
+        full_append = ledger.read_bytes()
+        assert full_append.endswith(payload)
+        lines = journal.read_bytes().splitlines(keepends=True)
+        assert json.loads(lines[-1])["event"] == "finished"
+        started = b"".join(lines[:-1])
+        partial_append = full_append[:-len(payload) // 2]
+        journal.write_bytes(started)
+        ledger.write_bytes(partial_append)
+        assert invoke(status)["outcome"] is None
+        fixture.refuse_receipts = False
+        with shared_ledger(ledger):
+            invoke(run, ok=False)
+        assert not fixture.receipts and invoke(status)["outcome"] is None
+        assert journal.read_bytes() == started and ledger.read_bytes() == partial_append
+        invoke(run)
+        assert ledger.read_bytes() == partial_append
+        assert fixture.payload_reads == 1 and len(fixture.claim_keys) == 1
+        assert fixture.receipts == [{"outcome": "uncertain"}]
+        assert invoke(status)["outcome"]["status"] == "uncertain"
+        finished = json.loads(journal.read_bytes().splitlines()[-2])
+        assert finished["event"] == "finished" and finished["ledger_end"] == len(partial_append)
+        export_capture(vellum, journal, JOB, None)
+
+
+def prepared_local_recovery(vellum, directory, payload):
+    path = directory / "prepared-local"
+    path.mkdir()
+    journal = path / "journal.jsonl"
+    ledger = path / "capture.bin"
+    routes = path / "routes.json"
+    routes.write_text(json.dumps({
+        PRINTER: {"format": "zpl", "destination": {"type": "capture_ledger"}},
+    }), encoding="utf-8")
+    args = [
+        vellum, "print", ROOT / "examples/carton-4x6.vellum",
+        "--data", ROOT / "examples/carton-data.json", "--route", PRINTER,
+        "--routes", routes, "--prepared", "--journal", journal,
+    ]
+    first_args = args + ["--job-id", "first"]
+    second_args = args + ["--job-id", "second"]
+    prepare = [vellum, "agent", "prepare-local", "--journal", journal, "--ledger", ledger]
+    invoke(first_args, ok=False)
+    assert not journal.exists() and not ledger.exists()
+    journal.touch(exist_ok=False)
+    invoke(first_args, ok=False)
+    assert journal.read_bytes() == b""
+    invoke(prepare, ok=False)
+    assert journal.read_bytes() == b""
+    ledger.touch(exist_ok=False)
+    invoke(prepare)
+    initial_journal = journal.read_bytes()
+    initial_ledger = ledger.read_bytes()
+    invoke(prepare, ok=False)
+    assert journal.read_bytes() == initial_journal and ledger.read_bytes() == initial_ledger
+
+    first = invoke(first_args)
+    first_history = journal.read_bytes()
+    first_capture = ledger.read_bytes()
+    assert invoke(first_args) == first
+    assert ledger.read_bytes() == first_capture
+    second = invoke(second_args)
+    both_captures = ledger.read_bytes()
+    first_offset = first["outcome"]["evidence"]["offset"]
+    second_offset = second["outcome"]["evidence"]["offset"]
+    assert both_captures[first_offset + 64:second_offset] == payload
+    assert both_captures[second_offset + 64:] == payload
+    assert both_captures[first_offset:first_offset + 64] != both_captures[second_offset:second_offset + 64]
+    ledger.write_bytes(
+        both_captures[:first_offset] + both_captures[second_offset:second_offset + 64]
+        + both_captures[first_offset + 64:]
+    )
+    export_capture(vellum, journal, "first", None)  # Identical bytes, wrong record identity.
+    ledger.write_bytes(both_captures)
+
+    complete_history = journal.read_bytes()
+    lines = complete_history.splitlines(keepends=True)
+    assert json.loads(lines[-1])["event"] == "finished"
+    assert json.loads(lines[-1])["job_id"] == "second"
+    # Simulate losing the terminal write after the capture append reached disk.
+    torn = b"".join(lines[:-1]) + lines[-1][:12]
+    journal.write_bytes(torn)
+    status = [vellum, "agent", "status", "--journal", journal, "--job-id", "second"]
+    assert invoke(status)["outcome"] is None and journal.read_bytes() == torn
+    invoke(second_args, ok=False)
+    assert invoke(status)["outcome"]["status"] == "uncertain"
+    assert ledger.read_bytes() == both_captures
+    export_capture(vellum, journal, "first", payload)
+    export_capture(vellum, journal, "second", None)
+
+    # A cleanly truncated journal prefix cannot treat the unmatched committed
+    # ledger tail as a fresh history, even though both capture payloads match.
+    known_history = journal.read_bytes()
+    journal.write_bytes(first_history)
+    invoke(second_args, ok=False)
+    assert journal.read_bytes() == first_history and ledger.read_bytes() == both_captures
+    journal.write_bytes(known_history)
+    invalid_history = known_history + b'{"event":"bad-record"}\n'
+    journal.write_bytes(invalid_history)
+    invoke(status, ok=False)
+    invoke(first_args, ok=False)
+    assert journal.read_bytes() == invalid_history and ledger.read_bytes() == both_captures
+    journal.write_bytes(known_history)
+    other_journal = path / "other.jsonl"
+    other_ledger = path / "other.bin"
+    other_journal.touch(exist_ok=False)
+    other_ledger.touch(exist_ok=False)
+    invoke([vellum, "agent", "prepare-local", "--journal", other_journal, "--ledger", other_ledger])
+    other_header = other_ledger.read_bytes()
+    assert len(other_header) == len(initial_ledger) and other_header != initial_ledger
+    wrong_pair = other_header + both_captures[len(other_header):]
+    for damaged in (b"", both_captures[:-1], wrong_pair):
+        ledger.write_bytes(damaged)
+        invoke(first_args, ok=False)
+        assert journal.read_bytes() == known_history and ledger.read_bytes() == damaged
+    ledger.unlink()
+    invoke(first_args, ok=False)
+    assert not ledger.exists() and journal.read_bytes() == known_history
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vellum", type=pathlib.Path, help="path to the native vellum executable")
     parser.add_argument("--scratch", type=pathlib.Path, help="parent directory for the disposable fixture")
     parser.add_argument("--cups", action="store_true", help="also exercise Linux lp against a loopback IPP capture queue")
+    parser.add_argument("--prepared", action="store_true", help="also exercise preallocated journals and capture ledgers")
     options = parser.parse_args()
     vellum = options.vellum.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="vellum-managed-print-", dir=options.scratch) as temporary:
@@ -471,10 +679,16 @@ def main():
         rejects_corrupt_payload(vellum, directory, payload)
         interrupted_handoff(vellum, directory, payload)
         progressing_handoff(vellum, directory, payload)
+        if options.prepared:
+            prepared_site_replay(vellum, directory, payload)
+            prepared_site_interrupted(vellum, directory, payload)
+            prepared_local_recovery(vellum, directory, payload)
     print("Managed print: exact carton capture, claim/receipt replay, digest rejection, "
           "interrupted handoff without a second printer connection, and a bounded slow handoff.")
     if options.cups:
         print("CUPS: installed lp submitted one RAW and one driver-queue job to the IPP capture fixture.")
+    if options.prepared:
+        print("Prepared storage: receipt replay and export verify the range; torn/missing/damaged state never appends another job.")
 
 
 if __name__ == "__main__":

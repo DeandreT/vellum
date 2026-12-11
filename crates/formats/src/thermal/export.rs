@@ -292,6 +292,7 @@ pub(super) fn emit_native(
                         | Symbology::Gs1DigitalLinkQr
                         | Symbology::DataMatrix
                         | Symbology::Gs1DataMatrix
+                        | Symbology::Pdf417
                 )
             {
                 return Ok(None);

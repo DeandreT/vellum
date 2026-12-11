@@ -15,6 +15,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $versionPattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z'
+$requiredExecutables = 'vellum.exe', 'vellum-desktop.exe'
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
 $versions = Join-Path $root 'versions'
 $active = Join-Path $root 'active-version'
@@ -22,8 +23,26 @@ $active = Join-Path $root 'active-version'
 function Get-CompletedSlot([string] $SlotVersion) {
     if ($SlotVersion -cnotmatch $versionPattern) { throw 'Expected a MAJOR.MINOR.PATCH version.' }
     $slot = Join-Path $versions $SlotVersion
-    if (-not [System.IO.File]::Exists((Join-Path $slot '.complete'))) {
+    $receiptPath = Join-Path $slot '.complete'
+    if (-not [System.IO.File]::Exists($receiptPath)) {
         throw "Vellum $SlotVersion is not staged."
+    }
+    try {
+        $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable
+    } catch {
+        throw "Cannot read the verification receipt for Vellum $SlotVersion."
+    }
+    if ($receipt.version -cne $SlotVersion -or $receipt.executables -isnot [System.Collections.IDictionary]) {
+        throw "Invalid verification receipt for Vellum $SlotVersion."
+    }
+    foreach ($exe in $requiredExecutables) {
+        $path = Join-Path $slot $exe
+        $hash = $receipt.executables[$exe]
+        if ($hash -isnot [string] -or $hash -cnotmatch '\A[0-9a-f]{64}\z' -or
+            -not (Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash) {
+            throw "The staged Vellum $SlotVersion has a missing or changed $exe."
+        }
     }
     $slot
 }
@@ -109,14 +128,27 @@ try {
 
     $payload = Join-Path $staging 'release'
     Expand-Archive -LiteralPath $zip -DestinationPath $payload
-    foreach ($exe in 'vellum.exe', 'vellum-desktop.exe') {
-        if (-not (Test-Path -LiteralPath (Join-Path $payload $exe) -PathType Leaf)) {
-            throw "The verified Windows ZIP is missing $exe."
-        }
+    $receipt = @{
+        version = $Version
+        sourceRef = $sourceRef
+        commit = $commit
+        archiveSha256 = $expectedHash
+        executables = @{}
     }
-    [System.IO.File]::WriteAllText((Join-Path $payload '.complete'), "$sourceRef $commit $expectedHash`n")
+    foreach ($exe in $requiredExecutables) {
+        $path = Join-Path $payload $exe
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+            throw "The verified Windows ZIP has a missing or empty $exe."
+        }
+        $receipt.executables[$exe] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    [System.IO.File]::WriteAllText((Join-Path $payload '.complete'), ($receipt | ConvertTo-Json))
     [System.IO.Directory]::Move($payload, $destination)
 } finally {
-    Remove-Item -LiteralPath $staging -Recurse -Force
+    try {
+        Remove-Item -LiteralPath $staging -Recurse -Force
+    } catch {
+        Write-Warning "Could not remove staging directory '$staging': $($_.Exception.Message)" -WarningAction Continue
+    }
 }
 $destination

@@ -75,9 +75,12 @@ Staging verifies both signed files against the release tag and commit and
 checks the exact ZIP checksum before extracting. Staging never switches the
 active version. Close the studios before switching; to roll back, use
 `Activate` with a previously verified and staged version. `Current` resolves
-the active directory for the CLI and `vellum-desktop.exe`. Keep user labels
-and revision packages outside `versions`; switching does not rewrite or
-remove any installed version or user file.
+the active directory for the CLI and `vellum-desktop.exe`. Both actions check
+the executables against the hashes recorded when the signed ZIP was staged.
+Keep the install root private to your account; these local receipts detect
+damaged executables and are not signatures. If a slot has an invalid receipt
+or executable, stage the verified ZIP again in a fresh root. Keep user labels
+and revision packages outside `versions`; switching does not rewrite them.
 
 For a nonpublishing rehearsal, use a separate install root and pass its
 actual `-RehearsalRef` and `-RehearsalCommit` to `Stage`. An existing staged

@@ -143,6 +143,43 @@ vellum agent reconcile --journal site-a.jsonl --job-id <job-uuid> \
 finding preserves the original outcome and does not change the cloud receipt
 or authorize a reprint.
 
+### Prepared diagnostic storage
+
+The prepared profile uses an existing journal and an existing append-only
+capture ledger. The preparation command pairs these files by an identifier.
+Prepare only newly allocated empty files in a private directory; retain both
+files together. Start commands never create or replace a prepared history.
+Managed Windows output remains disabled while native durability is qualified.
+
+```sh
+store=$(mktemp -d)
+: > "$store/journal.jsonl"
+: > "$store/capture.bin"
+vellum agent prepare-local --journal "$store/journal.jsonl" --ledger "$store/capture.bin"
+```
+
+Use `--prepared --journal "$store/journal.jsonl"` with local `print --route`.
+To prepare a site journal instead, use `agent init` with the established
+connection arguments and `--prepared-ledger /absolute/path/to/capture.bin`.
+Point the fixture printer at `{"format":"zpl","destination":{"type":"capture_ledger"}}`.
+The original `capture_file` route keeps its per-job files and is available
+with the ordinary journal profile.
+
+The agent syncs the journal's attempt before it appends a marker for that job.
+For a capture it appends the exact payload with the marker, then syncs the
+ledger before recording the result. The resulting offset, length and digest
+must resolve to that specific journal and attempt before replaying a capture
+receipt or exporting the stored bytes:
+
+```sh
+vellum agent export-capture --journal "$store/journal.jsonl" --job-id <job-id> > carton.zpl
+```
+
+A surviving append without its terminal result is held uncertain, even if its
+bytes match a prior capture. Retain orphaned bytes for recovery evidence;
+they are not a receipt. An absent, mismatched or truncated pair blocks further
+output. Read-only inspection does not repair or rewrite either file.
+
 ## Device profile qualification
 
 Freeze an approved station and synthetic input before sending a label. Use

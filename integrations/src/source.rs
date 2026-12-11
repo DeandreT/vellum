@@ -12,10 +12,12 @@ use crate::{Client, Mapping, MappingError, SourceValue};
 
 mod json_lines;
 mod sqlite;
+mod xlsx;
 mod xml;
 
 pub use json_lines::submit_json_lines;
 pub use sqlite::submit_sqlite;
+pub use xlsx::submit_xlsx;
 pub use xml::submit_xml;
 
 const MAX_ROW_BYTES: usize = 64 * 1024;
@@ -38,6 +40,14 @@ pub enum BatchError {
     Xml(#[from] roxmltree::Error),
     #[error("invalid XML intake: {0}")]
     XmlShape(&'static str),
+    #[error("could not read workbook: {0}")]
+    Workbook(#[from] calamine::XlsxError),
+    #[error("invalid workbook archive: {0}")]
+    WorkbookZip(#[from] zip::result::ZipError),
+    #[error("invalid workbook XML: {0}")]
+    WorkbookXml(#[from] quick_xml::Error),
+    #[error("invalid workbook intake: {0}")]
+    WorkbookShape(&'static str),
 }
 
 #[derive(Debug, Serialize)]

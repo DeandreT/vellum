@@ -11,6 +11,16 @@ if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::Pro
     throw 'Build the native ZIP on Windows x64.'
 }
 
+$mt = 'mt.exe'
+if ($env:GPUI_FXC_PATH) {
+    $fxc = [System.IO.Path]::GetFullPath($env:GPUI_FXC_PATH)
+    $sdkMt = Join-Path (Split-Path -Parent $fxc) 'mt.exe'
+    if (Test-Path -LiteralPath $sdkMt -PathType Leaf) {
+        $mt = $sdkMt
+    }
+}
+$mt = (Get-Command $mt -CommandType Application).Source
+
 $target = 'x86_64-pc-windows-msvc'
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
 $output = New-Item -ItemType Directory -Path $OutputDirectory
@@ -71,7 +81,6 @@ try {
             Get-Item -LiteralPath PILOT.md | Out-Null
         }
         # The GPUI import of TaskDialogIndirect requires Common Controls v6 at load time.
-        $mt = Join-Path (Split-Path -Parent $env:GPUI_FXC_PATH) 'mt.exe'
         $manifestPath = Join-Path $temp.FullName 'desktop.manifest'
         & $mt '-nologo' '-inputresource:vellum-desktop.exe;#1' "-out:$manifestPath"
         [xml]$manifest = Get-Content -LiteralPath $manifestPath -Raw

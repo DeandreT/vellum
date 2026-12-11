@@ -157,11 +157,12 @@ vellum-integrations submit-odbc --dsn ApprovedCartonView \
 ```
 
 Define the authorized joins, formulas and validation rules in the view. The
-client issues a fixed `SELECT * FROM view WHERE key_column = ?` and
+client issues a fixed `SELECT … FROM view WHERE key_column = ?` and
 binds the key as Unicode text. It compares each selected lookup key again
 as exact text before admission. The command only accepts simple, unquoted
 ASCII identifiers, with an optional schema qualifier for the view. The
-result must name the mapping columns exactly. Define identifiers as character
+result must name the mapping columns exactly; unused columns are ignored.
+Define identifiers as character
 columns, calendar dates as SQL `DATE` or ISO text, and numeric and Boolean
 columns using native SQL types.
 

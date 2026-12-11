@@ -59,7 +59,8 @@ SELECT carton.carton_id, item.item_id, item.title, item.gtin, item.active,
     CASE WHEN carton.quantity BETWEEN 1 AND 10 THEN carton.quantity END AS units,
     item.weight_grams * carton.quantity AS total_grams,
     work.order_id, work.station, work.due, 1 AS copies,
-    current_setting('transaction_read_only')::boolean AS source_read_only
+    current_setting('transaction_read_only')::boolean AS source_read_only,
+    TIMESTAMP '2026-02-03 12:00:00' AS unmapped_audit_time
 FROM f04.wms_carton AS carton
 LEFT JOIN f04.erp_item AS item ON item.item_id = carton.item_id
 LEFT JOIN f04.mes_order AS work ON work.carton_id = carton.carton_id AND work.item_id = carton.item_id;
@@ -74,4 +75,19 @@ FROM f04.carton_lookup WHERE carton_id = 'CARTON-0044';
 CREATE VIEW f04.missing_columns AS
 SELECT carton_id, copies FROM f04.carton_lookup;
 
-GRANT SELECT ON f04.carton_lookup, f04.invalid_date, f04.missing_columns TO vellum_reader;
+CREATE VIEW f04.shift_lookup AS
+SELECT *, 'SHIFT-42'::varchar AS shift_id FROM f04.carton_lookup
+WHERE carton_id IN ('CARTÓN-0049', 'CARTON-0043');
+
+CREATE VIEW f04.long_title AS
+SELECT variant.carton_id, source.item_id, repeat('a', variant.width) AS title,
+    source.gtin, source.active, source.sscc, source.lot, source.units,
+    source.total_grams, source.order_id, source.station, source.due, source.copies,
+    source.source_read_only
+FROM f04.carton_lookup AS source
+CROSS JOIN (VALUES ('CARTON-0050'::varchar, 40960), ('CARTON-0051'::varchar, 65537))
+    AS variant(carton_id, width)
+WHERE source.carton_id = 'CARTON-0042';
+
+GRANT SELECT ON f04.carton_lookup, f04.invalid_date, f04.missing_columns,
+    f04.shift_lookup, f04.long_title TO vellum_reader;

@@ -60,6 +60,7 @@ def exercise(binary, driver, work):
     ini = work / "odbc.ini"
     ini.write_text(
         f"[VellumF04]\nDriver=PostgreSQL Unicode F04\n{dsn}\n"
+        f"[VellumBackupF04]\nDriver=PostgreSQL Unicode F04\n{dsn}\n"
         f"[WritableF04]\nDriver=PostgreSQL Unicode F04\n{dsn.replace('ReadOnly=1', 'ReadOnly=0')}\n"
         f"[BrokenF04]\nDriver=Broken F04\n{dsn}"
     )
@@ -86,10 +87,10 @@ def exercise(binary, driver, work):
         ]
         run(*args)
 
-    def lookup(key, *, view="f04.carton_lookup", dsn_name="VellumF04", code=0, message=None):
+    def lookup(key, *, view="f04.carton_lookup", column="carton_id", dsn_name="VellumF04", code=0, message=None):
         result = run(
             binary, "submit-odbc", "--mapping", mapping_path, "--view", view,
-            "--key-column", "carton_id", "--key", key, "--dsn", dsn_name, env=env, code=code,
+            "--key-column", column, "--key", key, "--dsn", dsn_name, env=env, code=code,
         )
         if message is not None:
             require(message in result.stderr, result.stderr)
@@ -126,7 +127,10 @@ def exercise(binary, driver, work):
             "source_read_only": True, "sscc": "000123456789012343", "station": "CAPTURE-1",
             "title": "Café 📦", "units": 2, "weight_grams": 250,
         }
-        require({name: value["value"] for name, value in posted["data"].items()} == expected, posted)
+        require(posted["data"] == {
+            name: {"type": mapping["fields"][name]["kind"], "value": value}
+            for name, value in expected.items()
+        }, posted)
         require(posted["site_id"] == mapping["site_id"] and posted["revision_id"] == mapping["revision_id"]
                 and posted["printer_id"] == mapping["printer_id"], posted)
 
@@ -147,12 +151,23 @@ def exercise(binary, driver, work):
                 "parameter expanded as SQL")
         require(not lookup("CARTON-0042", view="f04.carton_lookup; DELETE", code=1, message="expected an unquoted"),
                 "disallowed shape emitted rows")
+        mixed = {
+            row["item_id"]: row for row in lookup("SHIFT-42", view="f04.shift_lookup", column="shift_id", code=2)
+        }
+        require(set(mixed) == {"CARTÓN-0049", "CARTON-0043"}, mixed)
+        require(mixed["CARTÓN-0049"]["status"] == "submitted" and not mixed["CARTÓN-0049"]["replayed"], mixed)
+        require(mixed["CARTON-0043"]["status"] == "invalid_record", mixed)
         unicode, = lookup("CARTÓN-0049")
-        require(unicode["item_id"] == "CARTÓN-0049" and unicode["status"] == "submitted", unicode)
+        require(unicode["item_id"] == "CARTÓN-0049" and unicode["replayed"], unicode)
+        long, = lookup("CARTON-0050", view="f04.long_title")
+        long_job, _ = fixture.jobs[uuid.UUID(long["idempotency_key"])]
+        require(long_job["data"]["title"]["value"] == "a" * 40960, "40 KiB ASCII title did not round-trip")
+        oversized, = lookup("CARTON-0051", view="f04.long_title", code=2)
+        require(oversized["status"] == "invalid_record" and oversized["item_id"] == "CARTON-0051", oversized)
 
         jobs = copy.deepcopy(fixture.jobs)
         requests_count = len(fixture.requests)
-        require(requests_count == 2, fixture.requests)
+        require(requests_count == 4, f"unexpected jobs request count: {requests_count}")
         require(not lookup("CARTON-0042", dsn_name="BrokenF04", code=1, message="ODBC could not connect"),
                 "failed driver emitted rows")
         require(not lookup("CARTON-0042", dsn_name="WritableF04", code=1, message="not configured read-only"),
@@ -168,7 +183,7 @@ def exercise(binary, driver, work):
         require(committed() == before, "committed PostgreSQL source changed")
         mapping["mapping_version"] += 1
         mapping_path.write_text(json.dumps(mapping))
-        replay, = lookup("CARTON-0042")
+        replay, = lookup("CARTON-0042", dsn_name="VellumBackupF04")
         require(replay["replayed"] and replay["job_id"] == job and replay["idempotency_key"] == str(key), replay)
         require(first["job_id"] == job and fixture.jobs == jobs, fixture.jobs)
         print("F04 ODBC lookup, denied inputs, driver/connect failure, and stable replay passed")

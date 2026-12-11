@@ -18,6 +18,7 @@ internal static class OleDbBridge
     private const int MaxCellBytes = 64 * 1024;
     private const int MaxTextBytes = 16 * 1024 * 1024;
     private const int MaxResponseBytes = 32 * 1024 * 1024;
+    private const int MaxRequestBytes = 128 * 1024;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private const string Identifier = @"[A-Za-z_][A-Za-z0-9_]{0,127}";
 
@@ -28,6 +29,7 @@ internal static class OleDbBridge
         public string relation { get; set; }
         public string key_column { get; set; }
         public string key { get; set; }
+        public string[] columns { get; set; }
     }
 
     private sealed class ResultRow
@@ -43,12 +45,12 @@ internal static class OleDbBridge
         {
             if (args.Length != 0)
                 throw new InvalidDataException("the OLE DB bridge accepts only the private stdin request");
-            var buffer = new char[4097];
+            var buffer = new char[MaxRequestBytes + 1];
             int count;
             using (var input = new StreamReader(Console.OpenStandardInput(), Utf8, false))
                 count = input.ReadBlock(buffer, 0, buffer.Length);
-            if (count == buffer.Length || Utf8.GetByteCount(buffer, 0, count) > 4096)
-                throw new InvalidDataException("OLE DB bridge request exceeded 4 KiB");
+            if (count == buffer.Length || Utf8.GetByteCount(buffer, 0, count) > MaxRequestBytes)
+                throw new InvalidDataException("OLE DB bridge request exceeded 128 KiB");
 
             Request request;
             try
@@ -96,6 +98,9 @@ internal static class OleDbBridge
         if (String.IsNullOrEmpty(request.key) || request.key.Trim() != request.key
             || Utf8.GetByteCount(request.key) > 256 || Array.Exists(request.key.ToCharArray(), Char.IsControl))
             throw new InvalidDataException("expected a nonempty text lookup key of at most 256 bytes");
+        if (request.columns == null || request.columns.Length > MaxColumns
+            || !Array.Exists(request.columns, column => String.Equals(column, request.key_column, StringComparison.Ordinal)))
+            throw new InvalidDataException("expected up to 128 result columns including the lookup key");
     }
 
     private static bool Matches(string value, string pattern)
@@ -124,12 +129,13 @@ internal static class OleDbBridge
             using (var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted))
             {
                 CheckPrincipal(connection, transaction, request.relation);
+                string projection = ReadProjection(connection, transaction, request);
                 object result;
                 using (var command = connection.CreateCommand())
                 {
                     command.Transaction = transaction;
                     command.CommandTimeout = 15;
-                    command.CommandText = "SELECT * FROM " + request.relation
+                    command.CommandText = "SELECT " + projection + " FROM " + request.relation
                         + " WHERE " + request.key_column + " = ?";
                     command.Parameters.Add("lookup", OleDbType.VarWChar, 256).Value = request.key;
                     using (OleDbDataReader reader = command.ExecuteReader(CommandBehavior.SingleResult))
@@ -156,12 +162,75 @@ internal static class OleDbBridge
                 + " AND HAS_PERMS_BY_NAME(?, 'OBJECT', 'INSERT') = 0"
                 + " AND HAS_PERMS_BY_NAME(?, 'OBJECT', 'UPDATE') = 0"
                 + " AND HAS_PERMS_BY_NAME(?, 'OBJECT', 'DELETE') = 0"
+                + " AND NOT EXISTS (SELECT 1 FROM sys.columns"
+                + " WHERE object_id = OBJECT_ID(?)"
+                + " AND HAS_PERMS_BY_NAME(?, 'OBJECT', 'UPDATE', name, 'COLUMN') = 1)"
                 + " THEN 1 ELSE 0 END";
-            for (int index = 0; index < 5; index++)
+            for (int index = 0; index < 7; index++)
                 command.Parameters.Add("relation" + index, OleDbType.VarWChar, 257).Value = relation;
             if (!Object.Equals(command.ExecuteScalar(), 1))
                 throw new InvalidDataException("OLE DB requires a non-privileged SELECT-only login and a readable view");
         }
+    }
+
+    private static string ReadProjection(OleDbConnection connection, OleDbTransaction transaction, Request request)
+    {
+        var used = new HashSet<string>(request.columns, StringComparer.Ordinal);
+        var projection = new List<string>();
+        using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandTimeout = 15;
+            command.CommandText = "SELECT c.name, t.name FROM sys.columns AS c"
+                + " LEFT JOIN sys.types AS t ON t.user_type_id = c.system_type_id"
+                + " WHERE c.object_id = OBJECT_ID(?) ORDER BY c.column_id";
+            command.Parameters.Add("relation", OleDbType.VarWChar, 257).Value = request.relation;
+            using (OleDbDataReader reader = command.ExecuteReader(CommandBehavior.SingleResult))
+            {
+                while (reader.Read())
+                {
+                    if (projection.Count == MaxColumns)
+                        throw new InvalidDataException("OLE DB result exceeded 128 columns");
+                    string name = reader.GetString(0);
+                    string quoted = "[" + name.Replace("]", "]]") + "]";
+                    string value = "CAST(NULL AS int)";
+                    if (used.Contains(name) && !reader.IsDBNull(1))
+                    {
+                        switch (reader.GetString(1))
+                        {
+                            case "char":
+                            case "varchar":
+                            case "text":
+                            case "nchar":
+                            case "nvarchar":
+                            case "ntext":
+                                // OleDbDataReader.GetChars materializes the full
+                                // value even in sequential mode. Bound it on the server.
+                                string text = "CONVERT(nvarchar(max), " + quoted + ")";
+                                value = "CASE WHEN DATALENGTH(" + text + ") <= "
+                                    + (MaxCellBytes * 2).ToString(CultureInfo.InvariantCulture) + " THEN " + text + " END";
+                                break;
+                            case "tinyint":
+                            case "smallint":
+                            case "int":
+                            case "bigint":
+                            case "decimal":
+                            case "numeric":
+                            case "real":
+                            case "float":
+                            case "bit":
+                            case "date":
+                                value = quoted;
+                                break;
+                        }
+                    }
+                    projection.Add(value + " AS " + quoted);
+                }
+            }
+        }
+        if (projection.Count == 0)
+            throw new InvalidDataException("OLE DB view has no visible columns");
+        return String.Join(", ", projection);
     }
 
     private static object ReadResult(OleDbDataReader reader)
@@ -234,7 +303,15 @@ internal static class OleDbBridge
 
     private static object Text(string text, ref int snapshotBytes)
     {
-        int count = Utf8.GetByteCount(text);
+        int count;
+        try
+        {
+            count = Utf8.GetByteCount(text);
+        }
+        catch (EncoderFallbackException error)
+        {
+            throw new FormatException("invalid UTF-16 text", error);
+        }
         if (count > MaxCellBytes)
             throw new FormatException();
         snapshotBytes += count;

@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 use std::{
+    collections::BTreeSet,
     ffi::c_void,
     mem::size_of_val,
     ptr::{self, NonNull},
@@ -321,8 +322,16 @@ fn lookup(
         stmt.check((api.execute)(stmt.raw()), "execute lookup")?;
     }
     let (columns, types) = describe(&stmt)?;
+    let needed: BTreeSet<_> = mapping
+        .columns()
+        .chain(std::iter::once(command.key_column.as_str()))
+        .collect();
+    let used: Vec<_> = columns
+        .iter()
+        .map(|name| needed.contains(name.as_str()))
+        .collect();
     let mut snapshot = Snapshot::new(columns, command, mapping)?;
-    let mut text = vec![0_u16; MAX_CELL_BYTES / 2 + 1];
+    let mut text = vec![0_u16; MAX_CELL_BYTES + 1];
     loop {
         // SAFETY: the prepared statement owns the active result set.
         let result = unsafe { (api.fetch)(stmt.raw()) };
@@ -334,7 +343,11 @@ fn lookup(
             values: Vec::with_capacity(types.len()),
             issue: None,
         };
-        for (index, kind) in types.iter().copied().enumerate() {
+        for (index, (&kind, &used)) in types.iter().zip(&used).enumerate() {
+            if !used {
+                row.values.push(None);
+                continue;
+            }
             let column = index as u16 + 1;
             match read_value(&stmt, column, kind, &mut text) {
                 Ok(value) => row.values.push(value),

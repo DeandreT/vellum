@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     env,
     io::{Read, Write},
     process::{Command, Stdio},
@@ -11,6 +12,7 @@ use crate::{BatchError, Mapping};
 use super::{ReadCommand, Row, Snapshot, error};
 
 const MAX_BRIDGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = 128 * 1024;
 
 #[derive(Serialize)]
 struct Request<'a> {
@@ -19,6 +21,7 @@ struct Request<'a> {
     relation: &'a str,
     key_column: &'a str,
     key: &'a str,
+    columns: BTreeSet<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -45,10 +48,14 @@ pub(super) fn read(
         relation: &command.relation,
         key_column: &command.key_column,
         key: &command.key,
+        columns: mapping
+            .columns()
+            .chain(std::iter::once(command.key_column.as_str()))
+            .collect(),
     })
     .map_err(|_| error("cannot encode OLE DB bridge request"))?;
-    if request.len() > 4096 {
-        return Err(error("OLE DB bridge request exceeded 4 KiB"));
+    if request.len() > MAX_REQUEST_BYTES {
+        return Err(error("OLE DB bridge request exceeded 128 KiB"));
     }
     let mut child = Command::new(bridge)
         .stdin(Stdio::piped())

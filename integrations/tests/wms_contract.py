@@ -3,7 +3,9 @@
 
 import argparse
 import copy
+import csv
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import threading
 import unittest
 import urllib.parse
 import uuid
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +31,12 @@ SOURCE_TOKEN = "synthetic-feed-only"
 TENANT = "10000000-0000-4000-8000-000000000001"
 JOBS = f"/v1/tenants/{TENANT}/jobs"
 CARTON_SHA256 = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2"
+TYPED_CARTON = {
+    "carton_id": "CARTON-0042", "item_id": "000042", "title": "Café\t箱",
+    "gtin": "00012345600012", "active": "true", "sscc": "000123456789012343",
+    "lot": "L0042", "units": "2", "total_grams": "250", "order_id": "WO-0107",
+    "station": "CAPTURE-1", "due": "2026-02-03", "copies": "1",
+}
 
 
 class JobsFixture(http.server.HTTPServer):
@@ -498,6 +507,69 @@ class Contract(CliTest):
                     self.assertEqual(list(directory.iterdir()), [])
                     self.assertEqual(len(self.fixture.requests), 0)
         self.assertEqual(len(self.fixture.feed_requests), len(modes))
+
+    def assert_typed_file_record(self, report):
+        request, _ = self.fixture.jobs[uuid.UUID(report["idempotency_key"])]
+        self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
+        self.assertEqual(request["data"]["gtin"], {"type": "text", "value": "00012345600012"})
+        self.assertEqual(request["data"]["due"], {"type": "date", "value": "2026-02-03"})
+        self.assertEqual(request["data"]["title"], {"type": "text", "value": "Café\t箱"})
+
+    def test_tsv_keeps_typed_unicode_and_reports_bad_rows_and_conflicting_keys(self):
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=TYPED_CARTON, dialect="excel-tab")
+        writer.writeheader()
+        writer.writerow(TYPED_CARTON)
+        output.write("malformed\tshort\r\n")
+        writer.writerow({**TYPED_CARTON, "lot": "different-lot"})
+        writer.writerow({**TYPED_CARTON, "carton_id": "CARTON-0043", "due": "2026-02-30"})
+        writer.writerow({**TYPED_CARTON, "carton_id": "CARTON-0044"})
+        reports = self.run_cli(
+            "submit-tsv", "--mapping", LOOKUP_MAPPING, "-", stdin=output.getvalue(), code=2,
+        )
+        self.assertEqual(
+            [row["status"] for row in reports],
+            ["submitted", "invalid_record", "rejected", "invalid_record", "submitted"],
+        )
+        self.assertEqual(reports[2]["http_status"], 409)
+        self.assertEqual(reports[0]["idempotency_key"], reports[2]["idempotency_key"])
+        self.assertIn("due", reports[3]["error"])
+        self.assertEqual(len(self.fixture.jobs), 2)
+        self.assert_typed_file_record(reports[0])
+
+    def test_xml_keeps_typed_unicode_and_rejects_duplicate_or_nested_fields(self):
+        root = ET.Element("records")
+        for index, carton in enumerate((
+            TYPED_CARTON,
+            {**TYPED_CARTON, "carton_id": "CARTON-0043"},
+            {**TYPED_CARTON, "carton_id": "CARTON-0044"},
+            {**TYPED_CARTON, "carton_id": "CARTON-0045"},
+        )):
+            record = ET.SubElement(root, "record")
+            for name, value in carton.items():
+                ET.SubElement(record, name).text = value
+            if index == 1:
+                ET.SubElement(record, "item_id").text = "different-item"
+            elif index == 2:
+                ET.SubElement(ET.SubElement(record, "unmapped"), "nested").text = "data"
+        command = ("submit-xml", "--mapping", LOOKUP_MAPPING, "-")
+        xml = ET.tostring(root, encoding="unicode")
+        reports = self.run_cli(*command, stdin=xml, code=2)
+        self.assertEqual(
+            [row["status"] for row in reports],
+            ["submitted", "invalid_record", "invalid_record", "submitted"],
+        )
+        self.assertIn("duplicate", reports[1]["error"])
+        self.assertIn("text only", reports[2]["error"])
+        self.assert_typed_file_record(reports[0])
+        replay = self.run_cli(*command, stdin=xml, code=2)
+        self.assertEqual(reports[0]["job_id"], replay[0]["job_id"])
+        self.assertTrue(replay[0]["replayed"])
+        requests = len(self.fixture.requests)
+        self.assertEqual(self.run_cli(*command, stdin="<!DOCTYPE records>" + xml, code=1), [])
+        self.assertEqual(self.run_cli(*command, stdin=xml[:-5], code=1), [])
+        self.assertEqual(len(self.fixture.requests), requests)
+        self.assertEqual(len(self.fixture.jobs), 2)
 
 
 class ServiceContract(CliTest):

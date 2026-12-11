@@ -112,7 +112,10 @@ fn cells(sheet: SheetPreset) -> impl Iterator<Item = SheetCell> {
 
 #[cfg(test)]
 mod tests {
-    use ir::{Content, Length, Point, Unit};
+    use ir::{
+        Content, EmbeddedFont, Expr, Length, Point, RevisionPackage, TYPOGRAPHY_SCHEMA_VERSION,
+        TextDirection, TextOverflow, TypographyStyle, Unit,
+    };
     use lopdf::{Document, Object, content::Content as PdfContent};
 
     use super::*;
@@ -121,7 +124,7 @@ mod tests {
         Length::new(value, Unit::Mm).unwrap()
     }
 
-    fn artwork() -> Template {
+    fn sheet_label() -> Template {
         let mut template =
             Template::from_json(include_bytes!("../../../examples/bin-location.vellum")).unwrap();
         template.stock.width = mm(90.0);
@@ -139,6 +142,11 @@ mod tests {
             column_pitch: mm(95.0),
         });
         template.elements.truncate(1);
+        template
+    }
+
+    fn artwork() -> Template {
+        let mut template = sheet_label();
         let mut image = template.elements[0].clone();
         image.content = Content::Raster {
             width: 64,
@@ -254,5 +262,67 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn shaped_sheet_round_trips_and_refuses_a_low_work_budget() {
+        let legacy =
+            Template::from_json(include_bytes!("../../../examples/bin-location.vellum")).unwrap();
+        assert!(legacy.sheet.is_none());
+        assert!(legacy.fonts.is_empty());
+        let legacy = serde_json::to_value(legacy).unwrap();
+        assert!(legacy.get("sheet").is_none());
+        assert!(legacy.get("fonts").is_none());
+
+        let mut template = sheet_label();
+        let bytes = include_bytes!("../../../qualification/f03/fonts/VellumF03Latin.ttf");
+        let font = EmbeddedFont::new("Vellum F03 Latin".into(), bytes.to_vec()).unwrap();
+        let digest = font.digest().clone();
+        template.fonts.insert(digest.clone(), font);
+        template.schema_version = TYPOGRAPHY_SCHEMA_VERSION;
+        template.elements[0].content = Content::ShapedText {
+            value: Expr::Field("zone".into()),
+            style: TypographyStyle {
+                size: mm(3.0),
+                align: Default::default(),
+                direction: TextDirection::Auto,
+                overflow: TextOverflow::Error,
+                font: digest.clone(),
+                fallback: vec![],
+            },
+        };
+
+        let saved = template.canonical_json().unwrap();
+        let reopened = Template::from_json(&saved).unwrap();
+        assert_eq!(reopened.canonical_json().unwrap(), saved);
+        assert_eq!(reopened.sheet, template.sheet);
+        assert_eq!(reopened.fonts[&digest].bytes(), bytes);
+        let package = RevisionPackage::new(&reopened).unwrap();
+        let package: RevisionPackage =
+            serde_json::from_slice(&serde_json::to_vec(&package).unwrap()).unwrap();
+        let reopened = package.verify().unwrap();
+        assert_eq!(reopened, template);
+
+        let selection = SheetSelection::default();
+        let records = [Record::new()];
+        let original = compile_sheet_pdf(&template, &records, &selection).unwrap();
+        let result = compile_sheet_pdf(&reopened, &records, &selection).unwrap();
+        assert_eq!(result.bytes, original.bytes);
+        let document = Document::load_mem(&result.bytes).unwrap();
+        let content = document.get_page_content(document.get_pages()[&1]).unwrap();
+        let page = PdfContent::decode(&content).unwrap();
+        assert!(page.operations.iter().any(|op| op.operator == "m"));
+
+        let Err(error) = compile(
+            &reopened,
+            &records,
+            &selection,
+            pdf::Pdf::bounded_sheet(4 * 1024, usize::MAX),
+        ) else {
+            panic!("shaped text must exhaust the low work budget without a PDF");
+        };
+        let message = error.to_string();
+        assert!(message.contains("sheet record 1"), "{message}");
+        assert!(message.contains("export fewer records"), "{message}");
     }
 }

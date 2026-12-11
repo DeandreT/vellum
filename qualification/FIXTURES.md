@@ -50,6 +50,8 @@ Start with `F02`, then use these reproducible variants:
   substitute an unavailable font and compare reference marks. Record font
   files and hashes for generation, reuse and re-open. Test independently
   protected shared style, front/back, and batch separator variants.
+  See the [portable typography fixture](f03/README.md) for the text regions,
+  reference marks and redistributable fonts.
 - Stock: retain explicit origin and reference marks for 101.6 × 50.8 mm roll,
   continuous, black-mark, fanfold, preprinted and irregular variants. Record
   declared gap/sensor, rotation and offset. For sheets start from A4

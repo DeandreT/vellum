@@ -3,6 +3,7 @@
 mod counter_handoff;
 mod migration;
 mod rfid;
+mod typography;
 
 use std::{
     error::Error,
@@ -66,6 +67,8 @@ enum Command {
     ImportBatch(ImportBatch),
     /// Emit the counter handoff payload from an explicitly verified live value.
     CounterHandoff(counter_handoff::CounterHandoff),
+    /// Set portable OpenType typography on a text element and write an editable label.
+    Typography(typography::Typography),
     /// Render a `.vellum` or `.vpack` with a typed JSON data record.
     Compile {
         input: PathBuf,
@@ -217,6 +220,7 @@ fn run(command: Command) -> Result<()> {
         } => migration::convert(&input, &output, &source, strict, report),
         Command::ImportBatch(args) => args.run(),
         Command::CounterHandoff(args) => args.run(),
+        Command::Typography(args) => args.run(),
         Command::Compile {
             input,
             output,

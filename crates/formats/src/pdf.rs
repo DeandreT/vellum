@@ -14,6 +14,7 @@ use lopdf::{
 use crate::{
     Diagnostic, FormatError,
     scene::{Rect, Resolved, Scene, text_lines},
+    typography::Curve,
 };
 
 pub(crate) use read::import;
@@ -308,6 +309,19 @@ fn paint_items<'a>(
                     if pdf.text(&line, x, y, style.size.mm(), style.bold)? {
                         substituted.insert(&el.id);
                     }
+                }
+            }
+            Resolved::ShapedText(outline) => {
+                for glyph in outline {
+                    for curve in glyph {
+                        match *curve {
+                            Curve::Move(x, y) => pdf.nums("m", &[x, y]),
+                            Curve::Line(x, y) => pdf.nums("l", &[x, y]),
+                            Curve::Cubic(points) => pdf.nums("c", &points),
+                            Curve::Close => pdf.op("h", vec![]),
+                        }?;
+                    }
+                    pdf.op("f", vec![])?;
                 }
             }
             Resolved::Barcode { .. } => {

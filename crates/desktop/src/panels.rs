@@ -670,6 +670,7 @@ fn diagnostic(item: &Diagnostic) -> Div {
     let tone = match item.severity {
         Severity::Warning => "WARNING",
         Severity::Unsupported => "UNSUPPORTED",
+        Severity::Info => "INFO",
     };
     div()
         .p(px(6.0))

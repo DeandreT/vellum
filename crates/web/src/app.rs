@@ -319,6 +319,11 @@ fn content_name(content: &ir::Content) -> &'static str {
     match content {
         Text { .. } => "Text",
         Field { .. } => "Bound text",
+        ShapedText {
+            value: ir::Expr::Literal(_),
+            ..
+        } => "OpenType text",
+        ShapedText { .. } => "Bound OpenType text",
         Barcode { .. } => "Barcode",
         Rectangle { .. } => "Rectangle",
         Line { .. } => "Line",
@@ -623,7 +628,7 @@ fn diagnostic_list(items: Vec<Diagnostic>) -> impl IntoView {
     view! {
         <ul class="diagnostics">
             {items.into_iter().map(|item| {
-                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported" };
+                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported", Severity::Info => "Info" };
                 view! { <li><strong>{name}</strong><code>{item.location}</code><span>{item.message}</span></li> }
             }).collect_view()}
         </ul>

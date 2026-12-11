@@ -5,7 +5,7 @@ use ir::{
     TextStyle,
 };
 
-use crate::{Diagnostic, FormatError, OutputFormat};
+use crate::{Diagnostic, FormatError, OutputFormat, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rect {
@@ -51,6 +51,7 @@ impl Rect {
 
 pub(crate) enum Resolved {
     Text(String, TextStyle),
+    ShapedText(typography::Outline),
     Barcode { value: String, modules: Modules },
     Other,
 }
@@ -118,6 +119,14 @@ impl<'a> Scene<'a> {
                     charge(text.len())?;
                     Resolved::Text(text, *style)
                 }
+                Content::ShapedText { value, style } => Resolved::ShapedText(typography::layout(
+                    &bind(value)?,
+                    element,
+                    style,
+                    &template.fonts,
+                    &mut scene.diagnostics,
+                    &charge,
+                )?),
                 Content::Barcode { value, style } => {
                     let value = bind(value)?;
                     charge(value.len().saturating_mul(32))?;

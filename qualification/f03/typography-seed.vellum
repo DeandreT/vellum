@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "name": "F03 · International typography",
+  "stock": { "width": 54, "height": 43 },
+  "variables": {
+    "latin": { "kind": "text", "default": { "type": "text", "value": "A12 — Café" } },
+    "han": { "kind": "text", "default": { "type": "text", "value": "箱 0042" } },
+    "rtl": { "kind": "text", "default": { "type": "text", "value": "رقم 0042 — A12" } }
+  },
+  "elements": [
+    {
+      "id": "latin",
+      "name": "Latin and accent",
+      "bounds": { "x": 8, "y": 5, "width": 35, "height": 8 },
+      "content": { "kind": "field", "value": { "kind": "field", "value": "latin" }, "style": { "size": 4 } }
+    },
+    {
+      "id": "han",
+      "name": "Han and digits",
+      "bounds": { "x": 8, "y": 17, "width": 35, "height": 8 },
+      "content": { "kind": "field", "value": { "kind": "field", "value": "han" }, "style": { "size": 4 } }
+    },
+    {
+      "id": "rtl",
+      "name": "Arabic with Latin and digits",
+      "bounds": { "x": 8, "y": 29, "width": 35, "height": 8 },
+      "content": {
+        "kind": "field",
+        "value": { "kind": "field", "value": "rtl" },
+        "style": { "size": 8, "align": "right" }
+      }
+    },
+    {
+      "id": "left-mark",
+      "name": "Left reference",
+      "bounds": { "x": 4, "y": 4, "width": 0.5, "height": 34 },
+      "content": { "kind": "rectangle", "style": { "fill": true, "stroke": 0 } }
+    },
+    {
+      "id": "right-mark",
+      "name": "Right reference",
+      "bounds": { "x": 47, "y": 4, "width": 0.5, "height": 34 },
+      "content": { "kind": "rectangle", "style": { "fill": true, "stroke": 0 } }
+    }
+  ]
+}

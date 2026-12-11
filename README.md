@@ -84,6 +84,14 @@ references, and losses before converting. An editable layout can retain field
 bindings. A rendered capture can reconstruct objects or recover placed
 artwork, but has no live binding unless you supply an explicit token map.
 
+For SVG with linked images, pass `--asset-map assets.json` to `inspect`,
+`import`, or `import-batch`. Each key is the exact SVG image reference, and
+its value is a local PNG path relative to the map file. The drawing's
+references are never opened or fetched. Unmapped images block conversion.
+Mapped artwork is embedded as grayscale pixels, so the package renders
+without access to the SVG, map, or PNG. The report records the source PNG's
+digest; these objects have no recovered field bindings.
+
 For an external merge with supported text and barcode fields, pass
 `--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every
 referenced merge field (use an identity mapping to keep its name), then pass

@@ -249,7 +249,7 @@ pub fn import(
         | InputFormat::Tspl
         | InputFormat::Cpcl
         | InputFormat::Prn => thermal::import(format, bytes, options)?,
-        InputFormat::Svg => svg::import(bytes)?,
+        InputFormat::Svg => return import_svg_with_assets(bytes, &|_| Ok(None)),
         InputFormat::Pdf => pdf::import(bytes, options.pdf_page)?,
         InputFormat::Dymo
         | InputFormat::Brother
@@ -257,6 +257,23 @@ pub fn import(
         | InputFormat::Nicelabel => vendor::import(format, bytes, options)?,
         InputFormat::Btw => return Err(FormatError::BarTenderBinary),
     };
+    imported.template.validate()?;
+    Ok(imported)
+}
+
+/// Supplies operator-selected PNG bytes by exact SVG image reference.
+pub type SvgAssetLookup<'a> = dyn Fn(&str) -> Result<Option<Vec<u8>>, FormatError> + 'a;
+
+/// Import SVG using an explicit lookup for linked PNGs. Reference strings are
+/// lookup keys; the importer never opens a path or fetches a URL.
+pub fn import_svg_with_assets(
+    bytes: &[u8],
+    lookup: &SvgAssetLookup<'_>,
+) -> Result<Imported, FormatError> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(FormatError::InputTooLarge);
+    }
+    let imported = svg::import(bytes, lookup)?;
     imported.template.validate()?;
     Ok(imported)
 }

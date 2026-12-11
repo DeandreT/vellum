@@ -124,12 +124,13 @@ release, clean Windows 11 run, or two-version Windows upgrade/rollback.
 ### Editable migration CLI
 
 [PR #8](https://github.com/DeandreT/vellum/pull/8) landed at
-`88f05ca66c5f20458b9870478f651bf071ca319d`. The reviewed Linux CLI decoded
-`00001234` and `00005678` at 203 and 300 dpi; it kept the original and reopened
-the prior carton package with exact reference ZPL. Missing live counter mapping
-and explicit barcode overflow in physical or dot-rounded geometry refused
-before output. Fitting explicit and legacy auto-sized barcodes rendered as SVG,
-PDF and PNG.
+`88f05ca66c5f20458b9870478f651bf071ca319d`. An independent decoder read
+`00001234` and `00005678` from the reviewed Linux CLI's renders at 203 and
+300 dpi. The CLI kept the original and reopened the prior carton package
+with exact reference ZPL. It refused to write on missing live counter
+mapping or on explicit barcode overflow in physical or dot-rounded
+geometry. Fitting explicit and legacy auto-sized barcodes rendered as
+SVG, PDF and PNG.
 
 [PR #72](https://github.com/DeandreT/vellum/pull/72) landed at
 `c91b2df20ef663223f0c1d0317823491109e7109`. Its joined CLI check reproduced

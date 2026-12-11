@@ -66,8 +66,12 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   [uncompressed Digital Link URI](https://ref.gs1.org/standards/digital-link/uri-syntax/1.7.0):
   ASCII HTTPS and `/01/<GTIN>` with the check digit, optional path qualifiers
   `(22)`, `(10)`, `(21)` in that order, and date query attributes `(11)`, `(13)`,
-  `(15)`, `(17)`. The QR symbol retains the exact URI bytes, including percent
-  escapes and leading zeros. An optional caption shows the decoded AIs.
+  `(15)`, `(17)`. This profile requires the URL parser's canonical spelling,
+  including a lowercase DNS hostname, with no path prefix or trailing slash.
+  Qualifier values must use Vellum's supported GS1 character set, which excludes
+  parentheses even when percent-escaped. The QR symbol retains the exact URI
+  bytes, including percent escapes and leading zeros. An optional caption shows
+  the decoded AIs.
   The shared renderer reserves four QR modules of quiet zone and uses a
   monochrome graphic for thermal output. The studio never contacts the URI.
   With ZXingReader 3.2 on `PATH`, the [fixture](examples/gs1-digital-link.vellum)

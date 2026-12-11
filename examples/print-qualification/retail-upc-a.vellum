@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "name": "F08 retail UPC-A",
+  "stock": {"width": 50.8, "height": 50.8, "gap": 2.5},
+  "variables": {"gtin": {"kind": "text"}},
+  "elements": [
+    {
+      "id": "heading",
+      "bounds": {"x": 5, "y": 2.5, "width": 40, "height": 4},
+      "content": {"kind": "text", "text": "RETAIL FIXTURE", "style": {"size": 2.5}}
+    },
+    {
+      "id": "gtin",
+      "bounds": {"x": 4, "y": 9, "width": 43, "height": 33},
+      "content": {
+        "kind": "barcode", "value": {"kind": "field", "value": "gtin"},
+        "style": {"symbology": "upca", "module": 0.3387, "human_readable": true}
+      }
+    }
+  ]
+}

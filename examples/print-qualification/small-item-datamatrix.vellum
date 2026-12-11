@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "name": "F08 compact item Data Matrix",
+  "stock": {"width": 38.1, "height": 19.05, "gap": 2.5},
+  "variables": {"item_id": {"kind": "text"}},
+  "elements": [
+    {
+      "id": "item-matrix",
+      "bounds": {"x": 2.5, "y": 3, "width": 12, "height": 12},
+      "content": {
+        "kind": "barcode", "value": {"kind": "field", "value": "item_id"},
+        "style": {"symbology": "data_matrix", "module": 0.508}
+      }
+    },
+    {
+      "id": "heading",
+      "bounds": {"x": 17, "y": 3, "width": 19, "height": 4},
+      "content": {"kind": "text", "text": "ITEM", "style": {"size": 2.5}}
+    },
+    {
+      "id": "item-number",
+      "bounds": {"x": 17, "y": 8.5, "width": 19, "height": 4},
+      "content": {
+        "kind": "field", "value": {"kind": "field", "value": "item_id"},
+        "style": {"size": 3}
+      }
+    }
+  ]
+}

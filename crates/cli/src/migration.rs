@@ -1,11 +1,11 @@
 use std::{
     collections::BTreeMap,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use clap::Args;
-use formats::{ImportOptions, Imported, InputFormat, MigrationOrigin};
+use formats::{FormatError, ImportOptions, Imported, InputFormat, MigrationOrigin};
 use ir::{Dpi, RevisionPackage, Sha256Digest};
 use serde_json::{Value, json};
 
@@ -21,6 +21,9 @@ pub(super) struct Source {
     /// JSON object mapping source field names to local record keys.
     #[arg(long)]
     field_map: Option<PathBuf>,
+    /// JSON mapping exact SVG image references to local PNG paths relative to the map.
+    #[arg(long)]
+    asset_map: Option<PathBuf>,
     /// PDF page to import (one-based).
     #[arg(long, default_value_t = 1)]
     pdf_page: u32,
@@ -72,7 +75,13 @@ impl Source {
                 pdf_page: self.pdf_page,
                 nicelabel_fallback: self.nicelabel_fallback.as_deref().map(read).transpose()?,
             };
-            let imported = formats::import(format, &input, &options)?;
+            let imported = if format == InputFormat::Svg
+                && let Some(path) = &self.asset_map
+            {
+                import_svg(&input, path)?
+            } else {
+                formats::import(format, &input, &options)?
+            };
             let origin = if matches!(
                 format,
                 InputFormat::Zpl
@@ -98,6 +107,26 @@ impl Source {
         }
         Ok((imported, origin))
     }
+}
+
+fn import_svg(bytes: &[u8], map_path: &Path) -> Result<Imported> {
+    let map: BTreeMap<String, PathBuf> = json_file(map_path)?;
+    let root = map_path.parent().unwrap_or(Path::new("."));
+    Ok(formats::import_svg_with_assets(bytes, &|reference| {
+        let Some(path) = map.get(reference) else {
+            return Ok(None);
+        };
+        let path = root.join(path);
+        let error = |message: String| FormatError::Migration {
+            location: reference.to_owned(),
+            message,
+        };
+        let metadata = fs::metadata(&path).map_err(|err| error(err.to_string()))?;
+        if !metadata.is_file() {
+            return Err(error("mapped PNG must be a regular file".into()));
+        }
+        read(&path).map(Some).map_err(|err| error(err.to_string()))
+    })?)
 }
 
 pub(super) fn inspect(path: &Path, source: &Source, report: bool) -> Result<()> {

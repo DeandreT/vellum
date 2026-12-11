@@ -392,6 +392,13 @@ pub(crate) fn read_png(
         .map_err(|e| error(&e.to_string()))?;
     let bytes = &data[..info.buffer_size()];
     use png::ColorType::*;
+    if info.color_type != Grayscale {
+        builder.warn(
+            "png_grayscale",
+            location,
+            "PNG color was converted to grayscale; any transparency was flattened onto white.",
+        );
+    }
     let grayscale = match info.color_type {
         Grayscale => bytes.to_vec(),
         GrayscaleAlpha => bytes

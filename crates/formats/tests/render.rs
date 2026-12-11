@@ -196,6 +196,85 @@ fn pdf_q_restores_text_parameters_without_restoring_text_position() {
 }
 
 #[test]
+fn pdf_recovers_one_bit_artwork_with_row_padding_and_inverted_decode() {
+    use lopdf::{Document, Object, Stream, dictionary};
+
+    let mut pdf = Document::with_version("1.4");
+    let pages = pdf.new_object_id();
+    let photo = pdf.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 1,
+            "Width" => 9,
+            "Height" => 2,
+            "Decode" => vec![Object::Integer(1), Object::Integer(0)],
+        },
+        vec![0xff, 0x00, 0x00, 0xff],
+    ));
+    let commands = pdf.add_object(Stream::new(
+        dictionary! {},
+        b"q 288 0 0 432 0 0 cm /F05 Do Q".to_vec(),
+    ));
+    let page = pdf.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "Contents" => commands,
+        "MediaBox" => vec![0.into(), 0.into(), 288.into(), 432.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "F05" => photo } },
+    });
+    pdf.objects.insert(
+        pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page)],
+            "Count" => 1,
+        }
+        .into(),
+    );
+    let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    pdf.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+
+    let doc = import(InputFormat::Pdf, &bytes, &ImportOptions::default()).unwrap();
+    doc.require_resolved().unwrap();
+    assert!(doc.template.variables.is_empty());
+    let [art] = doc.template.elements.as_slice() else {
+        panic!("expected one placed image");
+    };
+    assert!((art.bounds.width.mm() - 101.6).abs() < 0.000_1);
+    assert!((art.bounds.height.mm() - 152.4).abs() < 0.000_1);
+    assert_eq!(
+        art.content,
+        Content::Raster {
+            width: 9,
+            height: 2,
+            grayscale: [vec![0; 8], vec![255; 9], vec![0]].concat(),
+        }
+    );
+
+    pdf.get_object_mut(photo)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .dict
+        .set("Filter", Object::Name(b"DCTDecode".to_vec()));
+    bytes.clear();
+    pdf.save_to(&mut bytes).unwrap();
+    let unsupported = import(InputFormat::Pdf, &bytes, &ImportOptions::default()).unwrap();
+    assert!(unsupported.template.elements.is_empty());
+    assert!(
+        unsupported
+            .require_resolved()
+            .unwrap_err()
+            .to_string()
+            .contains("/F05")
+    );
+}
+
+#[test]
 fn rejects_missing_binding_and_invalid_pdf_page() {
     let template = Template::from_json(CARTON).unwrap();
     assert!(matches!(

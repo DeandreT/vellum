@@ -1,5 +1,6 @@
 mod export;
 mod lines;
+mod media;
 mod profile;
 mod resident;
 mod zpl;
@@ -18,6 +19,7 @@ use crate::{
 };
 
 pub(crate) use export::compile;
+pub use media::{ZplFinishing, ZplMedia, ZplMediaMode, ZplSensor};
 pub use profile::{
     Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplResident,
 };

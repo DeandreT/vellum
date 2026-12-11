@@ -91,6 +91,8 @@ downloads=/absolute/path/to/downloads
 verifier=/absolute/path/to/reviewed-vellum/scripts/verify-release-asset.sh
 install_parent=${XDG_DATA_HOME:-"$HOME/.local/share"}
 version=1.0.0
+number='(0|[1-9][0-9]*)'
+release_version="^$number\\.$number\\.$number(-rc\\.$number)?$"
 
 init_prefix() {
     local dir
@@ -103,7 +105,7 @@ init_prefix() {
 
 stage_version() (
     version=$1 sha=$2
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+    [[ "$version" =~ $release_version && "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
     : "${prefix:?Initialize the Vellum install prefix first}"
     slot="$prefix/versions/$version"
     test ! -e "$slot" && test ! -L "$slot" || exit 1
@@ -138,7 +140,7 @@ stage_version() (
 )
 
 activate_version() (
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    [[ "$1" =~ $release_version ]] || exit 1
     : "${prefix:?Initialize the Vellum install prefix first}"
     test -f "$prefix/versions/$1/.complete" || exit 1
     stage=$(mktemp -d "$prefix/.activate.XXXXXXXX") || exit 1

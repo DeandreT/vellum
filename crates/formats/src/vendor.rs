@@ -12,7 +12,7 @@ use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
 use crate::{
-    FormatError, ImportOptions, Imported, InputFormat,
+    FontMap, FontTarget, FormatError, ImportOptions, Imported, InputFormat,
     ingest::{Builder, bounds, mm, point, text_style, text_width},
     migration::REQUIRED_SYMBOL,
     scene::{dot_scale, layout_barcode},
@@ -25,6 +25,7 @@ pub(crate) fn import(
     format: InputFormat,
     bytes: &[u8],
     options: &ImportOptions,
+    fonts: &FontMap,
 ) -> Result<Imported, FormatError> {
     match format {
         InputFormat::Dymo => layouts::dymo(&decode_xml(format, bytes)?, options.dpi),
@@ -37,7 +38,7 @@ pub(crate) fn import(
             } else {
                 bytes
             };
-            layouts::glabels(&decode_xml(format, bytes)?, options.dpi)
+            layouts::glabels(&decode_xml(format, bytes)?, options.dpi, fonts)
         }
         InputFormat::Brother => {
             let mut zip = archive(format, bytes)?;

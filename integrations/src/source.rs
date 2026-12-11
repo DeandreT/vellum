@@ -10,12 +10,14 @@ use uuid::Uuid;
 
 use crate::{Client, Mapping, MappingError, SourceValue};
 
-mod json_lines;
+mod json;
 mod sqlite;
+mod xlsx;
 mod xml;
 
-pub use json_lines::submit_json_lines;
+pub use json::{submit_json, submit_json_lines};
 pub use sqlite::submit_sqlite;
+pub use xlsx::submit_xlsx;
 pub use xml::{SoapResponse, SoapVersion, submit_soap_xml, submit_xml};
 pub(crate) use xml::{has_soap_operation, parse_xml, read_xml};
 
@@ -35,10 +37,22 @@ pub enum BatchError {
     Database(#[from] rusqlite::Error),
     #[error("invalid SQLite query configuration: {0}")]
     Query(&'static str),
+    #[error("invalid JSON document: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid JSON intake: {0}")]
+    JsonShape(&'static str),
     #[error("invalid XML document: {0}")]
     Xml(#[from] roxmltree::Error),
     #[error("invalid XML intake: {0}")]
     XmlShape(&'static str),
+    #[error("could not read workbook: {0}")]
+    Workbook(#[from] calamine::XlsxError),
+    #[error("invalid workbook archive: {0}")]
+    WorkbookZip(#[from] zip::result::ZipError),
+    #[error("invalid workbook XML: {0}")]
+    WorkbookXml(#[from] quick_xml::Error),
+    #[error("invalid workbook intake: {0}")]
+    WorkbookShape(&'static str),
 }
 
 #[derive(Debug, Serialize)]

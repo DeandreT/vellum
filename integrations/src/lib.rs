@@ -13,6 +13,6 @@ pub use mapping::{Mapping, MappingError, PreparedJob, RecordError, SourceValue};
 pub use snapshot::{SnapshotError, fetch_sftp_snapshot, retain_file_snapshot};
 pub use soap::{SoapSourceError, fetch_soap_snapshot};
 pub use source::{
-    BatchError, ItemReport, Outcome, SoapResponse, SoapVersion, submit_csv, submit_json_lines,
-    submit_soap_xml, submit_sqlite, submit_tsv, submit_xml,
+    BatchError, ItemReport, Outcome, SoapResponse, SoapVersion, submit_csv, submit_json,
+    submit_json_lines, submit_soap_xml, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
 };

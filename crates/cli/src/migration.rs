@@ -1,0 +1,202 @@
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+use clap::Args;
+use formats::{ImportOptions, Imported, InputFormat, MigrationOrigin};
+use ir::{Dpi, RevisionPackage, Sha256Digest};
+use serde_json::{Value, json};
+
+use crate::{Result, diagnostics, is_package, json_file, load_template, read, save, stdout};
+
+#[derive(Args)]
+pub(super) struct Source {
+    #[arg(long, default_value_t = 203)]
+    dpi: u16,
+    /// JSON object mapping exact capture tokens to variable names.
+    #[arg(long)]
+    token_map: Option<PathBuf>,
+    /// JSON object mapping source field names to local record keys.
+    #[arg(long)]
+    field_map: Option<PathBuf>,
+    /// PDF page to import (one-based).
+    #[arg(long, default_value_t = 1)]
+    pdf_page: u32,
+    /// Zebra Print-to-File capture accompanying a source layout.
+    #[arg(long)]
+    nicelabel_fallback: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub(super) struct ImportBatch {
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+    /// Existing directory that receives one `<input filename>.vellum` per successful input.
+    #[arg(short, long)]
+    output_dir: PathBuf,
+    /// Refuse all unsupported features, in addition to unresolved required inputs.
+    #[arg(long)]
+    strict: bool,
+    #[command(flatten)]
+    source: Source,
+}
+
+impl Source {
+    fn load(&self, path: &Path) -> Result<(Imported, MigrationOrigin)> {
+        let (mut imported, origin) = if is_package(path) {
+            (
+                Imported {
+                    template: load_template(path)?,
+                    diagnostics: Vec::new(),
+                },
+                MigrationOrigin::Editable,
+            )
+        } else {
+            let format = InputFormat::from_path(path)?;
+            // Some formats are refused based on extension without examining their bytes.
+            let input = if format == InputFormat::Btw {
+                Vec::new()
+            } else {
+                read(path)?
+            };
+            let options = ImportOptions {
+                dpi: Dpi::try_from(self.dpi)?,
+                tokens: self
+                    .token_map
+                    .as_deref()
+                    .map(json_file::<BTreeMap<String, String>>)
+                    .transpose()?
+                    .unwrap_or_default(),
+                pdf_page: self.pdf_page,
+                nicelabel_fallback: self.nicelabel_fallback.as_deref().map(read).transpose()?,
+            };
+            let imported = formats::import(format, &input, &options)?;
+            let origin = if matches!(
+                format,
+                InputFormat::Zpl
+                    | InputFormat::Epl
+                    | InputFormat::Tspl
+                    | InputFormat::Cpcl
+                    | InputFormat::Prn
+                    | InputFormat::Svg
+                    | InputFormat::Pdf
+            ) || imported
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "nicelabel_fallback")
+            {
+                MigrationOrigin::RenderedCapture
+            } else {
+                MigrationOrigin::Editable
+            };
+            (imported, origin)
+        };
+        if let Some(map) = &self.field_map {
+            imported = imported.map_fields(&json_file(map)?)?;
+        }
+        Ok((imported, origin))
+    }
+}
+
+pub(super) fn inspect(path: &Path, source: &Source, report: bool) -> Result<()> {
+    if is_package(path) {
+        if source.field_map.is_some() {
+            return Err(
+                io::Error::other("use import to create a field-mapped copy of a package").into(),
+            );
+        }
+        let package: RevisionPackage = json_file(path)?;
+        let imported = Imported {
+            template: package.verify()?,
+            diagnostics: Vec::new(),
+        };
+        let mut result = json!({ "manifest": package.manifest(), "template": imported.template });
+        if report {
+            result["migration"] =
+                json!(imported.migration_report(MigrationOrigin::Editable, false));
+        }
+        return stdout(&result);
+    }
+    let (imported, origin) = source.load(path)?;
+    let mut result = json!({ "template": imported.template, "diagnostics": imported.diagnostics });
+    if report {
+        result["migration"] = json!(imported.migration_report(origin, false));
+    }
+    stdout(&result)
+}
+
+pub(super) fn convert(
+    input: &Path,
+    output: &Path,
+    source: &Source,
+    strict: bool,
+    report: bool,
+) -> Result<()> {
+    let (imported, origin) = source.load(input)?;
+    diagnostics(&imported.diagnostics)?;
+    let mut result = write(&imported, output, strict)?;
+    if report {
+        result["migration"] = json!(imported.migration_report(origin, strict));
+    }
+    stdout(&result)
+}
+
+fn write(imported: &Imported, output: &Path, strict: bool) -> Result<Value> {
+    imported.require_conversion(strict)?;
+    let path = reportable_path(output)?;
+    let bytes = imported.template.canonical_json()?;
+    save(output, &bytes)?;
+    Ok(json!({ "path": path, "bytes": bytes.len(), "sha256": Sha256Digest::of(&bytes) }))
+}
+
+fn reportable_path(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .ok_or_else(|| io::Error::other(format!("path is not valid UTF-8: {}", path.display())))
+}
+
+impl ImportBatch {
+    pub(super) fn run(self) -> Result<()> {
+        if !self.output_dir.is_dir() {
+            return Err(io::Error::other("batch output directory must already exist").into());
+        }
+        let mut failed = 0;
+        let results: Vec<_> = self
+            .inputs
+            .iter()
+            .map(|input| {
+                let mut result = json!({ "input": input.to_string_lossy() });
+                match self.convert_one(input, &mut result) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        failed += 1;
+                        result["error"] = json!(error.to_string());
+                    }
+                }
+                result
+            })
+            .collect();
+        stdout(&json!({ "results": results }))?;
+        if failed != 0 {
+            return Err(
+                io::Error::other(format!("{failed} batch input(s) were not converted")).into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn convert_one(&self, input: &Path, result: &mut Value) -> Result<()> {
+        reportable_path(input)?;
+        let mut name = input
+            .file_name()
+            .ok_or_else(|| io::Error::other("batch input must name a file"))?
+            .to_os_string();
+        name.push(".vellum");
+        let output = self.output_dir.join(name);
+        let (imported, origin) = self.source.load(input)?;
+        result["migration"] = json!(imported.migration_report(origin, self.strict));
+        result["output"] = write(&imported, &output, self.strict)?;
+        Ok(())
+    }
+}

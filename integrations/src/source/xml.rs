@@ -88,5 +88,10 @@ fn plain_element(node: Node<'_, '_>) -> bool {
 }
 
 fn whitespace_or_comment(node: Node<'_, '_>) -> bool {
-    node.is_comment() || node.is_text() && node.text().is_some_and(|text| text.trim().is_empty())
+    node.is_comment()
+        || node.is_text()
+            && node.text().is_some_and(|text| {
+                text.bytes()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+            })
 }

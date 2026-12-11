@@ -32,7 +32,7 @@ TENANT = "10000000-0000-4000-8000-000000000001"
 JOBS = f"/v1/tenants/{TENANT}/jobs"
 CARTON_SHA256 = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2"
 TYPED_CARTON = {
-    "carton_id": "CARTON-0042", "item_id": "000042", "title": "Café\t箱",
+    "carton_id": "CARTON-0042", "item_id": "000042", "title": "Café\u00a0\t箱",
     "gtin": "00012345600012", "active": "true", "sscc": "000123456789012343",
     "lot": "L0042", "units": "2", "total_grams": "250", "order_id": "WO-0107",
     "station": "CAPTURE-1", "due": "2026-02-03", "copies": "1",
@@ -513,7 +513,7 @@ class Contract(CliTest):
         self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
         self.assertEqual(request["data"]["gtin"], {"type": "text", "value": "00012345600012"})
         self.assertEqual(request["data"]["due"], {"type": "date", "value": "2026-02-03"})
-        self.assertEqual(request["data"]["title"], {"type": "text", "value": "Café\t箱"})
+        self.assertEqual(request["data"]["title"], {"type": "text", "value": TYPED_CARTON["title"]})
 
     def test_tsv_keeps_typed_unicode_and_reports_bad_rows_and_conflicting_keys(self):
         output = io.StringIO()
@@ -544,6 +544,7 @@ class Contract(CliTest):
             {**TYPED_CARTON, "carton_id": "CARTON-0043"},
             {**TYPED_CARTON, "carton_id": "CARTON-0044"},
             {**TYPED_CARTON, "carton_id": "CARTON-0045"},
+            {**TYPED_CARTON, "carton_id": "CARTON-0046"},
         )):
             record = ET.SubElement(root, "record")
             for name, value in carton.items():
@@ -552,15 +553,20 @@ class Contract(CliTest):
                 ET.SubElement(record, "item_id").text = "different-item"
             elif index == 2:
                 ET.SubElement(ET.SubElement(record, "unmapped"), "nested").text = "data"
+            elif index == 3:
+                record.text = "\u00a0"
+            else:
+                record.text = "\n\t  "
         command = ("submit-xml", "--mapping", LOOKUP_MAPPING, "-")
         xml = ET.tostring(root, encoding="unicode")
         reports = self.run_cli(*command, stdin=xml, code=2)
         self.assertEqual(
             [row["status"] for row in reports],
-            ["submitted", "invalid_record", "invalid_record", "submitted"],
+            ["submitted", "invalid_record", "invalid_record", "invalid_record", "submitted"],
         )
         self.assertIn("duplicate", reports[1]["error"])
         self.assertIn("text only", reports[2]["error"])
+        self.assertIn("expected unqualified XML fields", reports[3]["error"])
         self.assert_typed_file_record(reports[0])
         replay = self.run_cli(*command, stdin=xml, code=2)
         self.assertEqual(reports[0]["job_id"], replay[0]["job_id"])

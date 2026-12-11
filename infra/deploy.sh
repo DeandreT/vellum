@@ -8,7 +8,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 command=${1:?Usage: deploy.sh what-if|bootstrap-schema|rollout|restore-ingress}
 require_live_target
-verify_artifact
+verify_artifact vellum-service "${IMAGE_DIGEST:-}"
 [[ $command == what-if ]] || require_stage_approval deploy
 : "${ENTRA_AUDIENCE:?}" "${CLAIM_EPOCH:?}" "${DB_SECRET_VERSIONS:?}"
 [[ $ENTRA_AUDIENCE =~ $uuid && $AZURE_TENANT_ID =~ $uuid && $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]] ||

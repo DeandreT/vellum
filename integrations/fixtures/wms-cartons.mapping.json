@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "mapping_version": 1,
+  "source_id": "7cb2fc78-7d06-4bd9-93df-1eebf7a1c442",
+  "tenant_id": "10000000-0000-4000-8000-000000000001",
+  "site_id": "20000000-0000-4000-8000-000000000001",
+  "printer_id": "carton-capture",
+  "revision_id": "40000000-0000-4000-8000-000000000001",
+  "item_key_column": "carton_id",
+  "copies_column": "copies",
+  "fields": {
+    "destination": {"column": "ship_to", "kind": "text"},
+    "order": {"column": "order_number", "kind": "text"},
+    "route": {"column": "route_code", "kind": "text"},
+    "sscc": {"column": "sscc", "kind": "text"},
+    "units": {"column": "unit_count", "kind": "integer"}
+  }
+}

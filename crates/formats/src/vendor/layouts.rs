@@ -469,7 +469,7 @@ pub(super) fn brother(
     Ok(builder.finish())
 }
 
-pub(super) fn glabels(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
+pub(super) fn glabels(source: &str, dpi: Dpi, fonts: &FontMap) -> Result<Imported, FormatError> {
     let format = InputFormat::Glabels;
     let doc = xml(format, source)?;
     let root = doc.root_element();
@@ -537,9 +537,10 @@ pub(super) fn glabels(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
         );
     }
     if child(root, &["Merge"]).is_some() {
-        builder.unsupported(
+        builder.migration_blocker(
+            crate::migration::EXTERNAL_MERGE,
             "Merge",
-            "External merge data was not opened; recognized field references remain variables.",
+            "Map every referenced merge field to a local record key; external merge data was not opened.",
         );
     }
     if let Some(markup) = child(label, &["Markup-margin"]) {
@@ -551,33 +552,72 @@ pub(super) fn glabels(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
             left: margin,
         };
     }
+    for (index, counter) in root
+        .descendants()
+        .filter(|node| counter_node(*node))
+        .enumerate()
+    {
+        let location = property(counter, &["name", "key", "id"])
+            .map_or_else(|| format!("Counter {}", index + 1), str::to_owned);
+        builder.require_counter_mapping(location);
+    }
     if let Some(variables) = child(root, &["Variables"]) {
         for node in variables.children().filter(|n| is(*n, &["Variable"])) {
             if let Some(key) = property(node, &["name", "key"]).filter(|v| !v.trim().is_empty()) {
                 field(
                     &mut builder,
                     key,
-                    property(node, &["value", "initial_value"]),
+                    if counter_node(node) {
+                        None
+                    } else {
+                        property(node, &["value", "initial_value"])
+                    },
                 );
             }
         }
     }
     if let Some(objects) = objects {
-        for node in objects.children().filter(Node::is_element) {
-            glabels_object(&mut builder, node, layout)?;
+        for (index, node) in objects.children().filter(Node::is_element).enumerate() {
+            glabels_object(&mut builder, node, index + 1, layout, fonts)?;
         }
     }
     Ok(builder.finish())
 }
 
+fn counter_node(node: Node<'_, '_>) -> bool {
+    is(node, &["Counter", "SerialCounter"])
+        || (is(node, &["Variable"])
+            && property(node, &["kind", "type"])
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("counter")))
+}
+
 fn glabels_object(
     builder: &mut Builder,
     node: Node<'_, '_>,
+    index: usize,
     layout: Layout<'_>,
+    fonts: &FontMap,
 ) -> Result<(), FormatError> {
-    let location = super::name(node);
+    let fallback;
+    let location = if let Some(name) =
+        property(node, &["name", "id"]).filter(|name| !name.trim().is_empty())
+    {
+        name
+    } else {
+        fallback = format!("{} {}", node.tag_name().name(), index);
+        &fallback
+    };
     let layout = Layout { location, ..layout };
     let (x, y, mut w, mut h) = layout.region(node)?;
+    if node.descendants().filter(Node::is_element).any(|part| {
+        attr(
+            part,
+            &["color_field", "fill_color_field", "line_color_field"],
+        )
+        .is_some()
+    }) {
+        builder.unsupported(location, "A data-driven appearance field was not applied.");
+    }
     let transformed = [
         ("a0", 1.0),
         ("a1", 0.0),
@@ -594,10 +634,12 @@ fn glabels_object(
         || attr(node, &["affine", "matrix"]).is_some()
         || attr(node, &["shadow"]).is_some_and(is_true)
     {
-        builder.unsupported(
-            location,
-            "Object affine transform or shadow was not applied.",
-        );
+        let message = "Object affine transform or shadow was not applied.";
+        if is(node, &["Object-barcode"]) {
+            builder.migration_blocker(crate::migration::REQUIRED_SYMBOL, location, message);
+        } else {
+            builder.unsupported(location, message);
+        }
     }
     let tag = node.tag_name().name();
     if tag == "Object-line" {
@@ -607,6 +649,7 @@ fn glabels_object(
     let style = ObjectStyle::new(builder, location, (x, y, w, h), attr(node, &["rotation"]));
     match tag {
         "Object-text" => {
+            glabels_fonts(builder, node, location, fonts);
             let fragments = node
                 .children()
                 .filter(|n| n.is_element() || n.is_text())
@@ -664,9 +707,23 @@ fn glabels_object(
             if vendor_symbology(symbol) == Some(Symbology::Code39)
                 && property(node, &["checksum"]).is_some_and(is_true)
             {
-                builder.unsupported(
+                builder.migration_blocker(
+                    crate::migration::REQUIRED_SYMBOL,
                     location,
-                    "Code 39 with a gLabels Mod-43 check character was omitted.",
+                    "Code 39 with a required Mod-43 check character was omitted.",
+                );
+                return Ok(());
+            }
+            if property(
+                node,
+                &["quiet_zone", "wide_narrow_ratio", "error_correction"],
+            )
+            .is_some()
+            {
+                builder.migration_blocker(
+                    crate::migration::REQUIRED_SYMBOL,
+                    location,
+                    "An explicit quiet zone, bar ratio, or error-correction setting could not be preserved.",
                 );
                 return Ok(());
             }
@@ -678,7 +735,10 @@ fn glabels_object(
                     |name| field(builder, name, None),
                 );
             let caption = property(node, &["text", "show_text"]).is_some_and(is_true);
-            style.add_barcode(builder, value, symbol, None, caption, layout.dpi)
+            let module = property(node, &["module", "module_width", "modulewidth"])
+                .map(|_| layout.value(node, &["module", "module_width", "modulewidth"], 0.0))
+                .transpose()?;
+            style.add_barcode(builder, value, symbol, module, caption, layout.dpi)
         }
         _ => {
             builder.unsupported(
@@ -686,6 +746,30 @@ fn glabels_object(
                 format!("gLabels object '{tag}' was not imported."),
             );
             Ok(())
+        }
+    }
+}
+
+fn glabels_fonts(builder: &mut Builder, node: Node<'_, '_>, location: &str, fonts: &FontMap) {
+    let families = node
+        .descendants()
+        .filter(Node::is_element)
+        .filter_map(|part| attr(part, &["font_family", "font-family"]))
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
+    for family in families {
+        match fonts.get(family) {
+            Some(FontTarget::Monospace) => builder.warn(
+                "migration_font_mapped",
+                location,
+                format!("Mapped source font {family:?} to built-in monospace; source font metrics are not preserved."),
+            ),
+            None => builder.migration_blocker(
+                crate::migration::REQUIRED_FONT,
+                location,
+                format!("Source font {family:?} requires an explicit font map."),
+            ),
         }
     }
 }

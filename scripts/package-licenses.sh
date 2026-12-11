@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-output=$(realpath -m "${1:?Usage: package-licenses.sh OUTPUT_DIR TARGET CRATE...}")
+output=${1:?Usage: package-licenses.sh OUTPUT_DIR TARGET CRATE...}
 target=${2:?Specify a Rust target triple}
 shift 2
 (( $# > 0 ))
+jq_args=()
+case "$(uname -s)" in
+  MINGW*|MSYS*)
+    output=$(cygpath -u "$output")
+    jq_args+=(--binary)
+    ;;
+esac
+output=$(realpath -m "$output")
 temp=$(mktemp -d)
 trap 'rm -r -- "$temp"' EXIT
 reports=()
 for crate in "$@"; do
   report="$temp/$crate.json"
   cargo-about generate --locked --fail --target "$target" --manifest-path "crates/$crate/Cargo.toml" \
-    --config scripts/release-licenses.toml --format json > "$report"
+    --config scripts/release-licenses.toml --format json --output-file "$report"
   reports+=("$report")
 done
 
 mkdir -- "$output"
-jq -ers '
+jq "${jq_args[@]}" -ers '
   [ .[].licenses[] | {
       id, text,
       crates: [.used_by[].crate | select(.source != null) | "\(.name) \(.version)"]
@@ -28,13 +36,16 @@ jq -ers '
 ' "${reports[@]}" > "$output/LICENSES.txt"
 
 # Keep the verbatim notices from the same resolved crate sources as well.
-jq -ers '
+jq "${jq_args[@]}" -ers '
   [ .[].licenses[].used_by[].crate | select(.source != null)
-    | [.name, .version, .manifest_path] ]
+    | [.name, .version, (.manifest_path | gsub("\\\\"; "/"))] ]
   | unique[] | @tsv
 ' "${reports[@]}" > "$temp/crates.tsv"
 shopt -s nullglob
 while IFS=$'\t' read -r crate version manifest; do
+  if (( ${#jq_args[@]} )); then
+    manifest=$(cygpath -u "$manifest")
+  fi
   source_dir=${manifest%/*}
   crate_dir="$output/$crate-$version"
   notices=("$source_dir"/{LICENSE*,NOTICE*,COPYING*,COPYRIGHT*})
@@ -64,6 +75,10 @@ while IFS=$'\t' read -r crate version manifest; do
   esac
 done < "$temp/crates.tsv"
 
-rust_docs="$(rustc --print sysroot)/share/doc/rust"
+sysroot=$(rustc --print sysroot)
+if (( ${#jq_args[@]} )); then
+  sysroot=$(cygpath -u "${sysroot%$'\r'}")
+fi
+rust_docs="$sysroot/share/doc/rust"
 mkdir -- "$output/rust-standard-library"
 cp -R -- "$rust_docs/COPYRIGHT-library.html" "$rust_docs/licenses" "$output/rust-standard-library/"

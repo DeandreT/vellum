@@ -1,6 +1,7 @@
 //! Label imports and deterministic rendering targets.
 
 mod ingest;
+mod migration;
 mod pdf;
 mod raster;
 mod scene;
@@ -13,6 +14,12 @@ use std::{collections::BTreeMap, path::Path};
 use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use migration::{FontMap, FontTarget, MigrationOrigin, MigrationReport, StockMapping};
+pub use thermal::{
+    Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplFinishing,
+    ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
+};
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -153,6 +160,10 @@ pub enum FormatError {
     },
     #[error("cannot render {location}: {message}")]
     Render { location: String, message: String },
+    #[error("migration blocked at {location}: {message}")]
+    Migration { location: String, message: String },
+    #[error("strict import refused unsupported features")]
+    StrictImport,
     #[error(transparent)]
     Invalid(#[from] ir::Invalid),
 }
@@ -226,11 +237,27 @@ pub fn import(
     bytes: &[u8],
     options: &ImportOptions,
 ) -> Result<Imported, FormatError> {
+    import_with_font_map(format, bytes, options, &FontMap::new())
+}
+
+/// Import an editable layout with explicit source font substitutions.
+pub fn import_with_font_map(
+    format: InputFormat,
+    bytes: &[u8],
+    options: &ImportOptions,
+    fonts: &FontMap,
+) -> Result<Imported, FormatError> {
     if format == InputFormat::Btw {
         return Err(FormatError::BarTenderBinary);
     }
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(FormatError::InputTooLarge);
+    }
+    if !fonts.is_empty() && format != InputFormat::Glabels {
+        return Err(FormatError::Migration {
+            location: "font map".into(),
+            message: "Explicit font mapping is currently supported for gLabels layouts.".into(),
+        });
     }
     let imported = match format {
         InputFormat::Vellum => Imported {
@@ -242,14 +269,31 @@ pub fn import(
         | InputFormat::Tspl
         | InputFormat::Cpcl
         | InputFormat::Prn => thermal::import(format, bytes, options)?,
-        InputFormat::Svg => svg::import(bytes)?,
+        InputFormat::Svg => return import_svg_with_assets(bytes, &|_| Ok(None)),
         InputFormat::Pdf => pdf::import(bytes, options.pdf_page)?,
         InputFormat::Dymo
         | InputFormat::Brother
         | InputFormat::Glabels
-        | InputFormat::Nicelabel => vendor::import(format, bytes, options)?,
+        | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
         InputFormat::Btw => return Err(FormatError::BarTenderBinary),
     };
+    imported.template.validate()?;
+    Ok(imported)
+}
+
+/// Supplies operator-selected PNG bytes by exact SVG image reference.
+pub type SvgAssetLookup<'a> = dyn Fn(&str) -> Result<Option<Vec<u8>>, FormatError> + 'a;
+
+/// Import SVG using an explicit lookup for linked PNGs. Reference strings are
+/// lookup keys; the importer never opens a path or fetches a URL.
+pub fn import_svg_with_assets(
+    bytes: &[u8],
+    lookup: &SvgAssetLookup<'_>,
+) -> Result<Imported, FormatError> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(FormatError::InputTooLarge);
+    }
+    let imported = svg::import(bytes, lookup)?;
     imported.template.validate()?;
     Ok(imported)
 }

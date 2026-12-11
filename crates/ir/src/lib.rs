@@ -156,6 +156,7 @@ pub enum Symbology {
     Gs1DigitalLinkQr,
     DataMatrix,
     Gs1DataMatrix,
+    Pdf417,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

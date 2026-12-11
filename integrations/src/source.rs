@@ -226,7 +226,13 @@ impl Quoting {
                 (Quoted, b'"') => AfterQuote,
                 (Quoted, _) => Quoted,
                 (_, b',') => Start,
-                (Bare, b'"') | (AfterQuote, _) => {
+                (Bare, b'"') => {
+                    // An invalid opener may still enclose physical continuation
+                    // lines. Keep them out of intake until the quote closes.
+                    self.malformed = true;
+                    Quoted
+                }
+                (AfterQuote, _) => {
                     self.malformed = true;
                     Bare
                 }

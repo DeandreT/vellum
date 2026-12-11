@@ -297,6 +297,29 @@ class Contract(CliTest):
         self.assertIn("VELLUM_URL", result.stdout)
         self.assertNotIn("synthetic-password", result.stdout + result.stderr)
 
+    def test_prefixed_quote_rejects_entire_ambiguous_record(self):
+        header, first, _, second, _ = BATCH.read_bytes().splitlines()
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "prefixed-quotes.csv"
+            source.write_bytes(b"\n".join([
+                header,
+                b'\xef\xbb\xbf"record begins after unexpected BOM',
+                first.replace(b"000042", b"000049"),
+                b'ends",remaining,data,would,be,invalid,1',
+                first,
+                b' "record begins after whitespace',
+                second.replace(b"000044", b"000050"),
+                b'ends",remaining,data,would,be,invalid,1',
+                second,
+            ]))
+            results = self.submit(batch=source)
+        self.assertEqual(
+            [(row["row"], row["status"], row["item_id"]) for row in results],
+            [(1, "invalid_record", None), (4, "submitted", "000042"),
+             (5, "invalid_record", None), (8, "submitted", "000044")],
+        )
+        self.assertEqual(len(self.fixture.requests), 2)
+
 
 class ServiceContract(CliTest):
     def test_wms_fixture_on_real_service(self):

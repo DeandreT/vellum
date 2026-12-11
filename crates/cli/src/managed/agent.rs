@@ -1,4 +1,5 @@
 mod http;
+mod rfid;
 
 use std::{io, path::PathBuf, thread, time::Duration};
 
@@ -62,6 +63,8 @@ enum Action {
         #[arg(long)]
         note: String,
     },
+    /// Compare independent RFID observations offline. Does not submit or edit a journal.
+    ReconcileRfid(rfid::Reconcile),
 }
 
 #[derive(Args)]
@@ -179,6 +182,7 @@ impl Agent {
                 })?;
                 stdout(journal.entry(&job_id)?)
             }
+            Action::ReconcileRfid(args) => args.run(),
         }
     }
 }

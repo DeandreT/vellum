@@ -44,7 +44,8 @@ For the browser studio, use `vellum-$tag-web.tar.gz` as `asset` and serve the
 extracted files instead of running the CLI. On Windows, use Bash (such as Git
 Bash), `gh`, and Cosign to verify `vellum-$tag-windows-x86_64.zip` and its
 bundle. Once verified, extract the ZIP using Explorer or PowerShell's
-`Expand-Archive` and run `vellum.exe` or `vellum-desktop.exe` from that folder.
+`Expand-Archive` and run `.\vellum.exe --version` or `.\vellum-desktop.exe`
+from that folder in PowerShell.
 
 Both checks must succeed before extracting a download: the native GitHub attestation
 must match the bytes, repository, release workflow, ref, and source commit;

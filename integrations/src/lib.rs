@@ -3,11 +3,13 @@
 mod client;
 mod http_csv;
 mod mapping;
+mod snapshot;
 mod source;
 
 pub use client::{Client, ClientError, JobState, JobStatus, Submission, SubmitJob};
 pub use http_csv::{HttpSourceError, fetch_csv_snapshot};
 pub use mapping::{Mapping, MappingError, PreparedJob, RecordError, SourceValue};
+pub use snapshot::{SnapshotError, fetch_sftp_snapshot, retain_file_snapshot};
 pub use source::{
     BatchError, ItemReport, Outcome, submit_csv, submit_json_lines, submit_sqlite, submit_tsv,
     submit_xml,

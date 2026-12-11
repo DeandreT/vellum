@@ -24,39 +24,141 @@ fn real(value: f64) -> Object {
 }
 
 pub(crate) fn export(scene: &mut Scene<'_>) -> Result<Vec<u8>, FormatError> {
-    let mut doc = Document::with_version("1.4");
-    let pages = doc.new_object_id();
-    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
-    doc.trailer.set("Root", catalog);
-    let mut fonts = Dictionary::new();
-    for (name, font) in [("F0", "Courier"), ("F1", "Courier-Bold")] {
-        let id = doc.add_object(dictionary! {
-            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => font, "Encoding" => "WinAnsiEncoding"
-        });
-        fonts.set(name, id);
+    let mut pdf = Pdf::new();
+    let mut page = Page::new(scene.width, scene.height);
+    pdf.paint(&mut page, scene, None)?;
+    pdf.add_page(page)?;
+    pdf.finish()
+}
+
+pub(crate) struct Pdf {
+    doc: Document,
+    pages: lopdf::ObjectId,
+    fonts: Dictionary,
+    kids: Vec<Object>,
+}
+
+impl Pdf {
+    pub fn new() -> Self {
+        let mut doc = Document::with_version("1.4");
+        let pages = doc.new_object_id();
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut fonts = Dictionary::new();
+        for (name, font) in [("F0", "Courier"), ("F1", "Courier-Bold")] {
+            let id = doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => font, "Encoding" => "WinAnsiEncoding"
+            });
+            fonts.set(name, id);
+        }
+        Self {
+            doc,
+            pages,
+            fonts,
+            kids: Vec::new(),
+        }
     }
-    let mut images = Dictionary::new();
-    let mut pdf = Writer::default();
-    pdf.op("q", vec![]);
-    pdf.nums(
-        "cm",
-        &[
-            PT_PER_MM,
-            0.0,
-            0.0,
-            -PT_PER_MM,
-            0.0,
-            scene.height * PT_PER_MM,
-        ],
-    );
-    pdf.nums("g", &[1.0]);
-    pdf.rect(Rect {
-        x: 0.0,
-        y: 0.0,
-        w: scene.width,
-        h: scene.height,
-    });
-    pdf.op("f", vec![]);
+
+    pub fn paint(
+        &mut self,
+        page: &mut Page,
+        scene: &mut Scene<'_>,
+        origin: Option<ir::Point>,
+    ) -> Result<(), FormatError> {
+        let pdf = &mut page.writer;
+        if let Some(origin) = origin {
+            pdf.op("q", vec![]);
+            pdf.nums("cm", &[1.0, 0.0, 0.0, 1.0, origin.x.mm(), origin.y.mm()]);
+            pdf.rect(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: scene.width,
+                h: scene.height,
+            });
+            pdf.op("W", vec![]);
+            pdf.op("n", vec![]);
+        }
+        paint_items(&mut self.doc, &mut page.images, pdf, scene)?;
+        if origin.is_some() {
+            pdf.op("Q", vec![]);
+        }
+        Ok(())
+    }
+
+    pub fn add_page(&mut self, mut page: Page) -> Result<(), FormatError> {
+        page.writer.op("Q", vec![]);
+        let content = PdfContent {
+            operations: page.writer.operations,
+        }
+        .encode()
+        .map_err(|e| FormatError::render("PDF", e))?;
+        let content = self.doc.add_object(Stream::new(Dictionary::new(), content));
+        let resources = dictionary! {
+            "Font" => self.fonts.clone(), "XObject" => page.images,
+            "ExtGState" => dictionary! { "Reverse" => dictionary! { "Type" => "ExtGState", "BM" => "Difference" } },
+        };
+        let page = self.doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => self.pages, "Contents" => content, "Resources" => resources,
+            "MediaBox" => vec![real(0.0), real(0.0), real(page.width * PT_PER_MM), real(page.height * PT_PER_MM)],
+        });
+        self.kids.push(Object::Reference(page));
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Vec<u8>, FormatError> {
+        let count = self.kids.len() as i64;
+        self.doc.objects.insert(
+            self.pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => self.kids, "Count" => count
+            }),
+        );
+        let mut bytes = Vec::new();
+        self.doc
+            .save_to(&mut bytes)
+            .map_err(|e| FormatError::render("PDF", e))?;
+        Ok(bytes)
+    }
+}
+
+pub(crate) struct Page {
+    writer: Writer,
+    width: f64,
+    height: f64,
+    images: Dictionary,
+}
+
+impl Page {
+    pub fn new(width: f64, height: f64) -> Self {
+        let mut writer = Writer::default();
+        writer.op("q", vec![]);
+        writer.nums(
+            "cm",
+            &[PT_PER_MM, 0.0, 0.0, -PT_PER_MM, 0.0, height * PT_PER_MM],
+        );
+        writer.nums("g", &[1.0]);
+        writer.rect(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        });
+        writer.op("f", vec![]);
+        Self {
+            writer,
+            width,
+            height,
+            images: Dictionary::new(),
+        }
+    }
+}
+
+fn paint_items(
+    doc: &mut Document,
+    images: &mut Dictionary,
+    pdf: &mut Writer,
+    scene: &mut Scene<'_>,
+) -> Result<(), FormatError> {
     let mut substituted = BTreeSet::new();
     for item in &scene.items {
         let el = item.element;
@@ -187,7 +289,6 @@ pub(crate) fn export(scene: &mut Scene<'_>) -> Result<Vec<u8>, FormatError> {
         }
         pdf.op("Q", vec![]);
     }
-    pdf.op("Q", vec![]);
     for id in substituted {
         scene.diagnostics.push(Diagnostic::warning(
             "pdf_glyph",
@@ -195,30 +296,7 @@ pub(crate) fn export(scene: &mut Scene<'_>) -> Result<Vec<u8>, FormatError> {
             "Characters outside WinAnsi were replaced with '?'.",
         ));
     }
-    let content = PdfContent {
-        operations: pdf.operations,
-    }
-    .encode()
-    .map_err(|e| FormatError::render("PDF", e))?;
-    let content = doc.add_object(Stream::new(Dictionary::new(), content));
-    let resources = dictionary! {
-        "Font" => fonts, "XObject" => images,
-        "ExtGState" => dictionary! { "Reverse" => dictionary! { "Type" => "ExtGState", "BM" => "Difference" } },
-    };
-    let page = doc.add_object(dictionary! {
-        "Type" => "Page", "Parent" => pages, "Contents" => content, "Resources" => resources,
-        "MediaBox" => vec![real(0.0), real(0.0), real(scene.width * PT_PER_MM), real(scene.height * PT_PER_MM)],
-    });
-    doc.objects.insert(
-        pages,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
-        }),
-    );
-    let mut bytes = Vec::new();
-    doc.save_to(&mut bytes)
-        .map_err(|e| FormatError::render("PDF", e))?;
-    Ok(bytes)
+    Ok(())
 }
 
 #[derive(Default)]

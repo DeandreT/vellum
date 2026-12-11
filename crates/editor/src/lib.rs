@@ -8,7 +8,9 @@ use std::collections::{BTreeSet, VecDeque};
 
 use expr::{BindingError, Bindings};
 use formats::{CompileOptions, Compiled, Diagnostic, FormatError, Imported, OutputFormat};
-use ir::{Bounds, Content, Element, Invalid, Length, Point, Record, Template, Value, Variable};
+use ir::{
+    Bounds, Content, Element, Invalid, Length, Point, Record, SheetPreset, Template, Value, Variable,
+};
 use thiserror::Error;
 
 pub use geometry::{Axis, Guide, Snap};
@@ -61,6 +63,7 @@ enum Mutation {
     },
     Remove(String),
     Replace(Box<Element>),
+    Sheet(Option<SheetPreset>),
     Variable {
         name: String,
         definition: Option<Variable>,
@@ -233,6 +236,13 @@ impl Editor {
             vec![Mutation::Replace(Box::new(element))],
             self.selection.clone(),
         )
+    }
+
+    pub fn set_sheet_preset(&mut self, preset: Option<SheetPreset>) -> Result<(), EditError> {
+        if self.template.sheet == preset {
+            return Ok(());
+        }
+        self.commit(vec![Mutation::Sheet(preset)], self.selection.clone())
     }
 
     pub fn delete_selection(&mut self) -> Result<(), EditError> {
@@ -428,6 +438,7 @@ fn apply(
             let previous = std::mem::replace(&mut template.elements[index], *element);
             Mutation::Replace(Box::new(previous))
         }
+        Mutation::Sheet(preset) => Mutation::Sheet(std::mem::replace(&mut template.sheet, preset)),
         Mutation::Variable {
             name,
             definition,

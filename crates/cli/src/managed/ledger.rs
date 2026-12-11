@@ -95,7 +95,9 @@ impl Pair {
             offset,
             &entry.job_id,
             entry.attempt_id,
-            &entry.payload,
+            entry.payload.format,
+            entry.payload.bytes,
+            &entry.payload.sha256,
         ))?;
         Ok(Sha256Digest::of(&identity))
     }

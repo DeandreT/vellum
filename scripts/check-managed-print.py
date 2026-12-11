@@ -40,6 +40,7 @@ class SiteFixture(http.server.ThreadingHTTPServer):
         self.bad_payload = bad_payload
         self.drop_claim = drop_claim
         self.drop_receipt = drop_receipt
+        self.refuse_receipts = False
         self.claim_keys = []
         self.receipts = []
         self.payload_reads = 0
@@ -122,6 +123,8 @@ class SiteRequest(http.server.BaseHTTPRequestHandler):
             return self.send(404)
         fixture = self.server
         receipt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if fixture.refuse_receipts:
+            return self.send(503)
         if fixture.receipts and fixture.receipts[0] != receipt:
             return self.send(409)
         fixture.receipts.append(receipt)
@@ -490,6 +493,31 @@ def prepared_site_replay(vellum, directory, payload):
         assert fixture.receipts == [{"outcome": "captured"}] * 2
 
 
+def prepared_site_interrupted(vellum, directory, payload):
+    path = directory / "prepared-site-interrupted"
+    with SiteFixture(payload) as fixture:
+        fixture.refuse_receipts = True
+        run, status, journal, _ = commands(
+            vellum, path, fixture, {"type": "capture_ledger"}, prepared=True,
+        )
+        invoke(run, ok=False)
+        assert not fixture.receipts
+        ledger = path / "capture.bin"
+        synced_append = ledger.read_bytes()
+        assert synced_append.endswith(payload)
+        lines = journal.read_bytes().splitlines(keepends=True)
+        assert json.loads(lines[-1])["event"] == "finished"
+        journal.write_bytes(b"".join(lines[:-1]) + lines[-1][:12])
+        assert invoke(status)["outcome"] is None
+        fixture.refuse_receipts = False
+        invoke(run)
+        assert ledger.read_bytes() == synced_append
+        assert fixture.payload_reads == 1 and len(fixture.claim_keys) == 1
+        assert fixture.receipts == [{"outcome": "uncertain"}]
+        assert invoke(status)["outcome"]["status"] == "uncertain"
+        export_capture(vellum, journal, JOB, None)
+
+
 def prepared_local_recovery(vellum, directory, payload):
     path = directory / "prepared-local"
     path.mkdir()
@@ -562,7 +590,21 @@ def prepared_local_recovery(vellum, directory, payload):
     invoke(second_args, ok=False)
     assert journal.read_bytes() == first_history and ledger.read_bytes() == both_captures
     journal.write_bytes(known_history)
-    for damaged in (b"", both_captures[:-1], bytes([both_captures[0] ^ 1]) + both_captures[1:]):
+    invalid_history = known_history + b'{"event":"bad-record"}\n'
+    journal.write_bytes(invalid_history)
+    invoke(status, ok=False)
+    invoke(first_args, ok=False)
+    assert journal.read_bytes() == invalid_history and ledger.read_bytes() == both_captures
+    journal.write_bytes(known_history)
+    other_journal = path / "other.jsonl"
+    other_ledger = path / "other.bin"
+    other_journal.touch(exist_ok=False)
+    other_ledger.touch(exist_ok=False)
+    invoke([vellum, "agent", "prepare-local", "--journal", other_journal, "--ledger", other_ledger])
+    other_header = other_ledger.read_bytes()
+    assert len(other_header) == len(initial_ledger) and other_header != initial_ledger
+    wrong_pair = other_header + both_captures[len(other_header):]
+    for damaged in (b"", both_captures[:-1], wrong_pair):
         ledger.write_bytes(damaged)
         invoke(first_args, ok=False)
         assert journal.read_bytes() == known_history and ledger.read_bytes() == damaged
@@ -598,6 +640,7 @@ def main():
         progressing_handoff(vellum, directory, payload)
         if options.prepared:
             prepared_site_replay(vellum, directory, payload)
+            prepared_site_interrupted(vellum, directory, payload)
             prepared_local_recovery(vellum, directory, payload)
     print("Managed print: exact carton capture, claim/receipt replay, digest rejection, "
           "interrupted handoff without a second printer connection, and a bounded slow handoff.")

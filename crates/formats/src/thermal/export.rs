@@ -288,7 +288,10 @@ pub(super) fn emit_native(
             if layout.caption.is_some()
                 || matches!(
                     style.symbology,
-                    Symbology::Qr | Symbology::DataMatrix | Symbology::Gs1DataMatrix
+                    Symbology::Qr
+                        | Symbology::Gs1DigitalLinkQr
+                        | Symbology::DataMatrix
+                        | Symbology::Gs1DataMatrix
                 )
             {
                 return Ok(None);

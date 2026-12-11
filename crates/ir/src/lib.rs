@@ -153,6 +153,7 @@ pub enum Symbology {
     Ean8,
     Upca,
     Qr,
+    Gs1DigitalLinkQr,
     DataMatrix,
     Gs1DataMatrix,
 }

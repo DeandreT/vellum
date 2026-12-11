@@ -1,5 +1,6 @@
 //! Deterministic module matrices, kept independent of any renderer or device.
 
+mod digital_link;
 mod linear;
 
 use datamatrix::DataMatrixBuilder;
@@ -76,7 +77,7 @@ impl Modules {
 /// Top, right, bottom and left quiet zones, independent of the payload.
 pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
     match symbology {
-        Symbology::Qr => [4; 4],
+        Symbology::Qr | Symbology::Gs1DigitalLinkQr => [4; 4],
         Symbology::DataMatrix | Symbology::Gs1DataMatrix => [1; 4],
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
@@ -91,7 +92,12 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
         return Err(invalid("empty payload or capacity exceeded"));
     }
     let (width, height, bits, hri) = match symbology {
-        Symbology::Qr => {
+        Symbology::Qr | Symbology::Gs1DigitalLinkQr => {
+            let hri = if symbology == Symbology::Gs1DigitalLinkQr {
+                digital_link::parse(data)?.hri()
+            } else {
+                data.to_owned()
+            };
             let code = if data.is_ascii() {
                 QrCode::encode_text(data, QrCodeEcc::Medium)
             } else {
@@ -107,7 +113,7 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
             for y in 0..size {
                 bits.extend((0..size).map(|x| code.get_module(x, y)));
             }
-            (size as usize, size as usize, bits, data.to_owned())
+            (size as usize, size as usize, bits, hri)
         }
         Symbology::DataMatrix | Symbology::Gs1DataMatrix => {
             let builder = DataMatrixBuilder::new().with_macros(false);

@@ -264,8 +264,10 @@ dependencies = [
  "datamatrix",
  "expr",
  "ir",
+ "percent-encoding",
  "qrcodegen",
  "thiserror",
+ "url",
 ]
 
 [[package]]

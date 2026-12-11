@@ -1,4 +1,4 @@
-use formats::{FormatError, SheetSelection};
+use formats::SheetSelection;
 use ir::{Length, Point, Record, SheetCell, SheetPreset, Template, Unit};
 
 use super::{Artifact, Studio, StudioError};
@@ -144,8 +144,11 @@ pub fn sheet_artifact(
     records: &[u8],
     selection: &SheetSelection,
 ) -> Result<Artifact, StudioError> {
-    if records.len() > formats::MAX_INPUT_BYTES {
-        return Err(FormatError::InputTooLarge.into());
+    if records.len() > 4 * 1024 * 1024 {
+        return Err(StudioError::Input {
+            field: "Sheet records".into(),
+            expected: "a JSON file of at most 4 MiB; split it into smaller batches",
+        });
     }
     let records: Vec<Record> = serde_json::from_slice(records)?;
     Ok(formats::compile_sheet_pdf(template, &records, selection)?.into())

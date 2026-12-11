@@ -4,6 +4,8 @@ use ir::{Record, Sha256Digest, SheetCell, SheetPreset, Template};
 
 use crate::{Compiled, FormatError, OutputFormat, pdf, scene::Scene};
 
+const MAX_SHEET_RECORDS: usize = 4096;
+
 /// The starting slot and previously used slots on the first sheet of one export.
 /// Following sheets always begin at the first slot and use the whole grid.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +21,15 @@ pub fn compile_sheet_pdf(
     records: &[Record],
     selection: &SheetSelection,
 ) -> Result<Compiled, FormatError> {
+    compile(template, records, selection, pdf::Pdf::for_sheet())
+}
+
+fn compile<'a>(
+    template: &'a Template,
+    records: &[Record],
+    selection: &SheetSelection,
+    mut pdf: pdf::Pdf<'a>,
+) -> Result<Compiled, FormatError> {
     template.validate()?;
     let sheet = template
         .sheet
@@ -26,19 +37,27 @@ pub fn compile_sheet_pdf(
     if records.is_empty() {
         return Err(FormatError::render("sheet", "include at least one record"));
     }
+    if records.len() > MAX_SHEET_RECORDS {
+        return Err(FormatError::render(
+            "sheet",
+            format!("export no more than {MAX_SHEET_RECORDS} records at a time"),
+        ));
+    }
     let open_cells = first_sheet(sheet, selection)?;
     let all_cells = cells(sheet).collect::<Vec<_>>();
-    let mut pdf = pdf::Pdf::new();
     let mut diagnostics = Vec::new();
     let mut remaining = records.iter().enumerate().peekable();
     let mut current_cells = open_cells.as_slice();
     while remaining.peek().is_some() {
-        let mut page = pdf::Page::new(sheet.width.mm(), sheet.height.mm());
+        let mut page = pdf.page(sheet.width.mm(), sheet.height.mm())?;
         for (cell, (index, record)) in current_cells.iter().zip(remaining.by_ref()) {
             let origin = sheet.cell_origin(*cell)?;
             let at_record =
                 |error| FormatError::render(format!("sheet record {}", index + 1), error);
-            let mut scene = Scene::new(template, record, OutputFormat::Pdf).map_err(at_record)?;
+            let mut scene = Scene::from_validated(template, record, OutputFormat::Pdf, |bytes| {
+                pdf.charge(bytes)
+            })
+            .map_err(at_record)?;
             pdf.paint(&mut page, &mut scene, Some(origin))
                 .map_err(at_record)?;
             for mut item in scene.diagnostics {
@@ -89,4 +108,151 @@ fn first_sheet(
 fn cells(sheet: SheetPreset) -> impl Iterator<Item = SheetCell> {
     (1..=sheet.rows)
         .flat_map(move |row| (1..=sheet.columns).map(move |column| SheetCell { row, column }))
+}
+
+#[cfg(test)]
+mod tests {
+    use ir::{Content, Length, Point, Unit};
+    use lopdf::{Document, Object, content::Content as PdfContent};
+
+    use super::*;
+
+    fn mm(value: f64) -> Length {
+        Length::new(value, Unit::Mm).unwrap()
+    }
+
+    fn artwork() -> Template {
+        let mut template =
+            Template::from_json(include_bytes!("../../../examples/bin-location.vellum")).unwrap();
+        template.stock.width = mm(90.0);
+        template.stock.height = mm(55.0);
+        template.sheet = Some(SheetPreset {
+            width: mm(210.0),
+            height: mm(297.0),
+            origin: Point {
+                x: mm(10.0),
+                y: mm(10.0),
+            },
+            rows: 1,
+            columns: 2,
+            row_pitch: mm(55.0),
+            column_pitch: mm(95.0),
+        });
+        template.elements.truncate(1);
+        let mut image = template.elements[0].clone();
+        image.content = Content::Raster {
+            width: 64,
+            height: 64,
+            grayscale: (0..4096).map(|index| (index % 253) as u8).collect(),
+        };
+        template.elements[0] = image.clone();
+        image.id = "identical-art".into();
+        image.bounds.y = mm(20.0);
+        template.elements.push(image.clone());
+        image.id = "distinct-art".into();
+        image.bounds.y = mm(30.0);
+        if let Content::Raster { grayscale, .. } = &mut image.content {
+            grayscale[0] = 255;
+        }
+        template.elements.push(image.clone());
+        image.id = "reversed-art".into();
+        image.bounds.y = mm(40.0);
+        image.reverse = true;
+        template.elements.push(image);
+        template
+    }
+
+    #[test]
+    fn sheet_reuses_identical_image_streams_across_pages_and_keeps_distinct_art() {
+        let template = artwork();
+        let count = 5;
+        let selection = SheetSelection::default();
+        let records = vec![Record::new(); count];
+        let result = compile_sheet_pdf(&template, &records, &selection).unwrap();
+        let document = Document::load_mem(&result.bytes).unwrap();
+        let pages = document.get_pages();
+        assert_eq!(pages.len(), 3);
+        let mut first_page = Vec::new();
+        for (number, id) in pages {
+            let content = PdfContent::decode(&document.get_page_content(id).unwrap()).unwrap();
+            let resources = document
+                .get_dictionary(id)
+                .unwrap()
+                .get(b"Resources")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"XObject")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let images: Vec<_> = content
+                .operations
+                .iter()
+                .filter(|op| op.operator == "Do")
+                .map(|op| {
+                    resources
+                        .get(op.operands[0].as_name().unwrap())
+                        .unwrap()
+                        .as_reference()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(images.len(), if number == 3 { 4 } else { 8 });
+            if number == 1 {
+                first_page.extend_from_slice(&images[..4]);
+            }
+            assert!(
+                images
+                    .chunks_exact(4)
+                    .all(|cell| cell == first_page.as_slice())
+            );
+        }
+        assert_eq!(first_page[0], first_page[1]);
+        assert_ne!(first_page[1], first_page[2]);
+        assert_ne!(first_page[2], first_page[3]);
+        for (index, object) in first_page.iter().enumerate() {
+            let Content::Raster { grayscale, .. } = &template.elements[index].content else {
+                panic!("expected fixture raster");
+            };
+            let actual = document
+                .get_object(*object)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .get_plain_content()
+                .unwrap();
+            let expected: Vec<_> = grayscale
+                .iter()
+                .map(|&pixel| if index == 3 { 255 - pixel } else { pixel })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        let image_count = document.objects.values().filter(|object| {
+            matches!(object, Object::Stream(stream)
+                if stream.dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == b"Image"))
+        }).count();
+        assert_eq!(image_count, 3);
+    }
+
+    #[test]
+    fn sheet_refuses_insufficient_work_and_output_budgets() {
+        let template = artwork();
+        let records = [Record::new()];
+        let selection = SheetSelection::default();
+        for (work, output) in [(8 * 1024, usize::MAX), (usize::MAX, 512)] {
+            let Err(error) = compile(
+                &template,
+                &records,
+                &selection,
+                pdf::Pdf::bounded_sheet(work, output),
+            ) else {
+                panic!("sheet export must refuse its exhausted budget");
+            };
+            assert!(
+                error.to_string().contains("export fewer records"),
+                "{error}"
+            );
+        }
+    }
 }

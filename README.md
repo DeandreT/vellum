@@ -76,6 +76,8 @@ JSON array of typed records and, optionally, a one-based `row,column` start
 cell and used cells such as `1,1; 2,2`. The export fills unused cells in row
 order and starts at the top-left on the next page. The used cells and start
 cell apply only to this export. Normal PDF output still renders one label.
+If the records file exceeds 4 MiB or the sheet export reaches its size limit,
+split the records into smaller batches or simplify the artwork.
 
 Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
 original design. To make a single-label copy for 1.0.0, explicitly **Remove

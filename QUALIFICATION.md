@@ -1,0 +1,104 @@
+# Vellum 2.0 qualification matrix
+
+Matrix revision 1 · 2026-12-11. This is the release target, not a support
+announcement. The [1.0 compatibility guide](PILOT.md) describes the shipped
+baseline. Use the [fixture definitions](qualification/FIXTURES.md) and the
+[release audit](qualification/AUDIT.md) to qualify each target.
+
+**Missing** means no matching implementation or evidence is established here.
+**Partial** means an implementation, narrower result, or enabling change exists
+but does not meet the row. **Qualified** requires an exact profile and evidence
+for every criterion in the row. `—` means no qualifying receipt. A baseline
+receipt is for its stated version; it is never a pass for a later artifact.
+Where a row lists multiple profiles or variants, report a separate result for
+each. Only explicitly scoped profiles may be advertised.
+
+Profiles: **W** = native Windows x64 MSVC on a named clean Windows client;
+**L** = Linux x86-64, named distribution, display and GPU stack;
+**B** = static web on named Chromium and Firefox versions, clean profile and
+nested HTTP(S) deployment; **C** = connected browser workspace; **S** = Azure
+service; **A** = Windows/Linux site agent; **H** = named physical device/media
+profile. W/L/B local work must not require a cloud account. Owners below are
+responsible functions, not individual staff assignments.
+
+## Scope and 1.1 · Installed clients and artifact regression
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `BASE-L` | Reference Linux CLI and studio / Distribution | L; signed 1.0.0, `F01`, public 0.9.0 rollback slot | Clean archive starts CLI and GPUI; reopen earlier carton/bin, exact 544-byte compile and receipt; switch back without changing retained labels. | Qualified for 1.0.0 on Arch x86-64/glibc 2.44, X11/Mesa software Vulkan only; [release][ga] and [baseline][audit]. |
+| `BASE-B` | Reference static studio / Distribution | B; signed 1.0.0, `F01`, Chromium 158 and Firefox 161 on Arch | Nested WASM starts; deep-link carton and use searchable preview, edit bindings, export/reopen package. | Qualified for 1.0.0 only; public runtime is byte-identical to tested 1.0 preview, [baseline][audit]. |
+| `11-WPKG` | Windows artifact and signing / Distribution | Windows x64 MSVC build; extracted exact candidate ZIP; `F01` | CLI and GPUI ship with examples/docs/notices; download and validate checksum, GitHub provenance and Cosign against the exact workflow/ref/commit; tamper and wrong identity fail. | Partial; [Windows distribution change][win] is integration evidence, not a released ZIP acceptance. |
+| `11-WCLI` | Installed Windows CLI and round-trip / Distribution | W; clean user ZIP install, `F01` | `--version` matches; earlier carton/bin open; compiled label and dry-run match the 1.0 oracle; bad data and output overwrite are denied. | Partial; [CLI fixture tests][carton-tests]; Windows client evidence required. |
+| `11-WUI` | Windows author desktop / Desktop | W; packaged GPUI; `F01` | Launch a real window; open/edit/export/reopen carton and earlier bin, retain physical layout, and capture readable screen evidence. | Missing — Windows Server builds or screenshots cannot substitute for Windows client operation. |
+| `11-WUP` | Windows clean install, upgrade and rollback / Distribution | W; `F01`, two verified Windows versions | Install in a clean user location; switch versions with studios closed, preserve user files, and reopen upgraded/repacked inputs on rollback. Failed staging cannot activate. | Missing — first Windows build alone cannot prove a two-version Windows update. |
+| `11-LB` | Candidate Linux and web regression / Distribution | L and B; exact candidate archives; `F01` | Repeat `BASE-L` and `BASE-B` (or prove all web runtime bytes equal to an already-qualified same-profile build). Local default features work with no cloud account. | Partial; 1.0 baselines only, [baseline][audit]. |
+
+## 1.2 · Authoring, reuse and editable migration
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `12-BLANK` | Design from blank / Studio | W, L, B author; `F02` | Set equivalent inch/mm stock, add static/bound text, Code 128, rectangle and line; preview two records, save and reopen editable files, independently decode both PNG values. | Partial; 1.0 editing of existing layers, [baseline][audit]; blank flow is a separate gate. |
+| `12-GEOM` | Precision, editor tools and assets / Studio | W, L, B author; `F03` | Create/resize/rotate rich text, vector and raster assets, shapes and paths; verify guides/snap, grouping, layers, alignment, precision and undo/redo with saved geometry. | Partial; [editor tests][editor-tests] cover existing layers, selecting and moving. |
+| `12-STOCK` | Layout and stock / Layouts | W, L, B; `F03` | Round-trip roll, continuous/black-mark, fanfold, preprinted and irregular formats; preserve margins/origin/orientation; explicit multi-up and partial-sheet position list has no duplicate or used cells. | Partial; 1.0 single-label stock/orientation; physical registration is `14-MEDIA`. |
+| `12-REUSE` | International and reusable designs / Layouts | W, L, B; `F03` | Protected objects/styles are reusable; cycle translations, RTL/mixed scripts, fallback and overflow, conditional front/back/separator, and tables/repeating detail without shifting reference marks. | Missing —. |
+| `12-DATA` | Typed author bindings / Data | W, L, B; `F02`, `F04` | Evaluate joins, lookup, formulas, masks, dates and check digits; typed identifiers keep zeros; preview-only override cannot change saved defaults or approved production data. | Partial; 1.0 typed values and preview boundary, [editor tests][editor-tests]. |
+| `12-MIG` | Batch migration / Interchange | CLI and W/L/B editing; `F05` | Preserve originals; relocate/verify linked and embedded assets; remap fonts/fields/stocks; list losses per input. Editable design, placed artwork and print stream stay distinct. Multiple records decode correctly or block unsafe output. | Partial; [format tests][format-tests] cover documented subsets, not general batch migration. |
+| `12-COUNTER` | Counter continuity on migration / Interchange | CLI and connected operator; `F05` | Live next value `0043` yields `0043`, then `0044`, or explicitly blocks for mapping. Baseline/start `0001` is not a substitute. | Missing —. |
+
+## 1.3 · Operator experience and first connected job
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `13-FORM` | Restricted operator forms / Product | W/L restricted desktop/kiosk; C browser, mobile and supplier; `F04`, `F06` | Scan and lookup an order, preview approved version, restrict stock/printer/quantity/site, handle bad input with an actionable error, and never expose other operators’ data. | Missing —. |
+| `13-SERIAL` | Serial allocation and historical reprint / Jobs | S + headless and operator clients; `F06`, `F07` | Copies share the allocated value; concurrent requests, retries, restarts, rollover/exhaustion cannot duplicate or lose allocations. Reasoned reprint retains original revision and serials without new allocation. | Missing —. |
+| `13-JOB` | Publish → submit → capture / Jobs | C, S, Windows and Linux capture agents; `F01`, `F06` | Publish once, preview and submit twice with one key; one logical job, one allocation, one captured byte stream, one correlated audit. Same key with conflicting input fails. | Missing — loopback alone is not a connected job. |
+| `13-LOCAL` | Local Azure clients and DB / Service | Disposable Floci Azure 0.18.0 pinned by digest and real PostgreSQL; `F06`, `F09` | Real SDK calls verify Blob digest/conditional updates/stale ETags; queue visibility, reorder, duplicate, stale pop receipt and poison handling; migrations, tenant denial and serial uniqueness persist across worker restart. An idle outbox is woken and delivers. | Missing — emulation cannot qualify Azure identities, networking or hardware. |
+| `13-AZURE` | First signed Azure deployment / Service | Disposable, approved single-region Azure; `F06`, `F09` | Bicep and protected GitHub OIDC deploy the exact signed ACR digest; one authorized job and one captured shipment; bound agent claims/verifies only permitted data; negative identity/access tests, DNS/TLS, scaler/telemetry and tagged TTL teardown pass. | Missing — no Azure subscription, region or expenditure is assumed. |
+
+## 1.4 · Print routes, physical output and specialist media
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `14-ROUTES` | Installed queues and local transports / Print | A/W installed/shared queues, Windows USB, A/L CUPS/IPP(S) and supported USB, explicit TCP, C through trusted agent; `F08` | Distinguish RAW and driver-rendered modes; discover/query supported capabilities, route/restrict queues, report and control status, and record exact backend acceptance or a denied route. | Partial; [software TCP fixture][carton-tests] has no spooler, USB or physical proof. |
+| `14-LANG` | Native/raster rendering and device assets / Print | H printer firmware and route; `F08` | Exercise ZPL, EPL, TSPL, CPCL and intended raster fallback by device capability. Prove resident fonts/graphics/templates deploy and recall with variable data; missing assets and unsupported operations are diagnosed. | Partial; [format tests][format-tests] are software format coverage. |
+| `14-SYMBOL` | Linear, 2D and industry profiles / Symbols | CLI/W/L/B + H; `F08` | Independently decode values/HRI: GS1 AIs, separators, checks, SSCC, GS1-128/DataMatrix/Digital Link; linear families, DataBar/composites, PDF417 and selected industry/postal profiles. Check quiet zones, dot rounding and configured ECC. | Partial; [format tests][format-tests] and `F01` establish only supported software subsets. |
+| `14-MEDIA` | Sensors, registration and finishing / Hardware | H named profiles, thermal direct/transfer, sheet; `F08` | Count and measure 203/300/600-dpi labels, rolls and multi-up sheets; qualify sensors, offsets, cut/peel/rewind; scan on logistics, retail, lab/item and manufacturing/asset stock. Grade only with a calibrated verifier against declared thresholds. | Missing — software dimensions are not measured output. |
+| `14-RFID` | Encode and verify EPC / Hardware | H matched printer/firmware/inlay/reader; `F08` | Printed identifier and EPC correlate per item; read back intended EPC independently; adjacent tag, bad tag and interrupted write are rejected or quarantined without reporting success. | Missing —. |
+| `14-UNKNOWN` | Ambiguous physical handoff / Print operations | Windows USB and Linux network H, A; `F06`, `F08` | Inject failures before handoff and after possible output. Post-handoff loss records `unknown`, does not resend, and requires operator evidence and reconciliation before any reasoned reprint. | Missing — a successful TCP write is not a physical receipt. |
+
+## 1.5 · Data, unattended automation and multi-site operation
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `15-FILES` | Production data formats / Connectors | CLI, W/L/B and S as supported; `F04` | Import CSV/TSV, XLSX, JSON/XML with explicit schema/types; round-trip IDs, dates and Unicode. Reject malformed, duplicate or missing required values with record-level diagnostics. | Partial; typed JSON baseline only. |
+| `15-DB` | Database and enterprise data / Connectors | S + W/L, SQL/ODBC and declared Windows OLE DB profiles; `F04` | Parameterized queries, fixed joins and key lookup produce expected ERP item, WMS carton and MES order records; deny disallowed queries, driver failover preserves item feedback. | Missing — drivers and versions must be named. |
+| `15-INPUT` | Unattended input paths / Automation | REST/SDK, CLI/headless, scheduled/file/SFTP, DB, HTTP/SOAP, queue/event and named industrial inputs; `F04`, `F07` | Replay each profile through its public entry point; map, loop, branch, route, callback and apply bounded error policy. No silent item loss or untracked retries. | Partial; CLI proof and explicit TCP exist, [reference workflow][pilot]. |
+| `15-WMSCSV` | First unattended carton contract / Automation | Local WMS CSV, approved revision/site/printer and no device; `F04`, `F06` | Valid records create the expected logical jobs, leading zeros survive, invalid rows have individual errors, and same-key replay cannot schedule duplicate work. | Missing — a local contract result will not qualify a live WMS, Azure or hardware. |
+| `15-BATCH` | Durable load and ordering / Jobs | S with concurrent A, mixed consumers; `F07` | 20 concurrent jobs, 10,000 logical records, 15,000 distinct serials, 30,000 label instances; duplicate/reorder, outage and reprint reconcile in one audit. No throughput claim. | Missing —. |
+| `15-OFFLINE` | Site routing and disconnected operators / Operations | Two A sites, restricted operator and scheduled client; `F06`, `F07` | Allow only prepared release/data/rights and scoped serial ranges until expiry; WAN loss, failover and return converge without cross-site disclosure, reused serials or unapproved offline printing. | Missing —. |
+
+## 1.6 · Governance, security and recoverability
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `16-LIFECYCLE` | Shared library and lifecycle / Governance | C/S roles and site boundaries; `F06`, `F09` | Version labels, assets and forms; diff, reject and independently approve; enforce required electronic signatures; timed publication/withdrawal/rollback, exact historical audit and reasoned selective reprint. | Missing — deployment evidence is not a compliance certification. |
+| `16-IDENTITY` | SSO, provisioning and authorization / Security | Entra users, provisioned roles, unattended identities, two orgs/sites, S/A; `F09` | Allow assigned operations; separately deny cross-tenant/site API, file/job/audit export, revoked identities and unauthorized approval. Site mTLS rotation/revocation, managed identities, scoped service access and Key Vault pass in Azure. | Missing — local fakes test interfaces, not Azure authorization. |
+| `16-FLEET` | Fleet, deployment and live operations / Operations | Azure staging with current/older Windows and Linux agents; `F06`, `F09` | Validate private routes/DNS/TLS, signed identical artifact promotion, bounded slow jobs, canary/rollback, controlled worker drain and compatible agent upgrade. HTTP traffic switch alone cannot move queued work. | Missing —. |
+| `16-RESTORE` | Restore, reconciliation and rollback / Operations | S staging with independently retained A journal; `F06`, `F09` | Worker/DB failure, isolated PostgreSQL and Blob restore, digest verification, journal reconciliation and reversible schema/worker rollback meet measured approved RPO/RTO with no accidental reprint. | Missing —. |
+| `16-OPS` | Observability, retention and site rollout / Operations | S/A staging and approved physical site; `F08`, `F09` | Record job age/depth/latency/errors/unknown states, heartbeat and restore alerts without label contents/secrets; enforce approved residency, retention, SLO, load/cost/support, rollback and controlled expansion. | Missing — owner, budget, region and recovery targets need explicit requirements before production. |
+
+## 1.9 candidate → 2.0 stable · Release gate
+
+| Case | Capability / owner | Profile and input | Pass criterion | Qualification and evidence |
+| --- | --- | --- | --- | --- |
+| `20-STATE` | Clean 1.x migration and rollback / Distribution | Frozen W, L, B, C/S and A profiles; `F01`, `F05`–`F09` | Clean install and upgrade/rollback preserve labels, assets, next serials, unacknowledged receipts and audit. Recover through partially applied updates with no unexpected printing. | Partial; 1.0 local rollback only, [baseline][audit]. |
+| `20-SUPPLY` | Exact artifact qualification / Release | Public packages and approved OCI digest for each deployment | Verify released bytes with GitHub Attestations and Cosign, including wrong identities and tamper. Retain visual, physical and cloud evidence against the released digests. | Partial; 1.0 Linux/web supply-chain baseline, [release][ga]. |
+| `20-SCOPE` | Complete scoped matrix / Release | Frozen case revisions, profiles and receipts | Every required profile cell qualifies on the final artifacts; recertify changed behavior or evidence. No unknown, missing, blocked or silently omitted required row. Scope exclusions require explicit approval. | Missing — this matrix sets targets, not a 2.0 release result. |
+
+[audit]: qualification/AUDIT.md#1-0-evidence-baseline
+[carton-tests]: crates/cli/tests/carton.rs
+[editor-tests]: crates/editor/tests/studio.rs
+[format-tests]: crates/formats/tests/
+[ga]: https://github.com/DeandreT/vellum/releases/tag/v1.0.0
+[pilot]: PILOT.md
+[win]: https://github.com/DeandreT/vellum/pull/5

@@ -1,0 +1,31 @@
+name: Service CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', '.github/workflows/service-ci.yml']
+  push:
+    branches: [main]
+    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', '.github/workflows/service-ci.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: '1.97.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --all --manifest-path service/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path service/Cargo.toml --all-targets -- -D warnings
+      - run: bash service/scripts/test-local.sh

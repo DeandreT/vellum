@@ -1,0 +1,152 @@
+use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use tracing_subscriber::util::SubscriberInitExt;
+use uuid::Uuid;
+use vellum_service::{
+    MIGRATIONS,
+    api::{App, Surface, router},
+    auth::{Auth, Entra},
+    database,
+    storage::Storage,
+    worker,
+};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("TLS provider already initialized"))?;
+    tracing_subscriber::fmt()
+        .json()
+        .finish()
+        .try_init()
+        .map_err(anyhow::Error::from_boxed)?;
+    let mode = env::args()
+        .nth(1)
+        .context("expected api, agent, worker or migrate")?;
+    let local = match env::var("VELLUM_MODE")?.as_str() {
+        "local" => true,
+        "azure" => false,
+        _ => bail!("VELLUM_MODE must be local or azure"),
+    };
+    let db_identity = match env::var("VELLUM_DB_AUTH").as_deref() {
+        Ok("password") | Err(env::VarError::NotPresent) => None,
+        Ok("managed-identity") if !local => Some(env::var("AZURE_CLIENT_ID")?.parse()?),
+        _ => bail!("expected VELLUM_DB_AUTH=password or Azure managed-identity"),
+    };
+    let db = database::connect(&env::var("DATABASE_URL")?, !local, db_identity).await?;
+    if mode == "migrate" {
+        MIGRATIONS.run(&db).await?;
+        return Ok(());
+    }
+    let identity = if local {
+        None
+    } else {
+        Some(env::var("AZURE_CLIENT_ID")?.parse()?)
+    };
+    let storage = Storage::new(
+        &env::var("VELLUM_BLOB_URL")?,
+        &env::var("VELLUM_QUEUE_URL")?,
+        identity,
+    )?;
+    match mode.as_str() {
+        "worker" => tokio::select! {
+            () = work(&db, &storage) => {},
+            () = shutdown() => {},
+        },
+        "api" | "agent" => {
+            let address: SocketAddr = env::var("VELLUM_LISTEN")?.parse()?;
+            ensure!(
+                !local || address.ip().is_loopback(),
+                "local auth requires a loopback listener"
+            );
+            let (auth, surface) = if local {
+                (
+                    Auth::local(&env::var("VELLUM_LOCAL_IDENTITIES")?)?,
+                    Surface::Local,
+                )
+            } else {
+                let tenant: Uuid = env::var("VELLUM_ENTRA_TENANT")?.parse()?;
+                let audience: Uuid = env::var("VELLUM_ENTRA_AUDIENCE")?.parse()?;
+                let surface = if mode == "agent" {
+                    Surface::Agent
+                } else {
+                    Surface::Api
+                };
+                (Auth::Entra(Entra::start(tenant, audience).await?), surface)
+            };
+            let studio = if matches!(surface, Surface::Agent) {
+                None
+            } else {
+                env::var_os("VELLUM_STUDIO_DIST").map(PathBuf::from)
+            };
+            let listener = tokio::net::TcpListener::bind(address).await?;
+            let claim_epoch = match surface {
+                Surface::Agent => Some(env::var("VELLUM_CLAIM_EPOCH")?.parse()?),
+                Surface::Local => env::var("VELLUM_CLAIM_EPOCH")
+                    .ok()
+                    .map(|value| value.parse())
+                    .transpose()?,
+                Surface::Api => None,
+            };
+            axum::serve(
+                listener,
+                router(
+                    App {
+                        db,
+                        storage,
+                        auth,
+                        claim_epoch,
+                    },
+                    surface,
+                    studio,
+                ),
+            )
+            .with_graceful_shutdown(shutdown())
+            .await?;
+        }
+        _ => bail!("expected api, agent, worker or migrate"),
+    }
+    Ok(())
+}
+
+async fn work(db: &sqlx::PgPool, storage: &Storage) {
+    loop {
+        for _ in 0..8 {
+            match worker::dispatch(db, storage).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => {
+                    tracing::error!(event = "outbox_iteration_failed");
+                    break;
+                }
+            }
+        }
+        match worker::receive(storage, 60).await {
+            Ok(messages) => {
+                for message in messages {
+                    if worker::consume(db, storage, message).await.is_err() {
+                        tracing::warn!(event = "queue_consume_failed");
+                    }
+                }
+            }
+            Err(_) => tracing::warn!(event = "queue_receive_failed"),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

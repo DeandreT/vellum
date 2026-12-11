@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 
-use super::{export, resident};
+use super::{ZplMedia, export, resident};
 use crate::{CompileOptions, Compiled, Diagnostic, FormatError, OutputFormat, scene::Scene};
 
 /// A declared station language, geometry, and rendering policy. This describes
@@ -14,6 +14,7 @@ pub struct ThermalProfile {
     pub format: OutputFormat,
     pub dpi: Dpi,
     pub output: ThermalOutput,
+    pub media: Option<ZplMedia>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,6 +69,16 @@ impl ThermalProfile {
                 "declared language and DPI must match the requested thermal output",
             ));
         }
+        let media_commands = match &self.media {
+            Some(media)
+                if format == OutputFormat::Zpl
+                    && matches!(self.output, ThermalOutput::Native | ThermalOutput::Raster) =>
+            {
+                media.commands(&template.stock)?
+            }
+            Some(_) => return Err(unsupported_media()),
+            None => String::new(),
+        };
         let mut scene = Scene::new(template, data, format)?;
         let bytes = match &self.output {
             ThermalOutput::ZplRecall(profile) if format == OutputFormat::Zpl => {
@@ -96,7 +107,7 @@ impl ThermalProfile {
                     ThermalOutput::Native => export::Policy::Native,
                     _ => export::Policy::Raster,
                 };
-                export::compile_with(&mut scene, format, self.dpi, mode)?
+                export::compile_with(&mut scene, format, self.dpi, mode, &media_commands)?
             }
         };
         Ok(Compiled {
@@ -113,6 +124,9 @@ impl ThermalProfile {
         template: &Template,
         font: Option<&[u8]>,
     ) -> Result<Provisioning, FormatError> {
+        if self.media.is_some() {
+            return Err(unsupported_media());
+        }
         match &self.output {
             ThermalOutput::ZplRecall(profile) if self.format == OutputFormat::Zpl => {
                 template.validate()?;
@@ -124,4 +138,11 @@ impl ThermalProfile {
             )),
         }
     }
+}
+
+fn unsupported_media() -> FormatError {
+    FormatError::render(
+        "thermal profile media",
+        "media requests require native or raster ZPL",
+    )
 }

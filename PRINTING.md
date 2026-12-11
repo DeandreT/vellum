@@ -191,3 +191,33 @@ TTF to retain four-language payloads and the ZPL download and recall fixtures.
 Use [F08](qualification/FIXTURES.md#f08--hardware-station-and-physical-evidence)
 to confirm the commands, object readback, media and physical output on each
 supported firmware.
+
+### Request ZPL II media handling
+
+Add `media` to the same thermal profile for native or raster ZPL jobs. Name
+the station device, list the `supported` sensor/finishing pairs for its
+installed options and stock, and choose one `request` from that list. For
+example, compile the reference carton using the
+[F08 software profile](examples/print-qualification/carton-zpl-media-profile.json):
+
+```sh
+vellum compile examples/carton-4x6.vellum --data examples/carton-data.json \
+  --format zpl --dpi 203 --output carton.zpl \
+  --thermal-profile examples/print-qualification/carton-zpl-media-profile.json
+```
+
+| `media.request` field | Values and ZPL II commands |
+| --- | --- |
+| `sensor` | `continuous` (`^MNN`, requires zero template gap), `gap_web` (`^MNY`), `black_mark` (`^MNM,0`, mark at separation) |
+| `finishing` | `tear_off` (`^MMT`), `cutter` (`^MMC`), `peel_off` (`^MMP`), `rewind` (`^MMR`) |
+
+The compiler emits [media tracking][zpl-mn] and [print mode][zpl-mm] before the
+label geometry. It refuses undeclared pairs, non-ZPL output and stored-form
+profiles with a media request. Omit `media` to leave those settings out of the
+payload. This selects settings that can persist on the printer; use only an
+approved station whose installed options and settings permit the supplied
+commands. The profile does not configure mark or gap calibration, detect
+accessories, or confirm counts, registration, cutting, peeling or rewinding.
+
+[zpl-mn]: https://docs.zebra.com/us/en/printers/software/zpl-pg/c-zpl-zpl-commands/r-zpl-mn.html
+[zpl-mm]: https://docs.zebra.com/us/en/printers/software/zpl-pg/c-zpl-zpl-commands/r-zpl-mm.html

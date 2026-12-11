@@ -14,7 +14,7 @@ pub(crate) fn compile(
     format: OutputFormat,
     dpi: Dpi,
 ) -> Result<Vec<u8>, FormatError> {
-    compile_with(scene, format, dpi, Policy::Auto)
+    compile_with(scene, format, dpi, Policy::Auto, "")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,12 +29,13 @@ pub(super) fn compile_with(
     format: OutputFormat,
     dpi: Dpi,
     policy: Policy,
+    zpl_media: &str,
 ) -> Result<Vec<u8>, FormatError> {
     let (width, height) = raster::dimensions(scene.width, scene.height, dpi)?;
     let scale = dot_scale(dpi);
     let gap = scene.template.stock.gap.dots(dpi);
     let mut output = match format {
-        OutputFormat::Zpl => format!("^XA\n^PW{width}^LL{height}^LH0,0^CI28\n"),
+        OutputFormat::Zpl => format!("^XA\n{zpl_media}^PW{width}^LL{height}^LH0,0^CI28\n"),
         OutputFormat::Epl => format!("N\r\nq{width}\r\nQ{height},{gap}\r\n"),
         OutputFormat::Tspl => format!(
             "SIZE {} mm,{} mm\r\nGAP {} mm,0 mm\r\nDIRECTION 0,0\r\nCLS\r\n",

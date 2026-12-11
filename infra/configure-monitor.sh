@@ -2,14 +2,32 @@
 set -euo pipefail
 # shellcheck source=infra/azure-target.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
-verb=${1:?Usage: configure-monitor.sh validate|what-if|apply redaction|alerts PRIVATE_POLICY_JSON}
-phase=${2:?}
-policy=$(realpath -- "${3:?}")
+verb=${1:?Usage: configure-monitor.sh suspend OR validate|what-if|apply redaction|alerts PRIVATE_POLICY_JSON}
+[[ $verb =~ ^(suspend|validate|what-if|apply)$ ]] || fail 'Unknown monitor operation.'
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-[[ $verb =~ ^(validate|what-if|apply)$ && $phase =~ ^(redaction|alerts)$ ]] || fail 'Unknown monitor operation.'
 require_live_target
 [[ $STAGE != registry ]] || fail 'Telemetry belongs to a workload group.'
 
+if [[ $verb == suspend ]]; then
+  [[ $# == 1 ]] || fail 'Suspend takes no policy or phase.'
+  settings=$(environment_diagnostics)
+  jq -e 'all(.[]; .name == "vellum-logs" or .name == "vellum-redacted-logs")' <<< "$settings" >/dev/null ||
+    fail 'Unexpected diagnostics on this environment; resolve them with their owner before migration.'
+  environment_id=$(monitor_environment_id)
+  for setting in vellum-logs vellum-redacted-logs; do
+    if jq -e --arg name "$setting" 'any(.[]; .name == $name)' <<< "$settings" >/dev/null; then
+      az monitor diagnostic-settings delete --resource "$environment_id" --name "$setting" --only-show-errors
+    fi
+  done
+  settings=$(environment_diagnostics)
+  jq -e 'length == 0' <<< "$settings" >/dev/null || fail 'Diagnostics are still present; retry before proceeding.'
+  printf 'Diagnostics suspended. Previously retained records were not changed.\n'
+  exit 0
+fi
+
+phase=${2:?}
+policy=$(realpath -- "${3:?}")
+[[ $phase =~ ^(redaction|alerts)$ ]] || fail 'Unknown monitor phase.'
 jq -e --arg id "$INSTANCE" --arg region "$REGION" --arg stage "$STAGE" --arg uuid "$uuid" '
   .instance == $id and .region == $region and .stage == $stage and
   (.retentionDays | type == "number" and floor == . and . >= 30 and . <= 365) and
@@ -23,6 +41,10 @@ jq -e --arg id "$INSTANCE" --arg region "$REGION" --arg stage "$STAGE" --arg uui
 
 workspace=$(foundation_output workspaceId)
 environment=$(foundation_output environmentName)
+[[ $environment == "$VELLUM_NAME-apps" ]] || fail 'Foundation did not publish the approved Container Apps environment.'
+settings=$(environment_diagnostics)
+jq -e --arg phase "$phase" 'all(.[]; $phase == "alerts" and .name == "vellum-redacted-logs")' <<< "$settings" >/dev/null ||
+  fail 'Suspend legacy or active diagnostics before migrating or modifying redaction.'
 rule="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$GROUP/providers/Microsoft.Insights/dataCollectionRules/$VELLUM_NAME-redacted-console"
 current_workspace=$(az resource show --ids "$workspace" --only-show-errors -o json)
 jq -e --arg location "$REGION" --arg workspace "$workspace" \

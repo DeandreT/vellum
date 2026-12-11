@@ -39,5 +39,6 @@ for action in prepare-restore hold-restored-job recover-job; do
 done
 bash infra/test-teardown.sh
 bash infra/test-stage-gate.sh
+bash infra/test-monitor-operations.sh
 bash infra/test-restore-activation.sh
 bash infra/test-print-fence.sh "${1:-}"

@@ -27,7 +27,7 @@ var types = loadJsonContent('./telemetry/events.json')
 var console = replace(replace(replace(loadTextContent('./telemetry/console.kql'), '__EVENTS__',
   string(concat(types.errors, types.measurements))), '__RECEIPTS__', string(types.receiptOutcomes)), '__RESTORE__',
   string(types.restoreOutcomes))
-var system = loadTextContent('./telemetry/system.kql')
+var system = replace(loadTextContent('./telemetry/system.kql'), '__TERMINAL__', string(types.terminalJobFailureReasons))
 
 resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
@@ -57,7 +57,7 @@ resource privacyRule 'Microsoft.Insights/dataCollectionRules@2023-03-11' = if (p
 }
 resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (phase == 'alerts') {
   scope: environment
-  name: 'vellum-logs'
+  name: 'vellum-redacted-logs'
   properties: {
     workspaceId: workspaceId
     logAnalyticsDestinationType: 'Dedicated'
@@ -144,7 +144,14 @@ var rules = [
     key: 'restore-failure'
     title: 'Vellum isolated restore operation failed'
     severity: 1
-    query: '${readConsole} | where (JobName == "${name}-recovery" or JobName startswith "${name}-recovery-") and signal.event == "restore_operation" and signal.outcome == "failed" | summarize Value = count()'
+    query: join([
+      readConsole
+      '| where (JobName == "${name}-recovery" or JobName startswith "${name}-recovery-") and signal.event == "restore_operation" and signal.outcome == "failed"'
+      '| project TimeGenerated'
+      '| union (ContainerAppSystemLogs | where EnvironmentName == "${environmentName}" and JobName == "${name}-recovery"'
+      '  and Reason in~ (dynamic(${string(types.terminalJobFailureReasons)})) | project TimeGenerated)'
+      '| summarize Value = count()'
+    ], '\n')
     threshold: 0
   }
 ]

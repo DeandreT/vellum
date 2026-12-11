@@ -34,7 +34,7 @@ on:
         description: Percent of HTTP traffic for this revision (1–100)
       stable_api_revision:
         type: string
-        description: Named healthy API revision for remaining canary traffic
+        description: Previously promoted, healthy API revision for remaining canary traffic
 
 permissions: {}
 
@@ -71,6 +71,7 @@ jobs:
       API_WEIGHT: ${{ inputs.api_weight }}
       API_OPERATION: ${{ inputs.operation }}
       STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
+      API_STABLE_REVISIONS: ${{ vars.VELLUM_API_STABLE_REVISIONS }}
       STABLE_API_REVISION: ${{ inputs.stable_api_revision }}
       GH_TOKEN: ${{ github.token }}
     steps:

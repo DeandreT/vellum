@@ -70,6 +70,7 @@ assert [item["streams"][0] for item in redaction["properties"]["dataFlows"]] == 
 ]
 diagnostics = next(r for r in resources if r["type"] == "Microsoft.Insights/diagnosticSettings")
 assert "alerts" in diagnostics["condition"]
+assert diagnostics["name"] == "vellum-redacted-logs"
 assert diagnostics["properties"]["logAnalyticsDestinationType"] == "Dedicated"
 rules = {r["key"]: r for r in monitor["variables"]["rules"]}
 assert set(rules) == {
@@ -83,6 +84,20 @@ assert "oldest_pending_outbox_age_seconds" in rules["queue-age"]["query"]
 assert "iff(Samples == 0, 1, 0)" in rules["worker-silence"]["query"]
 assert "leftanti" in rules["agent-contact"]["query"]
 assert 'outcome == "uncertain"' in rules["uncertain-receipts"]["query"]
-assert 'outcome == "failed"' in rules["restore-failure"]["query"]
-assert "Log" not in (root / "system.kql").read_text().split("project", 1)[1]
+restore_query = rules["restore-failure"]["query"]
+system_transform = redaction["properties"]["dataFlows"][1]["transformKql"]
+system_query = (root / "system.kql").read_text()
+assert rules["restore-failure"]["severity"] == 1
+assert 'outcome == "failed"' in restore_query
+assert "| union (ContainerAppSystemLogs" in restore_query
+assert restore_query.count('JobName == "') == 2
+assert "Reason in~" in restore_query and ".terminalJobFailureReasons" in restore_query
+assert "variables('system')" in system_transform
+assert ".terminalJobFailureReasons" in monitor["variables"]["system"]
+assert "Reason in~ (dynamic(__TERMINAL__))" in system_query
+terminal_reasons = contract["terminalJobFailureReasons"]
+assert set(terminal_reasons) == {"DeadlineExceeded", "BackoffLimitExceeded"}
+assert any(isinstance(value, dict) and value.get("terminalJobFailureReasons") == terminal_reasons
+           for value in monitor["variables"].values())
+assert "Log" not in system_query.split("project", 1)[1]
 print("Compiled Azure redaction and alert contracts passed against synthetic tracing fields.")

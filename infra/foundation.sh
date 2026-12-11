@@ -30,6 +30,16 @@ else
         (.network.delegatedSubnetResourceId | ascii_downcase) == ($subnet | ascii_downcase)
       ' >/dev/null || fail 'The restored database is not in the approved private subnet.'
   fi
+  if [[ $verb == create ]]; then
+    environment_id=$(monitor_environment_id)
+    environments=$(az resource list -g "$GROUP" --resource-type Microsoft.App/managedEnvironments --only-show-errors -o json)
+    existing=$(jq -er --arg id "${environment_id,,}" 'arrays | any(.[]; (.id | ascii_downcase) == $id) | tostring' <<< "$environments")
+    if [[ $existing == true ]]; then
+      settings=$(environment_diagnostics)
+      jq -e 'length == 0' <<< "$settings" >/dev/null ||
+        fail 'Suspend diagnostics before updating the foundation. Reapply redaction before resuming collection.'
+    fi
+  fi
 fi
 
 az deployment group "$verb" -g "$GROUP" -n "vellum-$template" --mode Incremental --only-show-errors \

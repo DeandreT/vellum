@@ -19,5 +19,6 @@
     "restore_operation"
   ],
   "receiptOutcomes": ["accepted", "captured", "uncertain"],
-  "restoreOutcomes": ["completed", "failed"]
+  "restoreOutcomes": ["completed", "failed"],
+  "terminalJobFailureReasons": ["DeadlineExceeded", "BackoffLimitExceeded"]
 }

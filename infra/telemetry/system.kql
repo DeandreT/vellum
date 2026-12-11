@@ -1,3 +1,4 @@
 source
 | where Reason in ("BackOff", "Unhealthy", "Failed", "FailedMount", "ErrImagePull", "ImagePullBackOff")
+    or Reason in~ (dynamic(__TERMINAL__))
 | project TimeGenerated, ContainerAppName, JobName, EnvironmentName, RevisionName, Reason, Count

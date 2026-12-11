@@ -5,6 +5,7 @@ mod migration;
 mod pdf;
 mod raster;
 mod scene;
+mod sheet;
 mod svg;
 mod thermal;
 mod vendor;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use migration::{FontMap, FontTarget, MigrationOrigin, MigrationReport, StockMapping};
+pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{
     Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplFinishing,
     ZplMedia, ZplMediaMode, ZplResident, ZplSensor,

@@ -75,6 +75,16 @@ impl<'a> Scene<'a> {
         format: OutputFormat,
     ) -> Result<Self, FormatError> {
         template.validate()?;
+        Self::from_validated(template, record, format, |_| Ok(()))
+    }
+
+    /// Build a scene from a template already validated by the caller.
+    pub(crate) fn from_validated(
+        template: &'a Template,
+        record: &Record,
+        format: OutputFormat,
+        charge: impl Fn(usize) -> Result<(), FormatError>,
+    ) -> Result<Self, FormatError> {
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
@@ -89,6 +99,7 @@ impl<'a> Scene<'a> {
             height: height.mm(),
         };
         for element in &template.elements {
+            charge(element.id.len().saturating_mul(2).saturating_add(256))?;
             let bind = |expression| {
                 bindings
                     .evaluate(expression)
@@ -98,10 +109,18 @@ impl<'a> Scene<'a> {
                     })
             };
             let resolved = match &element.content {
-                Content::Text { text, style } => Resolved::Text(text.clone(), *style),
-                Content::Field { value, style } => Resolved::Text(bind(value)?, *style),
+                Content::Text { text, style } => {
+                    charge(text.len())?;
+                    Resolved::Text(text.clone(), *style)
+                }
+                Content::Field { value, style } => {
+                    let text = bind(value)?;
+                    charge(text.len())?;
+                    Resolved::Text(text, *style)
+                }
                 Content::Barcode { value, style } => {
                     let value = bind(value)?;
+                    charge(value.len().saturating_mul(32))?;
                     let modules =
                         encode(style.symbology, &value).map_err(|source| FormatError::Barcode {
                             element: element.id.clone(),

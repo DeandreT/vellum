@@ -11,6 +11,7 @@ use ir::{Dpi, Unit, ValueType};
 use crate::{
     input::{FieldEvent, InputLine},
     io, panels,
+    sheet_panel::{self, SheetPanel},
     stage::{self, Drag},
 };
 
@@ -35,6 +36,7 @@ pub enum SidePanel {
     Inspector,
     NewLabel,
     Import,
+    Sheet,
 }
 
 pub struct Desktop {
@@ -49,6 +51,7 @@ pub struct Desktop {
     pub export: Entity<InputLine>,
     pub printer: Entity<InputLine>,
     pub panel: SidePanel,
+    pub sheet: Option<SheetPanel>,
     pub label_name: Entity<InputLine>,
     pub label_width: Entity<InputLine>,
     pub label_height: Entity<InputLine>,
@@ -89,6 +92,7 @@ impl Desktop {
             export: box_field("Local export path", cx),
             printer: box_field("Host or IP[:9100]", cx),
             panel: SidePanel::Inspector,
+            sheet: None,
             label_name: cx.new(|cx| InputLine::new("Untitled label".into(), "Label name", cx)),
             label_width: cx.new(|cx| InputLine::new("101.6".into(), "Width", cx)),
             label_height: cx.new(|cx| InputLine::new("50.8".into(), "Height", cx)),
@@ -231,6 +235,10 @@ impl Desktop {
 
     fn changed_document(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
+        if self.panel == SidePanel::Sheet {
+            self.panel = SidePanel::Inspector;
+        }
+        self.sheet = None;
         self.query.clear();
         self.search
             .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -238,6 +246,72 @@ impl Desktop {
         self.rebuild_fields(cx);
         self.refresh(cx);
         self.notice.clear();
+    }
+
+    pub fn open_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.panel == SidePanel::Sheet {
+            self.panel = SidePanel::Inspector;
+            self.sheet = None;
+        } else {
+            match self.studio.sheet_form() {
+                Ok(preset) => {
+                    self.sheet = Some(SheetPanel::new(preset, cx));
+                    self.panel = SidePanel::Sheet;
+                    self.notice.clear();
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.sheet else {
+            return;
+        };
+        let fields = panel.text(cx);
+        match self
+            .studio
+            .configure_sheet(|property| fields[property as usize].clone())
+        {
+            Ok(()) => {
+                if let Some(preset) = self.studio.editor.template().sheet {
+                    panel.sync(preset, cx);
+                }
+                self.refresh(cx);
+                self.notice = "Sheet preset applied. Save the design to retain it.".into();
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub fn remove_sheet(&mut self, cx: &mut Context<Self>) {
+        self.edit(cx, |s| Ok(s.editor.set_sheet_preset(None)?));
+    }
+
+    pub fn export_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.sheet else {
+            return;
+        };
+        if self.busy || !panel.saved(&self.studio, cx) {
+            return;
+        }
+        let request = match panel.request(self.studio.editor.template(), cx) {
+            Ok(request) => request,
+            Err(error) => {
+                self.notice = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        self.busy = true;
+        self.notice = "Writing sheet PDF…".into();
+        let task = cx.background_executor().spawn(async move { request.run() });
+        finish_task(task, cx);
     }
 
     pub fn select(&mut self, id: Option<&str>, cx: &mut Context<Self>) -> bool {
@@ -645,6 +719,10 @@ impl Render for Desktop {
                         SidePanel::Inspector => panels::inspector(self, cx).into_any_element(),
                         SidePanel::NewLabel => panels::new_label(self, cx).into_any_element(),
                         SidePanel::Import => panels::import_panel(self, cx).into_any_element(),
+                        SidePanel::Sheet => match &self.sheet {
+                            Some(panel) => sheet_panel::render(self, panel, cx).into_any_element(),
+                            None => panels::inspector(self, cx).into_any_element(),
+                        },
                     }),
             )
             .child(panels::status(self))

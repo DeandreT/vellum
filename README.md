@@ -67,6 +67,22 @@ Use **Import label** to reopen it. The current blank
 draft, latest imported draft and sample drafts are kept separately while the
 studio is open. Save the blank draft before starting another one.
 
+### Partial label sheets
+
+Open **Sheet PDF** to set the sheet size, first cell's top-left origin, grid
+size, and pitch in millimetres. Pitch is the distance between neighboring cell
+origins. **Save preset** stores the grid with your editable design. Supply a
+JSON array of typed records and, optionally, a one-based `row,column` start
+cell and used cells such as `1,1; 2,2`. The export fills unused cells in row
+order and starts at the top-left on the next page. The used cells and start
+cell apply only to this export. Normal PDF output still renders one label.
+If the records file exceeds 4 MiB or the sheet export reaches its size limit,
+split the records into smaller batches or simplify the artwork.
+
+Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
+original design. To make a single-label copy for 1.0.0, explicitly **Remove
+preset** and save the resulting design under a different name.
+
 ## CLI
 
 Build or install the `vellum` executable from `crates/cli`:

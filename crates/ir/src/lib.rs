@@ -1,6 +1,7 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
 mod package;
+mod sheet;
 mod units;
 mod values;
 
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
+pub use sheet::{SheetCell, SheetPreset};
 pub use units::{Dpi, Length, Unit};
 pub use values::{
     AiField, Expr, Filter, Record, Schema, Value, ValueType, Variable, days_in_month,
@@ -29,6 +31,8 @@ pub enum Invalid {
     SchemaVersion(u16),
     #[error("invalid stock dimensions or margins")]
     Stock,
+    #[error("invalid sheet size, grid, pitch or origin for the label stock")]
+    Sheet,
     #[error("invalid or duplicate element ID: {0}")]
     ElementId(String),
     #[error("invalid geometry for element {0}")]
@@ -323,6 +327,8 @@ pub struct Template {
     #[serde(default)]
     pub variables: Schema,
     pub elements: Vec<Element>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<SheetPreset>,
 }
 
 impl Template {
@@ -333,6 +339,7 @@ impl Template {
             stock,
             variables: Schema::new(),
             elements: Vec::new(),
+            sheet: None,
         }
     }
 
@@ -354,6 +361,9 @@ impl Template {
             || height.mm() <= top.mm() + bottom.mm()
         {
             return Err(Invalid::Stock);
+        }
+        if let Some(sheet) = self.sheet {
+            sheet.validate(self.stock)?;
         }
         for (name, variable) in &self.variables {
             if name.trim().is_empty()

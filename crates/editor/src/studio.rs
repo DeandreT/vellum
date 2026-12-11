@@ -14,6 +14,8 @@ use thiserror::Error;
 use crate::{EditError, Editor, Guide, Snap};
 
 mod authoring;
+pub mod sheet;
+
 pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

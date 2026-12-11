@@ -44,12 +44,16 @@ with SHA-256 `c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2`.
 | `capture_file` | Absolute `directory` | Exact bytes saved to a fixture file; no printer contacted. |
 | `raw_tcp` | Explicit `address` such as `127.0.0.1:9100` | Thermal commands; local TCP write only. The address is a numeric IP and port. |
 | `usb_device` | Absolute `path` resolving to a Linux `/dev/usb/lpN` | Thermal commands through the OS USB printer device; local device write only. |
-| `cups_raw` | `server`, `queue`, `tls` | Linux `lp`, one copy, raw mode. Use only a queue configured for the exact thermal language. |
-| `cups_driver` | `server`, `queue`, `tls` | Linux `lp`, one copy, PDF passed to the configured queue for processing. Use the queue's explicit stock, scale and finishing settings. |
+| `cups_raw` | `server`, `queue`, `tls` | One copy, raw mode. Use only a queue configured for the exact thermal language. |
+| `cups_driver` | `server`, `queue`, `tls` | One copy, PDF passed to the configured queue for processing. Use the queue's explicit stock, scale and finishing settings. |
 
 Set the CUPS `server` to a local Unix socket, a numeric loopback address with
-a port, or a configured CUPS server name with `tls: true`. TLS uses the CUPS
-client's certificate policy. The CUPS queue can use IPP/IPPS or USB as its
+a port, or a configured CUPS server name with `tls: true`. On Linux,
+non-TLS submissions use `lp`. TLS submissions and queue commands use `curl`.
+IPPS uses HTTPS to the configured server, checks the server certificate against
+curl's trust store (or the operator's `CURL_CA_BUNDLE`), and does not fall back
+to HTTP. For protected IPPS queues, `VELLUM_CUPS_NETRC` can name a private curl
+netrc file for HTTP Basic credentials. The CUPS queue can use IPP/IPPS or USB as its
 downstream backend; it is the queue configuration that determines this link
 and its trust policy. RAW and driver queues have distinct format checks.
 The journal retains the queue job ID on acceptance. A queue ID says that
@@ -57,6 +61,28 @@ the queue accepted the submission; it says nothing about device completion,
 paper count, alignment, barcode data or RFID.
 The OS spooler and its downstream backend have their own retry policies.
 Qualify that policy for the station before relying on operator-only resend.
+
+### Inspect and control a Linux queue
+
+```sh
+vellum queue discover --server cups.example.test:631 --tls
+vellum queue status --routes routes.json --route carton
+vellum queue validate --routes routes.json --route carton
+vellum queue job --journal local-print.jsonl --job-id carton-0042
+vellum queue cancel --journal local-print.jsonl --job-id carton-0042
+```
+
+Discovery asks only the named CUPS server for the queues it lists for the
+current caller. Status includes advertised media, resolutions and document
+formats when the queue provides them. Validation checks the one-copy ticket
+without sending a document. A valid ticket does not grant access to submit.
+The server authorizes both submission and cancellation.
+
+Job lookup and cancellation use the stored server, queue and spool ID from the
+journal, and check the live job name and queue first. A confirmed cancellation
+does not update the original handoff record or prove that no paper came out.
+If a request fails after sending, check the job state before taking further
+action.
 
 ## Run a connected site agent
 
@@ -121,6 +147,10 @@ the carton above as the logistics reference. A capture test runs without
 devices: `python3 scripts/check-managed-print.py /path/to/vellum`.
 Add `--cups` on Linux to exercise `lp` against a loopback IPP capture responder;
 that fixture measures client submission, not CUPS daemon or driver behavior.
+`python3 scripts/check-private-cups.py /path/to/vellum --cupsd /path/to/cupsd
+--scratch /private/fixture` checks a disposable, unprivileged CUPS 2.4 daemon
+with the installed `socket` backend. It retains both journal IDs and bytes
+received by a loopback sink, including IPPS and the exact 544-byte carton.
 
 | Profile | Freeze before test | Run and record |
 | --- | --- | --- |

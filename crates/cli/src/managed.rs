@@ -1,5 +1,7 @@
 mod agent;
+mod ipp;
 mod journal;
+mod queue;
 mod routes;
 
 use std::{collections::BTreeMap, io, path::PathBuf};
@@ -15,6 +17,7 @@ use self::routes::{Destination, Profile};
 use crate::{Result, json_file, stdout};
 
 pub(crate) use agent::Agent;
+pub(crate) use queue::Queue;
 
 type Routes = BTreeMap<String, Profile>;
 

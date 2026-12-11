@@ -62,13 +62,16 @@ Qualify that policy for the station before relying on operator-only resend.
 
 Start one agent journal per service enrollment on a local filesystem. Retain
 it across reinstall, restart and credential rotation. The agent connects
-outbound only, with a `curl` executable in its trusted `PATH`. Keep the
+outbound only using `curl`. On Linux it defaults to the trusted `PATH`;
+use `--curl-path` to select an absolute executable explicitly. Keep the
 credential file and client key private. In a production-shaped configuration,
 use the service's HTTPS origin, a client certificate/key and a bearer
 credential belonging to the same enrolled agent.
-For read-only HTTPS from Windows, put a trusted OpenSSL build of `curl`
-first in `PATH`. The default Windows Schannel build does not accept this
-profile's separate PEM certificate and key.
+For read-only HTTPS from Windows, set `--curl-path` to the absolute path of
+a trusted OpenSSL `curl.exe`, for example `C:\Tools\curl-openssl\bin\curl.exe`.
+Vellum checks that same executable's TLS backend before use. The default
+Windows Schannel build does not accept this profile's separate PEM
+certificate and key.
 
 ```sh
 vellum agent init --journal site-a.jsonl --endpoint https://agent.example.test \

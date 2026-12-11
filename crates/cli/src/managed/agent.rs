@@ -75,6 +75,9 @@ struct Connection {
     /// Read the site-bound bearer credential from this private file.
     #[arg(long)]
     token_file: PathBuf,
+    /// Trusted absolute curl executable path, required for HTTPS on Windows.
+    #[arg(long, value_name = "ABSOLUTE_PATH")]
+    curl_path: Option<PathBuf>,
     /// PEM client certificate for HTTPS.
     #[arg(long, requires = "key")]
     cert: Option<PathBuf>,

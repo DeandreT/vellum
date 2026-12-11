@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     net::SocketAddr,
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -13,6 +14,7 @@ use crate::{Result, managed::valid_id};
 pub(super) struct Client<'a> {
     connection: &'a Connection,
     protocols: &'static str,
+    curl: PathBuf,
 }
 
 pub(super) struct Response {
@@ -72,8 +74,28 @@ impl<'a> Client<'a> {
         if !valid_id(&connection.agent_id) {
             return Err(io::Error::other("invalid local agent ID").into());
         }
+        let curl = match &connection.curl_path {
+            Some(path) if path.is_absolute() => path.canonicalize()?,
+            Some(_) => return Err(io::Error::other("--curl-path must be absolute").into()),
+            None if cfg!(windows) && scheme == "https" => {
+                return Err(io::Error::other(
+                    "Windows HTTPS requires --curl-path to a trusted OpenSSL curl.exe",
+                )
+                .into());
+            }
+            None => PathBuf::from("curl"),
+        };
         if cfg!(windows) && scheme == "https" {
-            let version = Command::new("curl").args(["-q", "--version"]).output()?;
+            if !curl
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Err(
+                    io::Error::other("--curl-path must point to a Windows executable").into(),
+                );
+            }
+            let version = Command::new(&curl).args(["-q", "--version"]).output()?;
             if !version.status.success() || !uses_openssl(&String::from_utf8_lossy(&version.stdout))
             {
                 return Err(io::Error::other(
@@ -84,6 +106,7 @@ impl<'a> Client<'a> {
         Ok(Self {
             connection,
             protocols,
+            curl,
         })
     }
 
@@ -115,7 +138,7 @@ impl<'a> Client<'a> {
         if let Some(key) = claim_key {
             headers.push_str(&format!("Idempotency-Key: {key}\n"));
         }
-        let mut command = Command::new("curl");
+        let mut command = Command::new(&self.curl);
         command.args([
             "-q",
             "--silent",

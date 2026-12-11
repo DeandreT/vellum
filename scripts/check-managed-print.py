@@ -5,7 +5,9 @@ import argparse
 import hashlib
 import http.server
 import json
+import os
 import pathlib
+import shutil
 import socket
 import struct
 import subprocess
@@ -191,6 +193,24 @@ def local_capture(vellum, directory, payload):
     assert invoke(args) == first
     invoke(args + ["--format", "pdf"], ok=False)
     assert (capture / "carton-0042.print").read_bytes() == payload
+
+
+def explicit_http_client(vellum, directory, payload):
+    curl = pathlib.Path(shutil.which("curl")).resolve(strict=True)
+    empty_path = directory / "empty-path"
+    empty_path.mkdir()
+    with SiteFixture(payload) as fixture:
+        _, _, _, connection = commands(
+            vellum, directory / "client-agent", fixture,
+            {"type": "capture_file", "directory": str(directory)},
+        )
+        query = [vellum, "agent", "unresolved"] + connection
+        invoke(query + ["--curl-path", "curl"], ok=False)
+        result = subprocess.run(
+            query + ["--curl-path", curl], env=dict(os.environ, PATH=str(empty_path)),
+            capture_output=True, text=True, timeout=45,
+        )
+        assert result.returncode == 0 and json.loads(result.stdout) == [], result.stderr
 
 
 def ipp_attribute(tag, name, value):
@@ -444,6 +464,7 @@ def main():
         payload = carton.read_bytes()
         assert (len(payload), digest(payload)) == (544, CARTON_SHA)
         local_capture(vellum, directory, payload)
+        explicit_http_client(vellum, directory, payload)
         if options.cups:
             cups_capture(vellum, directory, payload)
         capture_replay(vellum, directory, payload)

@@ -33,12 +33,19 @@ file or `.vpack` to keep a draft across sessions. Both studios retain edits to
 the bundled samples and the latest imported draft when you switch between them.
 
 On Linux, build the native studio with X11 or Wayland and Vulkan libraries.
-The desktop shell reads local paths in the import and export panels; bind a
-test printer by supplying its IP or hostname and optional port.
+On Windows x64, build with the Rust MSVC toolchain, Visual Studio C++ Build
+Tools and the Windows SDK. The Windows desktop uses Direct3D 11 and
+DirectWrite. For optimized Windows desktop builds, GPUI needs the SDK's
+`fxc.exe`; set `GPUI_FXC_PATH` to the full path if it is not found.
 
 ```sh
 cargo run -p desktop --bin vellum-desktop
 ```
+
+The native studio accepts local paths in the import and export panels. To
+send a thermal job over raw TCP, enter the printer's IP address or hostname
+and optional port. See the [tested environments](PILOT.md#tested-release-environments)
+for the scope of Windows qualification.
 
 In both studios, start with a template or import a label. Search layers and
 bindings, select a layer, and use arrow keys to nudge it. Drag the web preview's
@@ -59,6 +66,8 @@ vellum compile examples/carton-4x6.vellum --data examples/carton-data.json \
 vellum package examples/carton-4x6.vellum --output carton.vpack
 vellum print carton.vpack --data examples/carton-data.json --dry-run
 ```
+
+In PowerShell, use `vellum.exe` and enter each command on one line.
 
 `compile` also supports `epl`, `tspl`, `cpcl`, `svg`, `html`, `pdf`, and `png`.
 `print --tcp HOST[:PORT]` submits a compiled thermal payload (port 9100 by

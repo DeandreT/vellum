@@ -1,8 +1,8 @@
 # Physical print fixture inputs
 
 These synthetic inputs extend [F08](../../qualification/FIXTURES.md#f08--hardware-station-and-physical-evidence).
-They are not device profiles or test results. Use them only on an approved
-station with test stock. Keep the artifact digest, exact route, printer and
+The examples are for offline software checks; physical use requires an approved
+station and test stock. Keep the artifact digest, exact route, printer and
 firmware, driver version, media/ribbon/inlay lots, sensor, and finisher settings
 with the result. Fix the tolerance, count, and scan or grade threshold before
 printing.
@@ -31,25 +31,96 @@ A scanner's decoded value is independent evidence of the data, not a grade.
 ## F08-RFID-SSCC96
 
 [`carton-sscc96.json`](carton-sscc96.json) fixes the printed identifier and the
-matching expected EPC bytes for an approved SSCC-96 carton station. The
-seven-digit company prefix is a fixture assumption. Partition 5 and filter 2
-use the [GS1 EPC Tag Data Standard](https://ref.gs1.org/standards/tds/).
+expected EPC bytes for three cartons. The [explicit EPC profile](carton-sscc96-profile.json)
+identifies the label's GS1-128 element and ZPL resolution, the assumed
+seven-digit company prefix, partition 5 and filter 2 under the
+[GS1 EPC Tag Data Standard](https://ref.gs1.org/standards/tds/).
 
-From the repository root, use `jq` to prepare the three typed Vellum records
-and compile the corresponding cartons:
+The version 1 `gen2_epc_payload` device profile produces a station handoff
+artifact. `target.epc_hex` is exactly six Gen2 EPC payload words in most-significant
+byte order (memory bank `01`, starting at word 2); it excludes CRC, PC and XPC.
+The artifact embeds the unchanged ZPL as `label.zpl` and its SHA-256 as
+`label.sha256`. The EPC comes from the selected barcode **after binding** the
+label with the typed record. The barcode must contain just AI `(00)` with a
+valid SSCC under the explicit company prefix. The artifact also freezes a
+distinct control item, its encoded expectation, and the exact attempt ID.
+The profile contains no device address, printer-specific commands or firmware
+compatibility assertion.
+
+### Run the offline software fixture
+
+From the repository root, prepare a target and adjacent control using the
+existing reference cases. These shell commands generate a **synthetic transcript**;
+the observation values come from fixture constants rather than a scanner or reader.
 
 ```sh
-work=$(mktemp -d) || exit 1
-fixture=examples/print-qualification/carton-sscc96.json
-for scenario in match adjacent_control bad_or_interrupted_target; do
+set -eu
+work=$(mktemp -d)
+fixtures=examples/print-qualification
+fixture=$fixtures/carton-sscc96.json
+for scenario in match adjacent_control; do
   sscc=$(jq -er --arg scenario "$scenario" \
-    '.scenarios[] | select(.case == $scenario) | .sscc' "$fixture") || exit 1
+    '.scenarios[] | select(.case == $scenario) | .sscc' "$fixture")
   jq -e --arg sscc "$sscc" '.sscc.value = $sscc' examples/carton-data.json \
-    > "$work/$scenario.json" || exit 1
-  vellum compile examples/carton-4x6.vellum --data "$work/$scenario.json" \
-    --dpi 203 --format zpl --output "$work/$scenario.zpl" || exit 1
+    > "$work/$scenario.json"
 done
+vellum rfid prepare examples/carton-4x6.vellum --data "$work/match.json" \
+  --control-data "$work/adjacent_control.json" \
+  --profile "$fixtures/carton-sscc96-profile.json" \
+  --attempt-id f08-run-1 --target-item carton-A --control-item carton-B \
+  --output "$work/artifact.json" > "$work/prepared.json"
+
+jq --arg sha "$(jq -er .artifact_sha256 "$work/prepared.json")" '
+  def observe($scenario; $item; $acquisition):
+    .scenarios[] | select(.case == $scenario) |
+    {item_id: $item, acquisition_id: $acquisition, isolated: true, complete: true,
+     scan: ("]C100" + .sscc), epc_hex, tid_hex: null};
+  {schema_version: 1, artifact_sha256: $sha, attempt_id: "f08-run-1",
+   source: {kind: "synthetic", fixture: .fixture}, handoff: "complete",
+   target_after: observe("match"; "carton-A"; "target-post"),
+   control_before: observe("adjacent_control"; "carton-B"; "control-pre"),
+   control_after: observe("adjacent_control"; "carton-B"; "control-post")}
+' "$fixture" > "$work/observations.json"
+vellum agent reconcile-rfid --artifact "$work/artifact.json" \
+  --observations "$work/observations.json" --output "$work/readback.json"
 ```
+
+This reports `synthetic_match`. The CLI regression tests also use all three
+references and quarantine wrong items, a changed control, an adjacent EPC,
+and incomplete or interrupted readback.
+
+### Reconcile station records
+
+`reconcile-rfid` compares local files; it never submits to a printer, reads a
+device, edits the print journal, or authorizes a retry. Supply the artifact file
+untouched and use its exact SHA-256 in the transcript. Use the same attempt
+and item IDs in both files. `--target-tid` and `--control-tid` on `prepare` pin
+the expected tag identity when a reader supplies a unique serialized TID.
+EPCs and TIDs use contiguous hex, compared byte-wise regardless of case. The
+scanner record is the exact AIM `]C1` identifier followed by wire data `00`
+and the 18-digit SSCC, with no transport line terminator. Each phase needs a
+distinct acquisition ID and its own isolated item scan and complete EPC read.
+
+For supplied measured observations, set `source.kind` to `measured` and record
+`station_id`, `encoder_id`, `encoder_firmware`, `reader_id`, `scanner_id`,
+`inlay_model` and `inlay_lot`. Use a reader and scanner independently
+identified from the encoder. `independent_readback_confirmed` means the supplied records
+match; it does not authenticate their origin or qualify the hardware. The
+receipt retains the original transcript bytes as a JSON string and their
+SHA-256. `--journal PATH --job-id ID` optionally attaches a read-only raw print
+receipt. For a connected-agent job, use its exact attempt UUID as the artifact
+attempt ID; for a local managed job, use its job ID. The original format,
+length and digest have to agree. A capture-file receipt can accompany a
+synthetic run only. A queue acceptance, stream write, or file capture is
+never a scan or an EPC read.
+
+Use `handoff: "uncertain"`, `"interrupted"` or `"not_attempted"` when applicable;
+omit unavailable phases or mark a partial observation `complete: false`.
+Valid transcripts with failed checks produce a `quarantined` receipt and a
+nonzero exit status, even if some bytes match. An unresolved raw journal
+handoff also quarantines. Malformed inputs fail without producing a match.
+
+### Physical qualification (approved station only)
 
 1. Mark the physical target and adjacent control distinctly. Before the
    station operation, verify the control's printed GS1-128 scan and EPC against

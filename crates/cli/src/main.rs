@@ -1,6 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod migration;
+mod rfid;
 
 use std::{
     error::Error,
@@ -104,6 +105,8 @@ enum Command {
     },
     /// Manage a durable local print journal and run an outbound site agent.
     Agent(managed::Agent),
+    /// Prepare an offline RFID payload from a bound label.
+    Rfid(rfid::Rfid),
 }
 
 #[derive(Args)]
@@ -272,6 +275,7 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Agent(agent) => agent.run(),
+        Command::Rfid(rfid) => rfid.run(),
     }
 }
 

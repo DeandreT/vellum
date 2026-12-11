@@ -75,6 +75,9 @@ default); its receipt confirms a local stream write. `print --dry-run` reports t
 payload's byte count and SHA-256 without sending it.
 For configured queues, durable local submission and connected site agents, see
 [Managed printing](PRINTING.md).
+For SSCC-96 cartons, use [`vellum rfid prepare` and `vellum agent reconcile-rfid`](examples/print-qualification/README.md#f08-rfid-sscc96)
+to prepare an EPC payload from a bound label and compare independently supplied
+item observations offline.
 `inspect` and `import` accept both thermal source and vendor layout files;
 `import --strict` refuses any import with unsupported-feature diagnostics.
 Output files are written atomically without overwriting existing files.

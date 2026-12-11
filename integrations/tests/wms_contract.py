@@ -41,6 +41,8 @@ class JobsFixture(http.server.HTTPServer):
         self.fail_first = False
         self.feed_mode = "complete"
         self.feed_requests = []
+        self.expected_snapshot = None
+        self.snapshots_at_submission = []
 
 
 class JobsHandler(http.server.BaseHTTPRequestHandler):
@@ -72,6 +74,9 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         if self.path != JOBS:
             self.reply(404, {})
             return
+        if self.server.expected_snapshot is not None:
+            path = self.server.expected_snapshot
+            self.server.snapshots_at_submission.append(path.read_bytes() if path.exists() else None)
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         data = json.loads(raw)
         key = uuid.UUID(self.headers["Idempotency-Key"])
@@ -139,10 +144,14 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/csv")
         self.send_header("Connection", "close")
-        if self.server.feed_mode == "chunked":
+        if self.server.feed_mode in ("chunked", "chunked_early_close"):
             self.send_header("Transfer-Encoding", "chunked")
-            body = b"%x\r\n" % len(body) + body + b"\r\n0\r\n\r\n"
-        else:
+            body = b"%x\r\n" % len(body) + body + b"\r\n0\r\n"
+            if self.server.feed_mode == "chunked":
+                body += b"\r\n"
+        elif self.server.feed_mode == "oversized_length":
+            self.send_header("Content-Length", str(64 * 1024 * 1024 + 1))
+        elif self.server.feed_mode != "lengthless":
             extra = 64 if self.server.feed_mode == "truncated" else 0
             self.send_header("Content-Length", str(len(body) + extra))
         self.end_headers()
@@ -454,12 +463,13 @@ class Contract(CliTest):
     def test_http_intake_retains_exact_snapshot_before_submitting(self):
         self.env["VELLUM_SOURCE_TOKEN"] = SOURCE_TOKEN
         self.env["VELLUM_SOURCE_URL"] = self.env["VELLUM_URL"] + "/synthetic-carton-export?site=west"
-        self.fixture.feed_mode = "chunked"
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "retained.csv"
+            self.fixture.expected_snapshot = path
             command = ("submit-http", "--mapping", MAPPING, "--snapshot", path)
             first = self.run_cli(*command, code=2)
             self.assertEqual(path.read_bytes(), BATCH.read_bytes())
+            self.assertEqual(self.fixture.snapshots_at_submission, [BATCH.read_bytes()] * 2)
             self.assertEqual([row["status"] for row in first],
                              ["submitted", "invalid_record", "submitted", "invalid_record"])
             self.assertEqual(self.fixture.feed_requests,
@@ -479,13 +489,15 @@ class Contract(CliTest):
             directory = Path(temporary)
             path = directory / "retained.csv"
             command = ("submit-http", "--mapping", MAPPING, "--snapshot", path)
-            for mode in ("truncated", "redirect"):
+            modes = ("truncated", "redirect", "chunked", "chunked_early_close",
+                     "lengthless", "oversized_length")
+            for mode in modes:
                 with self.subTest(mode=mode):
                     self.fixture.feed_mode = mode
                     self.assertEqual(self.run_cli(*command, code=1), [])
                     self.assertEqual(list(directory.iterdir()), [])
                     self.assertEqual(len(self.fixture.requests), 0)
-        self.assertEqual(len(self.fixture.feed_requests), 2)
+        self.assertEqual(len(self.fixture.feed_requests), len(modes))
 
 
 class ServiceContract(CliTest):

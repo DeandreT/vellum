@@ -23,7 +23,9 @@ pub enum HttpSourceError {
     Transport,
     #[error("source returned HTTP {0}")]
     Http(u16),
-    #[error("source must return a framed, uncompressed response")]
+    #[error(
+        "source must return an uncompressed response with one Content-Length and no Transfer-Encoding"
+    )]
     Framing,
     #[error("source snapshot exceeds 64 MiB")]
     TooLarge,
@@ -72,31 +74,24 @@ pub fn fetch_csv_snapshot(
     {
         return Err(HttpSourceError::Framing);
     }
-    let length = headers
-        .get(header::CONTENT_LENGTH)
-        .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-        })
-        .map(|value| value.ok_or(HttpSourceError::Framing))
-        .transpose()?;
-    match (length, headers.get(header::TRANSFER_ENCODING)) {
-        (None, Some(transfer)) if transfer == "chunked" => (),
-        (Some(expected), None) if expected > MAX_SNAPSHOT_BYTES => {
-            return Err(HttpSourceError::TooLarge);
-        }
-        (Some(_), None) => (),
-        _ => return Err(HttpSourceError::Framing),
+    let lengths = headers.get_all(header::CONTENT_LENGTH);
+    let mut lengths = lengths.iter();
+    let length = lengths
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or(HttpSourceError::Framing)?;
+    if lengths.next().is_some() || headers.contains_key(header::TRANSFER_ENCODING) {
+        return Err(HttpSourceError::Framing);
     }
-
-    let mut input = response.body_mut().as_reader().take(MAX_SNAPSHOT_BYTES + 1);
-    let count = io::copy(&mut input, &mut temporary)?;
-    if count > MAX_SNAPSHOT_BYTES {
+    if length > MAX_SNAPSHOT_BYTES {
         return Err(HttpSourceError::TooLarge);
     }
-    if length.is_some_and(|expected| count != expected) {
+
+    let mut input = response.body_mut().as_reader().take(length + 1);
+    let count = io::copy(&mut input, &mut temporary)?;
+    if count != length {
         return Err(HttpSourceError::Transport);
     }
     temporary.as_file().sync_all()?;

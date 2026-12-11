@@ -118,9 +118,10 @@ integrations/target/debug/vellum-integrations submit-http \
   --mapping wms-cartons.v1.json --snapshot intake/shift-42.csv > shift-42-results.jsonl
 ```
 
-The job client downloads the export over a nonredirecting GET. It accepts a
-complete, uncompressed, length-delimited or chunked `200` response up to 64
-MiB. It publishes the snapshot at the requested new path before submitting
+The job client downloads the export over a nonredirecting GET. The source
+must return an uncompressed `200` response with one `Content-Length` of up
+to 64 MiB; chunked responses are unsupported. It verifies the received byte
+count and publishes the snapshot at the requested new path before submitting
 any row. An incomplete response stops the run without a snapshot or job
 request. An existing snapshot is preserved; use `submit-csv` with that
 retained file, mapping and service actor for safe replay. Use the scheduler's

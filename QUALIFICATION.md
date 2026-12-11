@@ -97,7 +97,7 @@ responsible functions, not individual staff assignments.
 | `20-SUPPLY` | Exact artifact qualification / Release | Public packages and approved OCI digest for each deployment | Verify released bytes with GitHub Attestations and Cosign, including wrong identities and tamper. Retain visual, physical and cloud evidence against the released digests. | Partial; 1.0 Linux/web supply-chain baseline, [release][ga]. |
 | `20-SCOPE` | Complete scoped matrix / Release | Frozen case revisions, profiles and receipts | Every required profile cell qualifies on the final artifacts; recertify changed behavior or evidence. No unknown, missing, blocked or silently omitted required row. Scope exclusions require explicit approval. | Missing — this matrix sets targets, not a 2.0 release result. |
 
-[audit]: qualification/AUDIT.md#1-0-evidence-baseline
+[audit]: qualification/AUDIT.md#10-evidence-baseline
 [carton-tests]: crates/cli/tests/carton.rs
 [editor-tests]: crates/editor/tests/studio.rs
 [format-tests]: crates/formats/tests/

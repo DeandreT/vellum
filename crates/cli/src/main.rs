@@ -19,6 +19,8 @@ use ir::{Dpi, Record, RevisionPackage, Template};
 use serde_json::json;
 use spooler::{PrintError, PrintJob, RAW_PORT, Tcp9100, Transport};
 
+mod managed;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Parser)]
@@ -66,18 +68,22 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Preview a payload receipt, or send raw printer commands over TCP.
+    /// Preview compiled output or send it to a local print destination.
     Print {
         input: PathBuf,
         #[arg(short, long, default_value = "zpl")]
         format: Target,
-        #[arg(long, conflicts_with = "tcp", required_unless_present = "tcp")]
+        #[arg(long, conflicts_with_all = ["tcp", "route"], required_unless_present_any = ["tcp", "route"])]
         dry_run: bool,
-        #[arg(long, value_name = "HOST[:PORT]")]
+        #[arg(long, value_name = "HOST[:PORT]", conflicts_with = "route")]
         tcp: Option<String>,
+        #[command(flatten)]
+        managed: managed::LocalPrint,
         #[command(flatten)]
         render: Render,
     },
+    /// Manage a durable local print journal and run an outbound site agent.
+    Agent(managed::Agent),
 }
 
 #[derive(Args)]
@@ -240,11 +246,15 @@ fn run(command: Command) -> Result<()> {
             input,
             format,
             tcp,
+            managed,
             render,
             ..
         } => {
             let compiled = render.compile(&input, format)?;
             diagnostics(&compiled.diagnostics)?;
+            if managed.route.is_some() {
+                return managed.submit(&compiled);
+            }
             let job = PrintJob::new(&compiled)?;
             if let Some(target) = tcp {
                 if !compiled.format.is_thermal() {
@@ -264,6 +274,7 @@ fn run(command: Command) -> Result<()> {
                 )
             }
         }
+        Command::Agent(agent) => agent.run(),
     }
 }
 

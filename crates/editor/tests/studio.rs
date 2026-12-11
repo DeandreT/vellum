@@ -111,3 +111,20 @@ fn imports_capture_tokens_and_keeps_imported_draft() {
     );
     assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
 }
+
+#[test]
+fn unresolved_migration_does_not_replace_the_active_draft() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    let before = studio.revision().unwrap();
+    let source = include_bytes!("../../cli/tests/fixtures/editable-carton.xml");
+    let error = studio
+        .import("missing-merge.glabels", source, "", None)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Map every referenced merge field")
+    );
+    assert!(studio.imported_source().is_none());
+    assert_eq!(studio.revision().unwrap().manifest(), before.manifest());
+}

@@ -77,6 +77,35 @@ payload's byte count and SHA-256 without sending it.
 `import --strict` refuses any import with unsupported-feature diagnostics.
 Output files are written atomically without overwriting existing files.
 
+Use `vellum inspect input --report` to see the recovered objects, their field
+references, and losses before converting. An editable layout can retain field
+bindings. A rendered capture can reconstruct objects or recover placed
+artwork, but has no live binding unless you supply an explicit token map.
+
+For an external merge with supported text and barcode fields, pass
+`--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every
+referenced merge field (use an identity mapping to keep its name), then pass
+typed record values to `compile` or `print`. The importer does not open the
+source data connection. Unresolved required merge fields, unsupported symbol
+settings, and continuing counters without live-state mapping block conversion
+even without `--strict`; a saved counter start value cannot replace live
+state.
+
+Batch migration takes distinct source paths and an existing output directory:
+
+```sh
+mkdir converted
+vellum import-batch --strict -o converted label.vpack capture.zpl > conversion.json
+```
+
+Each successful input produces `<input filename>.vellum`; the JSON report
+records the output digest, recovered objects, losses, and any per-input
+failure. A batch continues after an individual failure and exits nonzero if
+any file failed. Paths that cannot be represented as UTF-8 in the report
+are refused per input before writing. The migration report's `blocked` flag
+reflects the selected strict policy. The batch never changes the source
+files or replaces earlier output.
+
 Example templates also include a [pick-face bin label](examples/bin-location.vellum)
 and a [pallet SKU/lot label](examples/pallet-lot.vellum). The carton uses typed data
 from [carton-data.json](examples/carton-data.json); the bin and pallet have defaults.

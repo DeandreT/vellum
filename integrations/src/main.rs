@@ -11,7 +11,9 @@ use std::{
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
-use vellum_integrations::{Client, Mapping, submit_csv, submit_json_lines, submit_sqlite};
+use vellum_integrations::{
+    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json_lines, submit_sqlite,
+};
 
 #[derive(Parser)]
 #[command(about = "Submit production input through Vellum's jobs API")]
@@ -45,6 +47,15 @@ enum Command {
         #[arg(long = "param", value_parser = parse_parameter, value_name = "NAME=VALUE")]
         parameters: Vec<(String, String)>,
         database: PathBuf,
+    },
+    /// Download an HTTP CSV export, retain it, and submit its records
+    SubmitHttp {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
     },
     /// Get an admitted job's state from the service
     Status {
@@ -95,6 +106,20 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 }
             }
             submit_sqlite(&client, &mapping, &database, &sql, &values, report)?
+        }
+        Command::SubmitHttp {
+            mapping,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let source_token = match env::var("VELLUM_SOURCE_TOKEN") {
+                Ok(token) => Some(token),
+                Err(env::VarError::NotPresent) => None,
+                Err(error) => return Err(error.into()),
+            };
+            let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
+            submit_csv(&client, &mapping, input, report)?
         }
         Command::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;

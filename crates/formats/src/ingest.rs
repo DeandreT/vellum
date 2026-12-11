@@ -3,7 +3,7 @@ use ir::{
     TextStyle, Unit,
 };
 
-use crate::{Diagnostic, FormatError, Imported, InputFormat, scene::estimate_width};
+use crate::{Diagnostic, FormatError, Imported, InputFormat, Severity, scene::estimate_width};
 
 pub(crate) fn mm(value: f64) -> Result<Length, FormatError> {
     Ok(Length::new(value, Unit::Mm)?)
@@ -136,6 +136,28 @@ impl Builder {
     pub fn unsupported(&mut self, location: impl ToString, message: impl ToString) {
         self.diagnostics
             .push(Diagnostic::unsupported(location, message));
+    }
+
+    pub fn migration_blocker(
+        &mut self,
+        code: &str,
+        location: impl ToString,
+        message: impl ToString,
+    ) {
+        self.diagnostics.push(Diagnostic::new(
+            Severity::Unsupported,
+            code,
+            location,
+            message,
+        ));
+    }
+
+    pub fn require_counter_mapping(&mut self, location: impl ToString) {
+        self.migration_blocker(
+            crate::migration::COUNTER_STATE,
+            location,
+            "Continuing counters require explicit live-state mapping. A saved start value is not the next live value.",
+        );
     }
 
     pub fn error(&self, location: impl ToString, message: impl ToString) -> FormatError {

@@ -33,12 +33,13 @@ compile a revision, and send the ZPL to an explicitly configured raw TCP address
 
 ## Studios and CLI
 
-- **CLI:** `vellum` on Linux. The supported carton sequence is
+- **CLI:** `vellum` (`vellum.exe` on Windows). The reference carton sequence is
   `inspect`, `compile`, `package`, and `print --dry-run` or `print --tcp`.
-- **Linux desktop:** GPUI `vellum-desktop`. Open the Shipping
+- **Desktop:** GPUI `vellum-desktop` (`vellum-desktop.exe` on Windows). Open the Shipping
   carton sample, inspect or edit layers and bindings, export a `.vellum`,
   `.vpack` or ZPL file, or send the selected ZPL to a configured TCP address.
-  The native shell requires a working Vulkan and Linux display stack.
+  The desktop needs X11 or Wayland with Vulkan on Linux, or a Windows
+  desktop session with a working Direct3D 11 device and DirectWrite.
 - **Web:** Static Leptos/WASM studio served over HTTP or HTTPS. Open the same
   sample, edit and preview it, and download artifacts. Label files and edits
   stay in the tab; download a draft before closing it. Raw TCP printing is a
@@ -61,13 +62,17 @@ verification environments. Use the same matrix to verify Vellum 1.0 downloads:
   manifest digest when repacked. The reference carton's ZPL and dry-run and
   loopback byte counts and hashes match across releases.
 
-Native Wayland, hardware acceleration, other OS or browser versions, and
-physical print and scanner behavior are outside this verification matrix.
+Windows x64 is a separate qualification target; these Linux and browser
+results do not establish Windows runtime coverage. Native Wayland, Linux
+hardware acceleration, other OS or browser versions, and physical print and
+scanner behavior are outside this verification matrix.
 Other render formats and the [import subsets](README.md#importing-existing-labels)
 remain available. The matrix makes no printer-model interoperability, USB
 or CUPS/IPP end-user support, or unattended retry guarantees.
 
 ## Install and switch verified releases
+
+The Bash instructions below install the Linux x86-64 and web archives.
 
 Follow [Verify a download](RELEASING.md#verify-a-download) to obtain the native
 and web archives, `SHA256SUMS`, and the matching `.sigstore.json` bundles for
@@ -75,7 +80,9 @@ the version you want. Keep them together under `downloads/1.0.0` for the
 example below. Use `scripts/verify-release-asset.sh` from a reviewed Vellum
 source checkout. The install resolves the version tag to its source commit,
 verifies private copies against that ref and commit, then extracts and
-activates the verified native and web archives together.
+activates the verified native and web archives together. The signed manifest
+may also list other platforms; this installer checks the two tarballs it
+stages.
 
 Define these helpers in Bash:
 
@@ -112,7 +119,16 @@ stage_version() (
         cp "$downloads/$version/$asset" "$downloads/$version/$asset.sigstore.json" . &&
             bash "$verifier" "$asset" "refs/tags/v$version" "$sha" || exit 1
     done
-    sha256sum --strict --check SHA256SUMS &&
+    awk -v native="$native" -v web="$web" '
+        NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-f]/ ||
+            $2 !~ /^[A-Za-z0-9._-]+$/ || $0 != ($1 "  " $2) { exit 1 }
+        $2 == native || $2 == web { seen[$2]++; print }
+        END { if (seen[native] != 1 || seen[web] != 1) exit 1 }
+    ' SHA256SUMS > staged.sha256 || {
+        printf 'Invalid checksum manifest: expected one canonical entry for each tarball.\n' >&2
+        exit 1
+    }
+    sha256sum --strict --check staged.sha256 &&
         tar -xzf "$native" -C "$stage/release/native" &&
         tar -xzf "$web" -C "$stage/release/web" &&
         test "$("$stage/release/native/vellum" --version)" = "vellum $version" &&

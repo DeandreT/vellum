@@ -12,10 +12,13 @@ path = "src/main.rs"
 [dependencies]
 editor.workspace = true
 formats.workspace = true
-gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland"] }
+gpui = { version = "=0.2.2", default-features = false }
 ir.workspace = true
 spooler.workspace = true
 tempfile = "3.27"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland"] }
 
 [lints]
 workspace = true

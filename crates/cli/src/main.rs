@@ -1,5 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod counter_handoff;
 mod migration;
 mod rfid;
 
@@ -63,6 +64,8 @@ enum Command {
     },
     /// Convert multiple labels and report each result without overwriting any files.
     ImportBatch(ImportBatch),
+    /// Emit the counter handoff payload from an explicitly verified live value.
+    CounterHandoff(counter_handoff::CounterHandoff),
     /// Render a `.vellum` or `.vpack` with a typed JSON data record.
     Compile {
         input: PathBuf,
@@ -211,6 +214,7 @@ fn run(command: Command) -> Result<()> {
             source,
         } => migration::convert(&input, &output, &source, strict, report),
         Command::ImportBatch(args) => args.run(),
+        Command::CounterHandoff(args) => args.run(),
         Command::Compile {
             input,
             output,

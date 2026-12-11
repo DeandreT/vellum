@@ -144,9 +144,10 @@ For the separate offline subcase, disconnect site B and use a controlled
 clock, an approved test range, a pinned revision and expiry `T`. Submit the
 authorized prepared order for one label at `T−1s`. Require one allocation
 inside the prepared range, one completed logical job and one captured label.
-Submit a fresh order at `T+1s`; require zero allocation and zero dispatch
-from the expired range. Restart the site/worker and reconnect; the allowed
-order must appear exactly once in the converged journal and server audit.
+Submit a fresh order at `T+1s`; require an expiry error, no allocation, no
+queued work and no dispatch for that order, including after reconnect.
+Restart the site/worker and reconnect; the allowed order must appear exactly
+once in the converged journal and server audit.
 Reprint job 7/record 250 once with reason `damaged-label`; count it outside
 original totals and require the original serial/revision and a linked audit.
 Use synthetic serial namespaces and no real inventory. Timings provide a

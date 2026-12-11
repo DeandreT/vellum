@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     net::{Shutdown, SocketAddr, TcpStream},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use formats::{Compiled, OutputFormat};
@@ -78,13 +78,42 @@ pub struct Tcp9100 {
 
 impl Transport for Tcp9100 {
     fn submit(&self, job: &PrintJob<'_>) -> Result<Receipt, PrintError> {
-        let bytes = job.raw()?;
+        let mut pending = job.raw()?;
+        let started = Instant::now();
+        let exhausted = || {
+            PrintError::DeliveryUnknown(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "TCP print handoff exceeded its deadline",
+            ))
+        };
         let mut socket =
             TcpStream::connect_timeout(&self.address, self.timeout).map_err(PrintError::Open)?;
-        socket
-            .set_write_timeout(Some(self.timeout))
-            .map_err(PrintError::Open)?;
-        submit_stream(&mut socket, bytes)?;
+        while !pending.is_empty() {
+            // A socket write timeout applies per syscall. Recompute the
+            // remaining budget so short writes cannot extend the whole handoff.
+            let budget = self
+                .timeout
+                .checked_sub(started.elapsed())
+                .filter(|duration| !duration.is_zero())
+                .ok_or_else(exhausted)?;
+            socket
+                .set_write_timeout(Some(budget))
+                .map_err(PrintError::DeliveryUnknown)?;
+            match socket.write(pending) {
+                Ok(0) => {
+                    return Err(PrintError::DeliveryUnknown(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "TCP stream accepted no additional bytes",
+                    )));
+                }
+                Ok(written) => pending = &pending[written..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(PrintError::DeliveryUnknown(error)),
+            }
+        }
+        if started.elapsed() >= self.timeout {
+            return Err(exhausted());
+        }
         socket
             .shutdown(Shutdown::Write)
             .map_err(PrintError::DeliveryUnknown)?;

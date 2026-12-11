@@ -1603,6 +1603,7 @@ dependencies = [
  "futures-util",
  "httpdate",
  "ir",
+ "quick-xml",
  "roxmltree",
  "rusqlite",
  "serde",

@@ -75,6 +75,8 @@ pub enum SourceValue<'a> {
     Integer(i64),
     Decimal(f64),
     Boolean(bool),
+    /// A native calendar day, distinct from text identity.
+    Date(&'a str),
     /// Workbook numeric cells do not inherently distinguish whole and decimal values.
     WorkbookNumber(f64),
 }
@@ -262,6 +264,7 @@ fn typed_value(raw: SourceValue<'_>, kind: ValueType) -> Option<Value> {
             Value::Decimal(value)
         }
         (SourceValue::Boolean(value), ValueType::Boolean) => Value::Boolean(value),
+        (SourceValue::Date(value), ValueType::Date) => Value::Date(value.to_owned()),
         _ => return None,
     };
     value.valid().then_some(value)

@@ -41,7 +41,8 @@ TYPED_CARTON = {
 }
 
 
-def write_carton_workbook(path, records, shared_count=None):
+def write_carton_workbook(path, records, shared_count=None, *, shared_path="xl/sharedStrings.xml",
+                          split_row=False, crossed_coordinate=False, duplicate_coordinate=False):
     sheet = ET.Element("worksheet", {"xmlns": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"})
     rows = ET.SubElement(sheet, "sheetData")
     for number, source in enumerate([list(TYPED_CARTON), *records], start=1):
@@ -65,6 +66,15 @@ def write_carton_workbook(path, records, shared_count=None):
                 formula, value = value
                 ET.SubElement(cell, "f").text = formula
             ET.SubElement(cell, "v").text = str(value)
+
+    if split_row:
+        original = rows[1]
+        duplicate = ET.SubElement(rows, "row", {"r": original.attrib["r"]})
+        for cell in list(original)[6:]:
+            original.remove(cell)
+            duplicate.append(cell)
+    if crossed_coordinate:
+        rows[1][0].set("r", "A3")
 
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
         package.writestr("[Content_Types].xml", """
@@ -91,9 +101,12 @@ def write_carton_workbook(path, records, shared_count=None):
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
 </styleSheet>""")
-        package.writestr("xl/worksheets/sheet1.xml", ET.tostring(sheet, encoding="utf-8"))
+        sheet_xml = ET.tostring(sheet, encoding="utf-8")
+        if duplicate_coordinate:
+            sheet_xml = sheet_xml.replace(b'r="A2"', b'r="A2" r="A3"', 1)
+        package.writestr("xl/worksheets/sheet1.xml", sheet_xml)
         if shared_count is not None:
-            package.writestr("xl/sharedStrings.xml", f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
+            package.writestr(shared_path, f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
 
 
 class JobsFixture(http.server.HTTPServer):
@@ -565,6 +578,106 @@ class Contract(CliTest):
                     self.assertEqual(len(self.fixture.requests), 0)
         self.assertEqual(len(self.fixture.feed_requests), len(modes))
 
+    def test_scheduled_file_retains_only_the_ready_delivery(self):
+        import sched
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            staging = directory / "part.csv"
+            ready = directory / "ready.csv"
+            snapshot = directory / "retained.csv"
+            staging.write_bytes(BATCH.read_bytes())
+            command = ("submit-file", "--mapping", MAPPING, "--snapshot", snapshot, ready)
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(self.fixture.requests, [])
+            self.assertFalse(snapshot.exists())
+            with ready.open("wb") as oversized:
+                oversized.truncate(64 * 1024**2 + 1)
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(self.fixture.requests, [])
+            self.assertFalse(snapshot.exists())
+
+            results = []
+            scheduler = sched.scheduler()
+            scheduler.enter(0, 1, staging.replace, argument=(ready,))
+            scheduler.enter(0, 2, lambda: results.extend(self.run_cli(*command, code=2)))
+            scheduler.run()
+            self.assertEqual(snapshot.read_bytes(), BATCH.read_bytes())
+            self.assertEqual([row["status"] for row in results],
+                             ["submitted", "invalid_record", "submitted", "invalid_record"])
+            ready.write_text("different source")
+            self.assertEqual(self.run_cli(*command, code=1), [])
+            self.assertEqual(len(self.fixture.requests), 2)
+            replay = self.submit(batch=snapshot)
+            for index in (0, 2):
+                self.assertEqual(replay[index]["job_id"], results[index]["job_id"])
+                self.assertTrue(replay[index]["replayed"])
+            self.assertEqual(snapshot.read_bytes(), BATCH.read_bytes())
+            self.assertEqual(self.fixture.requests[:2], self.fixture.requests[2:])
+
+    @unittest.skipUnless(os.environ.get("VELLUM_TEST_SFTP") == "1", "requires disposable OpenSSH")
+    def test_sftp_retains_complete_pinned_export_before_submission(self):
+        import base64
+        import hashlib
+        import pwd
+        import select
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            host_key = directory / "host_key"
+            client_key = directory / "client_key"
+            for key in (host_key, client_key):
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                               check=True, timeout=10)
+            host_public = base64.b64decode(host_key.with_suffix(".pub").read_text().split()[1])
+            pin = base64.b64encode(hashlib.sha256(host_public).digest()).decode()
+            credentials = directory / "authorized"
+            credentials.write_bytes(client_key.with_suffix(".pub").read_bytes())
+            user = pwd.getpwuid(os.getuid()).pw_name
+            with socket.socket() as loopback:
+                loopback.bind(("127.0.0.1", 0))
+                port = loopback.getsockname()[1]
+            config = directory / "sshd_config"
+            config.write_text(
+                f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {host_key}\n"
+                f"PidFile {directory / 'sshd.pid'}\nAuthorizedKeysFile {credentials}\n"
+                f"StrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+                f"AllowUsers {user}\nSubsystem sftp internal-sftp -R\n"
+            )
+            sshd = shutil.which("sshd")
+            self.assertIsNotNone(sshd)
+            with subprocess.Popen([sshd, "-D", "-e", "-f", config], stderr=subprocess.PIPE) as server:
+                try:
+                    self.assertTrue(select.select([server.stderr], [], [], 10)[0])
+                    self.assertIn(b"Server listening on 127.0.0.1", server.stderr.readline())
+                    source = directory / "ready-cartons.csv"
+                    snapshot = directory / "retained.csv"
+                    command = ("submit-sftp", "--mapping", MAPPING, "--snapshot", snapshot,
+                               "--user", user, "--key", client_key, "--host-sha256")
+                    url = f"sftp://127.0.0.1:{port}{source.as_posix()}"
+                    self.assertEqual(self.run_cli(*command, pin, url, code=1), [])
+                    with source.open("wb") as oversized:
+                        oversized.truncate(64 * 1024**2 + 1)
+                    self.assertEqual(self.run_cli(*command, pin, url, code=1), [])
+                    source.write_bytes(BATCH.read_bytes())
+                    wrong_pin = base64.b64encode(bytes(32)).decode()
+                    self.assertEqual(self.run_cli(*command, wrong_pin, url, code=1), [])
+                    self.assertFalse(snapshot.exists())
+                    self.assertEqual(self.fixture.requests, [])
+                    first = self.run_cli(*command, pin, url, code=2)
+                finally:
+                    server.terminate()
+                    server.wait(timeout=10)
+
+            self.assertEqual(snapshot.read_bytes(), BATCH.read_bytes())
+            self.assertEqual(len(self.fixture.requests), 2)
+            replay = self.submit(batch=snapshot)
+            for index in (0, 2):
+                self.assertEqual(first[index]["job_id"], replay[index]["job_id"])
+                self.assertTrue(replay[index]["replayed"])
+            self.assertEqual(len(self.fixture.jobs), 2)
+
     def assert_typed_file_record(self, report):
         request, _ = self.fixture.jobs[uuid.UUID(report["idempotency_key"])]
         self.assertEqual(request["data"]["item_id"], {"type": "text", "value": "000042"})
@@ -669,7 +782,40 @@ class Contract(CliTest):
             write_carton_workbook(path, records, shared_count=10**12)
             self.assertEqual(self.run_cli(*command, code=1), [])
             self.assertEqual(len(self.fixture.requests), requests)
-            self.assertEqual(len(self.fixture.jobs), 2)
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_xlsx_physical_rows_and_native_identity_types_are_validated(self):
+        first = {**TYPED_CARTON, "due": date(2026, 2, 3)}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cartons.xlsx"
+            command = ("submit-xlsx", "--mapping", LOOKUP_MAPPING, "--sheet", "Cartons", path)
+            for variant in (
+                {"shared_count": 500_001, "shared_path": "xl\\sharedStrings.xml"},
+                {"shared_count": 500_001, "shared_path": "XL/SHAREDSTRINGS.XML"},
+                {"split_row": True},
+                {"crossed_coordinate": True},
+                {"duplicate_coordinate": True},
+            ):
+                with self.subTest(variant=variant):
+                    write_carton_workbook(path, [list(first.values())], **variant)
+                    self.assertEqual(self.run_cli(*command, code=1), [])
+                    self.assertEqual(self.fixture.requests, [])
+
+            records = [
+                {**first, "carton_id": date(2026, 2, 3)},
+                {**first, "carton_id": "CARTON-0043", "item_id": date(2026, 2, 3)},
+                first,
+                {**TYPED_CARTON, "carton_id": "CARTON-0044"},
+            ]
+            write_carton_workbook(path, [list(row.values()) for row in records])
+            results = self.run_cli(*command, code=2)
+            self.assertEqual([row["status"] for row in results],
+                             ["invalid_record", "invalid_record", "submitted", "submitted"])
+            self.assertIsNone(results[0]["idempotency_key"])
+            self.assertIn("item_id", results[1]["error"])
+            for report in results[2:]:
+                self.assert_typed_file_record(report)
+            self.assertEqual(len(self.fixture.requests), 2)
 
     def test_json_document_preflights_syntax_and_reports_bad_items_in_order(self):
         record = {

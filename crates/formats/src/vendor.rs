@@ -12,8 +12,10 @@ use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
 use crate::{
-    FormatError, ImportOptions, Imported, InputFormat,
+    FontMap, FontTarget, FormatError, ImportOptions, Imported, InputFormat,
     ingest::{Builder, bounds, mm, point, text_style, text_width},
+    migration::REQUIRED_SYMBOL,
+    scene::{dot_scale, layout_barcode},
 };
 
 const XML_LIMIT: usize = 8 * 1024 * 1024;
@@ -23,6 +25,7 @@ pub(crate) fn import(
     format: InputFormat,
     bytes: &[u8],
     options: &ImportOptions,
+    fonts: &FontMap,
 ) -> Result<Imported, FormatError> {
     match format {
         InputFormat::Dymo => layouts::dymo(&decode_xml(format, bytes)?, options.dpi),
@@ -35,7 +38,7 @@ pub(crate) fn import(
             } else {
                 bytes
             };
-            layouts::glabels(&decode_xml(format, bytes)?, options.dpi)
+            layouts::glabels(&decode_xml(format, bytes)?, options.dpi, fonts)
         }
         InputFormat::Brother => {
             let mut zip = archive(format, bytes)?;
@@ -330,25 +333,28 @@ impl ObjectStyle {
         dpi: Dpi,
     ) -> Result<(), FormatError> {
         let Some(symbology) = vendor_symbology(symbol) else {
-            builder.unsupported(
+            builder.migration_blocker(
+                REQUIRED_SYMBOL,
                 &self.name,
                 format!("Barcode type '{symbol}' is outside the supported set."),
             );
             return Ok(());
         };
-        let measured = if let Expr::Literal(text) = &value {
-            let code =
-                barcode::encode(symbology, text).map_err(|e| builder.error(&self.name, e))?;
-            let [top, right, bottom, left] = code.quiet();
-            Some((
-                (code.width() + left + right) as f64,
-                (code.height() + top + bottom) as f64,
-            ))
+        let encoded = if let Expr::Literal(text) = &value {
+            Some(barcode::encode(symbology, text).map_err(|e| builder.error(&self.name, e))?)
         } else {
             None
         };
+        let measured = encoded.as_ref().map(|code| {
+            let [top, right, bottom, left] = code.quiet();
+            (
+                (code.width() + left + right) as f64,
+                (code.height() + top + bottom) as f64,
+            )
+        });
         let matrix = matches!(symbology, Symbology::Qr | Symbology::DataMatrix);
         let caption_height = if caption { 3.25 } else { 0.0 };
+        let explicit = module.is_some();
         let module = module.unwrap_or_else(|| {
             let (w, h) = measured.unwrap_or((50.0, 20.0));
             let width = if self.w > 0.0 { self.w / w } else { 0.33 };
@@ -357,30 +363,48 @@ impl ObjectStyle {
             } else {
                 width
             };
-            let scale = crate::scene::dot_scale(dpi);
+            let scale = dot_scale(dpi);
             (width.min(height).min(0.5) * scale + 0.000_001).floor() / scale
         });
         if module <= 0.0 {
-            builder.unsupported(
+            builder.migration_blocker(
+                REQUIRED_SYMBOL,
                 &self.name,
                 "The barcode cannot fit even one-dot modules at the import DPI.",
             );
             return Ok(());
-        }
-        if self.w <= 0.0 {
-            self.w = measured.map_or(40.0, |(w, _)| w * module);
-        }
-        if self.h <= 0.0 {
-            self.h = measured
-                .filter(|_| matrix)
-                .map_or(10.0, |(_, h)| h * module)
-                + caption_height;
         }
         let style = BarcodeStyle {
             symbology,
             module: mm(module)?,
             human_readable: caption,
         };
+        let inferred_module = if explicit {
+            module.max(f64::from(style.module.dots(dpi)) / dot_scale(dpi))
+        } else {
+            module
+        };
+        if self.w <= 0.0 {
+            self.w = measured.map_or(40.0, |(w, _)| w * inferred_module);
+        }
+        if self.h <= 0.0 {
+            self.h = measured
+                .filter(|_| matrix)
+                .map_or(10.0, |(_, h)| h * inferred_module)
+                + caption_height;
+        }
+        if explicit && let Some(code) = &encoded {
+            let bounds = bounds(self.x, self.y, self.w, self.h)?;
+            for target in [None, Some(dpi)] {
+                if let Err(error) = layout_barcode(&self.name, bounds, style, code, target) {
+                    let FormatError::Render { message, .. } = error else {
+                        return Err(error);
+                    };
+                    builder.migration_blocker(REQUIRED_SYMBOL, &self.name, message);
+                    return Ok(());
+                }
+            }
+        }
         self.push(builder, Content::Barcode { value, style })
     }
 

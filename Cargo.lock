@@ -1012,12 +1012,14 @@ name = "cli"
 version = "1.0.0"
 dependencies = [
  "clap",
+ "expr",
  "formats",
  "ir",
  "serde",
  "serde_json",
  "spooler",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -2178,6 +2180,7 @@ dependencies = [
  "svgtypes 0.16.2",
  "thiserror 2.0.21",
  "tiny-skia",
+ "ttf-parser 0.25.1",
  "zip",
 ]
 
@@ -5146,6 +5149,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "release-policy"
+version = "1.0.0"
+dependencies = [
+ "ir",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
 
 [[package]]
 name = "resvg"

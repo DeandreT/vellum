@@ -104,6 +104,19 @@ settings, and continuing counters without live-state mapping block conversion
 even without `--strict`; a saved counter start value cannot replace live
 state.
 
+An operator with verified evidence of a live counter can prepare the service
+handoff without converting the label:
+
+```sh
+vellum counter-handoff live-observation.txt --source-name LOT-SEQ --verified-next 0043
+```
+
+The command emits the `source_name`, `source_sha256`, and `verified_next`
+fields for the service's `handoff` object. It hashes the evidence bytes as
+provided and preserves `0043` as text. Keep the evidence file so its digest
+can be checked. This command does not establish authorization, provision a
+counter, or clear an unresolved-counter import refusal.
+
 Batch migration takes distinct source paths and an existing output directory:
 
 ```sh

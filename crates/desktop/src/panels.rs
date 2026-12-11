@@ -1,11 +1,12 @@
 use editor::{
     SearchTarget,
-    studio::{Output, Sample},
+    studio::{InsertKind, Output, Property, Sample, VARIABLE_TYPES},
 };
 use formats::{Diagnostic, Severity};
 use gpui::{Context, Div, ElementId, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
+use ir::Unit;
 
-use crate::app::{ACCENT, BLUE, BORDER, Desktop, MUTED, SURFACE, TEXT};
+use crate::app::{ACCENT, BLUE, BORDER, Desktop, MUTED, SURFACE, SidePanel, TEXT};
 
 pub fn button(
     id: impl Into<ElementId>,
@@ -31,7 +32,7 @@ fn button_base(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Stat
         .child(title.into())
 }
 
-fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
+pub(crate) fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
     button_base(id, title)
         .bg(rgb(ACCENT))
         .border_color(rgb(ACCENT))
@@ -48,7 +49,7 @@ pub fn eyebrow(text: &'static str) -> Div {
         .child(text)
 }
 
-fn heading(kicker: &'static str, title: &'static str) -> Div {
+pub(crate) fn heading(kicker: &'static str, title: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -125,19 +126,36 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         .on_click(cx.listener(|view, _, _, cx| view.history(true, cx))),
                 )
                 .child(
-                    primary(
+                    button(
                         "import-open",
-                        if view.entering_import {
-                            "Back to inspector"
-                        } else {
-                            "Import label"
-                        },
+                        "Import label",
+                        view.panel == SidePanel::Import,
                     )
                     .on_click(cx.listener(|view, _, _, cx| {
-                        view.entering_import = !view.entering_import;
+                        view.panel = if view.panel == SidePanel::Import {
+                            SidePanel::Inspector
+                        } else {
+                            SidePanel::Import
+                        };
+                        view.notice.clear();
                         cx.notify();
                     })),
-                ),
+                )
+                .child(
+                    button("sheet-open", "Sheet PDF", view.panel == SidePanel::Sheet)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_sheet(cx))),
+                )
+                .child(primary("new-label-open", "New label").on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.panel = if view.panel == SidePanel::NewLabel {
+                            SidePanel::Inspector
+                        } else {
+                            SidePanel::NewLabel
+                        };
+                        view.notice.clear();
+                        cx.notify();
+                    },
+                ))),
         )
 }
 
@@ -199,7 +217,7 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         view.select(Some(id), cx);
                     }
                     SearchTarget::Variable(name) => {
-                        view.entering_import = false;
+                        view.panel = SidePanel::Inspector;
                         view.notice = format!("Variable · {name}");
                         cx.notify();
                     }
@@ -231,7 +249,7 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                             button(
                                 "imported-draft",
                                 "Imported draft",
-                                view.studio.sample.is_none(),
+                                view.studio.is_imported(),
                             )
                             .child(
                                 div()
@@ -240,6 +258,21 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                                     .child(source),
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.open_imported(cx))),
+                        )
+                    },
+                )
+                .when_some(
+                    view.studio.blank_source().map(str::to_owned),
+                    |panel, source| {
+                        panel.child(
+                            button("blank-draft", "Blank draft", view.studio.is_blank())
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(MUTED))
+                                        .child(source),
+                                )
+                                .on_click(cx.listener(|view, _, _, cx| view.open_blank(cx))),
                         )
                     },
                 )
@@ -257,6 +290,30 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                     )
                     .on_click(cx.listener(move |view, _, _, cx| view.open_sample(sample, cx)))
                 })),
+        )
+        .child(
+            div()
+                .px(px(12.0))
+                .pb(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(eyebrow("ADD LAYER"))
+                .child(
+                    div().flex().flex_wrap().gap(px(4.0)).children(
+                        InsertKind::ALL
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, kind)| {
+                                button(("add-layer", index), kind.title(), false).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.panel = SidePanel::Inspector;
+                                        view.edit(cx, |studio| studio.insert(kind));
+                                    }),
+                                )
+                            }),
+                    ),
+                ),
         )
         .child(
             div()
@@ -293,11 +350,24 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
     } else {
         let fields = view.properties.iter().map(|(property, input)| {
             div()
-                .w(px(148.0))
+                .w(px(if *property == Property::Binding {
+                    300.0
+                } else {
+                    148.0
+                }))
                 .min_w(px(0.0))
                 .child(label(property.title(), input.clone()))
         });
-        div().flex().flex_wrap().gap(px(6.0)).children(fields)
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .children(fields)
+            .child(
+                button("remove-layer", "Remove layer", false).on_click(cx.listener(
+                    |view, _, _, cx| view.edit(cx, |studio| Ok(studio.editor.delete_selection()?)),
+                )),
+            )
     };
     div()
         .w(px(353.0))
@@ -353,6 +423,17 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                             })),
                         ),
                 )
+                .child(div().flex().child(
+                    button("add-variable-open", "Add variable", view.adding_variable).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.adding_variable = !view.adding_variable;
+                            cx.notify();
+                        }),
+                    ),
+                ))
+                .when(view.adding_variable, |panel| {
+                    panel.child(add_variable(view, cx))
+                })
                 .child(
                     div()
                         .flex()
@@ -364,6 +445,34 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                 ),
         )
         .child(outputs(view, cx))
+}
+
+fn add_variable(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(label("Field name", view.variable_name.clone()))
+        .child(eyebrow("FIELD TYPE"))
+        .child(div().flex().flex_wrap().gap(px(4.0)).children(
+            VARIABLE_TYPES.into_iter().enumerate().map(|(index, kind)| {
+                button(
+                    ("field-type", index),
+                    format!("{kind:?}"),
+                    view.variable_kind == kind,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.variable_kind = kind;
+                    cx.notify();
+                }))
+            }),
+        ))
+        .child(
+            div().flex().child(
+                primary("add-variable", "Create variable")
+                    .on_click(cx.listener(|view, _, _, cx| view.add_variable(cx))),
+            ),
+        )
 }
 
 fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
@@ -510,10 +619,58 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(div().flex().flex_col().gap(px(6.0)).children(view.studio.editor.import_diagnostics().iter().map(diagnostic)))
 }
 
+pub fn new_label(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
+    let unit = if view.label_unit == Unit::Mm {
+        "mm"
+    } else {
+        "in"
+    };
+    div()
+        .id("new-label-panel")
+        .w(px(353.0))
+        .flex_shrink_0()
+        .overflow_y_scroll()
+        .bg(rgb(SURFACE))
+        .border_l_1()
+        .border_color(rgb(BORDER))
+        .p(px(11.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(heading("DESIGN", "New blank label"))
+        .child(label("Label name", view.label_name.clone()))
+        .child(eyebrow("UNITS"))
+        .child(
+            div().flex().gap(px(5.0)).children(
+                [(Unit::Mm, "Millimetres"), (Unit::In, "Inches")]
+                    .into_iter()
+                    .map(|(unit, title)| {
+                        button(title, title, view.label_unit == unit).on_click(
+                            cx.listener(move |view, _, _, cx| view.set_label_unit(unit, cx)),
+                        )
+                    }),
+            ),
+        )
+        .child(label(format!("Width ({unit})"), view.label_width.clone()))
+        .child(label(format!("Height ({unit})"), view.label_height.clone()))
+        .when(view.studio.blank_source().is_some(), |panel| {
+            panel.child(
+                div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
+                    "This replaces the previous blank draft. Save that draft first to keep it.",
+                ),
+            )
+        })
+        .child(
+            primary("create-label", "Create label")
+                .on_click(cx.listener(|view, _, _, cx| view.create_blank(cx))),
+        )
+}
+
 fn diagnostic(item: &Diagnostic) -> Div {
     let tone = match item.severity {
         Severity::Warning => "WARNING",
         Severity::Unsupported => "UNSUPPORTED",
+        Severity::Info => "INFO",
     };
     div()
         .p(px(6.0))
@@ -530,7 +687,10 @@ fn diagnostic(item: &Diagnostic) -> Div {
         .child(item.message.clone())
 }
 
-fn label(title: impl Into<SharedString>, control: gpui::Entity<crate::input::InputLine>) -> Div {
+pub(crate) fn label(
+    title: impl Into<SharedString>,
+    control: gpui::Entity<crate::input::InputLine>,
+) -> Div {
     div()
         .flex()
         .flex_col()

@@ -44,12 +44,16 @@ with SHA-256 `c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2`.
 | `capture_file` | Absolute `directory` | Exact bytes saved to a fixture file; no printer contacted. |
 | `raw_tcp` | Explicit `address` such as `127.0.0.1:9100` | Thermal commands; local TCP write only. The address is a numeric IP and port. |
 | `usb_device` | Absolute `path` resolving to a Linux `/dev/usb/lpN` | Thermal commands through the OS USB printer device; local device write only. |
-| `cups_raw` | `server`, `queue`, `tls` | Linux `lp`, one copy, raw mode. Use only a queue configured for the exact thermal language. |
-| `cups_driver` | `server`, `queue`, `tls` | Linux `lp`, one copy, PDF passed to the configured queue for processing. Use the queue's explicit stock, scale and finishing settings. |
+| `cups_raw` | `server`, `queue`, `tls` | One copy, raw mode. Use only a queue configured for the exact thermal language. |
+| `cups_driver` | `server`, `queue`, `tls` | One copy, PDF passed to the configured queue for processing. Use the queue's explicit stock, scale and finishing settings. |
 
 Set the CUPS `server` to a local Unix socket, a numeric loopback address with
-a port, or a configured CUPS server name with `tls: true`. TLS uses the CUPS
-client's certificate policy. The CUPS queue can use IPP/IPPS or USB as its
+a port, or a configured CUPS server name with `tls: true`. On Linux,
+non-TLS submissions use `lp`. TLS submissions and queue commands use `curl`.
+IPPS uses HTTPS to the configured server, checks the server certificate against
+curl's trust store (or the operator's `CURL_CA_BUNDLE`), and does not fall back
+to HTTP. For protected IPPS queues, `VELLUM_CUPS_NETRC` can name a private curl
+netrc file for HTTP Basic credentials. The CUPS queue can use IPP/IPPS or USB as its
 downstream backend; it is the queue configuration that determines this link
 and its trust policy. RAW and driver queues have distinct format checks.
 The journal retains the queue job ID on acceptance. A queue ID says that
@@ -57,6 +61,31 @@ the queue accepted the submission; it says nothing about device completion,
 paper count, alignment, barcode data or RFID.
 The OS spooler and its downstream backend have their own retry policies.
 Qualify that policy for the station before relying on operator-only resend.
+
+### Inspect and control a Linux queue
+
+```sh
+vellum queue discover --server cups.example.test:631 --tls
+vellum queue status --routes routes.json --route carton
+vellum queue validate --routes routes.json --route carton
+vellum queue job --journal local-print.jsonl --job-id carton-0042
+vellum queue cancel --journal local-print.jsonl --job-id carton-0042
+```
+
+Discovery asks only the named CUPS server for the queues it lists for the
+current caller. Status includes advertised media, resolutions and document
+formats when the queue provides them. Validation checks the one-copy ticket
+without sending a document. A valid ticket does not grant access to submit.
+The server authorizes both submission and cancellation.
+
+Job lookup and cancellation use the server, queue and spool ID from the
+journal, and check the live queue and job title first. New job titles include
+a unique submission ID so a reused spool number cannot authorize cancellation
+of a different job. Older records can still be inspected; they cannot be used
+to cancel. A confirmed cancellation does not update the original handoff
+record or prove that no paper came out.
+If a request fails after sending, check the job state before taking further
+action.
 
 ## Run a connected site agent
 
@@ -121,6 +150,10 @@ the carton above as the logistics reference. A capture test runs without
 devices: `python3 scripts/check-managed-print.py /path/to/vellum`.
 Add `--cups` on Linux to exercise `lp` against a loopback IPP capture responder;
 that fixture measures client submission, not CUPS daemon or driver behavior.
+`python3 scripts/check-private-cups.py /path/to/vellum --cupsd /path/to/cupsd
+--scratch /private/fixture` checks a disposable, unprivileged CUPS 2.4 daemon
+with the installed `socket` backend. It retains both journal IDs and bytes
+received by a loopback sink, including IPPS and the exact 544-byte carton.
 
 | Profile | Freeze before test | Run and record |
 | --- | --- | --- |
@@ -135,3 +168,89 @@ Retain exact artifact, OS/driver, route, device settings, media, independent
 readback, physical measurements and failure evidence together for each tested
 profile. A loopback capture, queue ID, emulator or compatibility build cannot
 qualify a physical profile.
+
+### Declare a thermal output profile
+
+Use `--thermal-profile profile.json` with `vellum compile` or `vellum print` to
+pin the language, DPI and rendering policy. The values must match `--format`
+and `--dpi`. For example:
+
+```json
+{"format":"zpl","dpi":203,"output":{"mode":"native"}}
+```
+
+ZPL, EPL, TSPL and CPCL support `native` and `raster`. Native sends only
+supported printer commands, using built-in fonts for text; it fails if the
+label needs raster graphics. Raster sends a monochrome image in the declared
+language and fails if the renderer lacks a required glyph. Omitting the profile
+keeps the existing automatic behavior. Use a RAW route for these payloads.
+
+ZPL also supports `zpl_recall` for layouts with static native elements, bound
+ASCII text fields, and named, dot-matched resident graphics. Profiles can
+select a resident TrueType font by name and SHA-256:
+
+```json
+{
+  "format": "zpl",
+  "dpi": 203,
+  "output": {
+    "mode": "zpl_recall",
+    "form": "R:DOCK.ZPL",
+    "graphics": {"logo-element": "R:LOGO.GRF"}
+  }
+}
+```
+
+Build the download bytes separately with `vellum thermal-provision
+label.vellum --thermal-profile profile.json --output provision.zpl`. If the
+profile declares `font: {"name":"E:LABEL.TTF","sha256":"…"}`, also pass the exact
+TrueType file with `--font-file`. A custom font needs a glyph for every
+printable ASCII character. The command emits the expected inventory as
+JSON on stdout and does not contact a printer. Form and graphic names use
+1–8 uppercase letters or digits. `R:` storage is volatile.
+
+Provision only a declared station, then independently confirm its resident
+objects and retain the station inventory. Pass that JSON as
+`--resident-inventory` when compiling or printing a recall. Missing names and
+mismatched versions fail before output. The expected font digest hashes the
+TTF bytes, the graphic digest hashes the four-byte big-endian row stride
+followed by packed rows, and the form digest hashes the generated `^DF` block.
+The CLI compares the supplied inventory; it cannot read the station or detect
+an unreported reset. Stored forms with variable barcodes, and asset download
+or form recall for EPL, TSPL and CPCL, are outside this profile.
+
+Run `scripts/check-thermal-profiles.py` against a built CLI and an approved test
+TTF to retain four-language payloads and the ZPL download and recall fixtures.
+Use [F08](qualification/FIXTURES.md#f08--hardware-station-and-physical-evidence)
+to confirm the commands, object readback, media and physical output on each
+supported firmware.
+
+### Request ZPL II media handling
+
+Add `media` to the same thermal profile for native or raster ZPL jobs. Name
+the station device, list the `supported` sensor/finishing pairs for its
+installed options and stock, and choose one `request` from that list. For
+example, compile the reference carton using the
+[F08 software profile](examples/print-qualification/carton-zpl-media-profile.json):
+
+```sh
+vellum compile examples/carton-4x6.vellum --data examples/carton-data.json \
+  --format zpl --dpi 203 --output carton.zpl \
+  --thermal-profile examples/print-qualification/carton-zpl-media-profile.json
+```
+
+| `media.request` field | Values and ZPL II commands |
+| --- | --- |
+| `sensor` | `continuous` (`^MNN`, requires zero template gap), `gap_web` (`^MNY`), `black_mark` (`^MNM,0`, mark at separation) |
+| `finishing` | `tear_off` (`^MMT`), `cutter` (`^MMC`), `peel_off` (`^MMP`), `rewind` (`^MMR`) |
+
+The compiler emits [media tracking][zpl-mn] and [print mode][zpl-mm] before the
+label geometry. It refuses undeclared pairs, non-ZPL output and stored-form
+profiles with a media request. Omit `media` to leave those settings out of the
+payload. This selects settings that can persist on the printer; use only an
+approved station whose installed options and settings permit the supplied
+commands. The profile does not configure mark or gap calibration, detect
+accessories, or confirm counts, registration, cutting, peeling or rewinding.
+
+[zpl-mn]: https://docs.zebra.com/us/en/printers/software/zpl-pg/c-zpl-zpl-commands/r-zpl-mn.html
+[zpl-mm]: https://docs.zebra.com/us/en/printers/software/zpl-pg/c-zpl-zpl-commands/r-zpl-mm.html

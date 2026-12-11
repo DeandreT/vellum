@@ -5,7 +5,7 @@ use ir::{
     TextStyle,
 };
 
-use crate::{Diagnostic, FormatError, OutputFormat};
+use crate::{Diagnostic, FormatError, OutputFormat, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rect {
@@ -39,10 +39,19 @@ impl Rect {
             && self.y < other.y + other.h
             && other.y < self.y + self.h
     }
+
+    fn crosses_page(self, width: f64, height: f64) -> bool {
+        let slack = 0.000_01;
+        self.x < -slack
+            || self.y < -slack
+            || self.x + self.w > width + slack
+            || self.y + self.h > height + slack
+    }
 }
 
 pub(crate) enum Resolved {
     Text(String, TextStyle),
+    ShapedText(typography::Outline),
     Barcode { value: String, modules: Modules },
     Other,
 }
@@ -67,6 +76,16 @@ impl<'a> Scene<'a> {
         format: OutputFormat,
     ) -> Result<Self, FormatError> {
         template.validate()?;
+        Self::from_validated(template, record, format, |_| Ok(()))
+    }
+
+    /// Build a scene from a template already validated by the caller.
+    pub(crate) fn from_validated(
+        template: &'a Template,
+        record: &Record,
+        format: OutputFormat,
+        charge: impl Fn(usize) -> Result<(), FormatError>,
+    ) -> Result<Self, FormatError> {
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
@@ -81,6 +100,7 @@ impl<'a> Scene<'a> {
             height: height.mm(),
         };
         for element in &template.elements {
+            charge(element.id.len().saturating_mul(2).saturating_add(256))?;
             let bind = |expression| {
                 bindings
                     .evaluate(expression)
@@ -90,10 +110,26 @@ impl<'a> Scene<'a> {
                     })
             };
             let resolved = match &element.content {
-                Content::Text { text, style } => Resolved::Text(text.clone(), *style),
-                Content::Field { value, style } => Resolved::Text(bind(value)?, *style),
+                Content::Text { text, style } => {
+                    charge(text.len())?;
+                    Resolved::Text(text.clone(), *style)
+                }
+                Content::Field { value, style } => {
+                    let text = bind(value)?;
+                    charge(text.len())?;
+                    Resolved::Text(text, *style)
+                }
+                Content::ShapedText { value, style } => Resolved::ShapedText(typography::layout(
+                    &bind(value)?,
+                    element,
+                    style,
+                    &template.fonts,
+                    &mut scene.diagnostics,
+                    &charge,
+                )?),
                 Content::Barcode { value, style } => {
                     let value = bind(value)?;
+                    charge(value.len().saturating_mul(32))?;
                     let modules =
                         encode(style.symbology, &value).map_err(|source| FormatError::Barcode {
                             element: element.id.clone(),
@@ -143,9 +179,9 @@ impl<'a> Scene<'a> {
 }
 
 fn outside_page(element: &Element, width: f64, height: f64) -> bool {
-    let Rect { x, y, w, h } = local_bounds(element).on_page(element);
-    let slack = 0.000_01;
-    x < -slack || y < -slack || x + w > width + slack || y + h > height + slack
+    local_bounds(element)
+        .on_page(element)
+        .crosses_page(width, height)
 }
 
 fn local_bounds(el: &Element) -> Rect {
@@ -157,6 +193,14 @@ fn local_bounds(el: &Element) -> Rect {
     }
 }
 
+pub(crate) fn paint_crosses_page(element: &Element, width: f64, height: f64) -> bool {
+    let text = match &element.content {
+        Content::Text { text, style } => Some((text.as_str(), *style)),
+        _ => None,
+    };
+    paint_bounds(element, text).crosses_page(width, height)
+}
+
 pub(crate) struct BarcodeLayout<'a> {
     pub black: Vec<Rect>,
     pub mask: Rect,
@@ -165,34 +209,11 @@ pub(crate) struct BarcodeLayout<'a> {
 
 impl Item<'_> {
     pub fn paint_bounds(&self) -> Rect {
-        let el = self.element;
-        let mut rect = local_bounds(el);
-        let stroke = match &el.content {
-            Content::Line { end, stroke } => {
-                rect.x = end.x.mm().min(0.0);
-                rect.y = end.y.mm().min(0.0);
-                rect.w = end.x.mm().abs();
-                rect.h = end.y.mm().abs();
-                stroke.mm()
-            }
-            Content::Rectangle { style }
-            | Content::Ellipse { style }
-            | Content::Vector { style, .. } => style.stroke.mm(),
-            _ => 0.0,
+        let text = match &self.resolved {
+            Resolved::Text(text, style) => Some((text.as_str(), *style)),
+            _ => None,
         };
-        if let Resolved::Text(text, style) = &self.resolved {
-            for (line, x, baseline) in text_lines(text, *style, el.bounds.width.mm()) {
-                let right = (rect.x + rect.w).max(x + estimate_width(&line, style.size.mm()));
-                rect.x = rect.x.min(x);
-                rect.w = right - rect.x;
-                rect.h = rect.h.max(baseline);
-            }
-        }
-        rect.x -= stroke / 2.0;
-        rect.y -= stroke / 2.0;
-        rect.w += stroke;
-        rect.h += stroke;
-        rect.on_page(el)
+        paint_bounds(self.element, text)
     }
 
     pub fn barcode(&self, dpi: Option<Dpi>) -> Result<BarcodeLayout<'_>, FormatError> {
@@ -207,6 +228,36 @@ impl Item<'_> {
         };
         layout_barcode(&self.element.id, self.element.bounds, *style, modules, dpi)
     }
+}
+
+fn paint_bounds(el: &Element, text: Option<(&str, TextStyle)>) -> Rect {
+    let mut rect = local_bounds(el);
+    let stroke = match &el.content {
+        Content::Line { end, stroke } => {
+            rect.x = end.x.mm().min(0.0);
+            rect.y = end.y.mm().min(0.0);
+            rect.w = end.x.mm().abs();
+            rect.h = end.y.mm().abs();
+            stroke.mm()
+        }
+        Content::Rectangle { style }
+        | Content::Ellipse { style }
+        | Content::Vector { style, .. } => style.stroke.mm(),
+        _ => 0.0,
+    };
+    if let Some((text, style)) = text {
+        for (line, x, baseline) in text_lines(text, style, el.bounds.width.mm()) {
+            let right = (rect.x + rect.w).max(x + estimate_width(&line, style.size.mm()));
+            rect.x = rect.x.min(x);
+            rect.w = right - rect.x;
+            rect.h = rect.h.max(baseline);
+        }
+    }
+    rect.x -= stroke / 2.0;
+    rect.y -= stroke / 2.0;
+    rect.w += stroke;
+    rect.h += stroke;
+    rect.on_page(el)
 }
 
 pub(crate) fn layout_barcode<'a>(

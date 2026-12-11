@@ -50,6 +50,8 @@ Start with `F02`, then use these reproducible variants:
   substitute an unavailable font and compare reference marks. Record font
   files and hashes for generation, reuse and re-open. Test independently
   protected shared style, front/back, and batch separator variants.
+  See the [portable typography fixture](f03/README.md) for the text regions,
+  reference marks and redistributable fonts.
 - Stock: retain explicit origin and reference marks for 101.6 × 50.8 mm roll,
   continuous, black-mark, fanfold, preprinted and irregular variants. Record
   declared gap/sensor, rotation and offset. For sheets start from A4
@@ -154,6 +156,10 @@ Use synthetic serial namespaces and no real inventory. Timings provide a
 record of the run, not a load SLO.
 
 ## F08 · Hardware station and physical evidence
+
+Use the [print station sample and synthetic SSCC-96 pairs](../examples/print-qualification/README.md)
+as software inputs. Record printer/reader evidence separately when a station
+is available.
 
 Create a versioned hardware-profile appendix before candidate freeze. List the
 required profiles and variants for logistics carton, retail, small lab/item,

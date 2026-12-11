@@ -1,0 +1,177 @@
+name: Azure service deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        required: true
+        type: choice
+        options: [sandbox, staging, production]
+      operation:
+        required: true
+        type: choice
+        options: [what-if, bootstrap-schema, rollout]
+      image_digest:
+        required: true
+        type: string
+        description: Signed OCI sha256 digest
+      source_commit:
+        required: true
+        type: string
+        description: Exact signed main source commit
+      fence_image_digest:
+        required: false
+        type: string
+        description: Signed operations OCI digest from the same build, required for rollout
+      expected_epoch:
+        required: false
+        type: string
+        description: Current database print epoch, nil UUID on first rollout
+      claim_epoch:
+        required: true
+        type: string
+        description: New print epoch UUID; remains closed after rollout
+      stable_api_revision:
+        required: false
+        type: string
+        description: Named current API revision with 100% traffic; empty on first deploy
+
+permissions: {}
+
+concurrency:
+  group: vellum-azure-${{ inputs.stage }}
+  cancel-in-progress: false
+
+env:
+  STAGE: ${{ inputs.stage }}
+  OPERATION: ${{ inputs.operation }}
+  IMAGE_DIGEST: ${{ inputs.image_digest }}
+  SOURCE_COMMIT: ${{ inputs.source_commit }}
+  FENCE_IMAGE_DIGEST: ${{ inputs.fence_image_digest }}
+  EXPECTED_EPOCH: ${{ inputs.expected_epoch }}
+  CLAIM_EPOCH: ${{ inputs.claim_epoch }}
+  STABLE_API_REVISION: ${{ inputs.stable_api_revision }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: azure-${{ inputs.stage }}-deploy
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      GROUP: ${{ vars.VELLUM_RESOURCE_GROUP }}
+      VELLUM_NAME: ${{ vars.VELLUM_NAME }}
+      REGION: ${{ vars.VELLUM_REGION }}
+      INSTANCE: ${{ vars.VELLUM_INSTANCE }}
+      ENTRA_AUDIENCE: ${{ vars.VELLUM_ENTRA_AUDIENCE }}
+      DB_SECRET_VERSIONS: ${{ vars.VELLUM_DB_SECRET_VERSIONS }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify provenance and review Azure changes
+        shell: bash
+        run: |
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" bicep
+          export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          export AZURE_BICEP_USE_BINARY_FROM_PATH=true
+          if [[ $OPERATION == bootstrap-schema ]]; then
+            bash infra/deploy.sh bootstrap-schema
+          else
+            bash infra/deploy.sh what-if
+          fi
+
+  fence:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'rollout'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: azure-${{ inputs.stage }}-fence
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    outputs:
+      epoch: ${{ steps.drain.outputs.epoch }}
+      instance: ${{ steps.drain.outputs.instance }}
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      GROUP: ${{ vars.VELLUM_RESOURCE_GROUP }}
+      VELLUM_NAME: ${{ vars.VELLUM_NAME }}
+      REGION: ${{ vars.VELLUM_REGION }}
+      INSTANCE: ${{ vars.VELLUM_INSTANCE }}
+      PGUSER: ${{ vars.VELLUM_FENCE_PGUSER }}
+      FENCE_SANDBOX_SECRET: ${{ vars.VELLUM_FENCE_SECRET_VERSION }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: drain
+        shell: bash
+        run: |
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" bicep
+          export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          export AZURE_BICEP_USE_BINARY_FROM_PATH=true
+          bash infra/fence-target.sh drain
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'rollout'
+    needs: fence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: azure-${{ inputs.stage }}-deploy
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      GROUP: ${{ vars.VELLUM_RESOURCE_GROUP }}
+      VELLUM_NAME: ${{ vars.VELLUM_NAME }}
+      REGION: ${{ vars.VELLUM_REGION }}
+      INSTANCE: ${{ vars.VELLUM_INSTANCE }}
+      ENTRA_AUDIENCE: ${{ vars.VELLUM_ENTRA_AUDIENCE }}
+      DB_SECRET_VERSIONS: ${{ vars.VELLUM_DB_SECRET_VERSIONS }}
+      FENCED_INSTANCE: ${{ needs.fence.outputs.instance }}
+      FENCED_EPOCH: ${{ needs.fence.outputs.epoch }}
+      RECOVERY_APPROVAL: ${{ vars.VELLUM_RECOVERY_APPROVAL }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Apply the migration and deploy the verified digest
+        shell: bash
+        run: |
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign
+          bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" bicep
+          export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          export AZURE_BICEP_USE_BINARY_FROM_PATH=true
+          bash infra/deploy.sh rollout

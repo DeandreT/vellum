@@ -1,6 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod counter_handoff;
 mod migration;
+mod rfid;
+mod typography;
 
 use std::{
     error::Error,
@@ -13,7 +16,9 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use formats::{CompileOptions, Diagnostic, MAX_INPUT_BYTES, OutputFormat};
+use formats::{
+    CompileOptions, Diagnostic, MAX_INPUT_BYTES, OutputFormat, ResidentInventory, ThermalProfile,
+};
 use ir::{Dpi, Record, RevisionPackage, Template};
 use migration::{ImportBatch, Source};
 use serde_json::json;
@@ -60,6 +65,10 @@ enum Command {
     },
     /// Convert multiple labels and report each result without overwriting any files.
     ImportBatch(ImportBatch),
+    /// Emit the counter handoff payload from an explicitly verified live value.
+    CounterHandoff(counter_handoff::CounterHandoff),
+    /// Set portable OpenType typography on a text element and write an editable label.
+    Typography(typography::Typography),
     /// Render a `.vellum` or `.vpack` with a typed JSON data record.
     Compile {
         input: PathBuf,
@@ -69,6 +78,16 @@ enum Command {
         format: Target,
         #[command(flatten)]
         render: Render,
+    },
+    /// Create an offline ZPL asset download file and list its exact inventory.
+    ThermalProvision {
+        input: PathBuf,
+        #[arg(long)]
+        thermal_profile: PathBuf,
+        #[arg(long)]
+        font_file: Option<PathBuf>,
+        #[arg(short, long)]
+        output: PathBuf,
     },
     /// Build a deterministic revision package (`.vpack`).
     Package {
@@ -92,6 +111,10 @@ enum Command {
     },
     /// Manage a durable local print journal and run an outbound site agent.
     Agent(managed::Agent),
+    /// Inspect an explicit Linux CUPS server or control a journaled queue job.
+    Queue(managed::Queue),
+    /// Prepare an offline RFID payload from a bound label.
+    Rfid(rfid::Rfid),
 }
 
 #[derive(Args)]
@@ -100,6 +123,12 @@ struct Render {
     dpi: u16,
     #[arg(long)]
     data: Option<PathBuf>,
+    /// Require a station's declared thermal language, DPI and output policy.
+    #[arg(long)]
+    thermal_profile: Option<PathBuf>,
+    /// Verified station inventory required for a ZPL stored-form profile.
+    #[arg(long, requires = "thermal_profile")]
+    resident_inventory: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -141,6 +170,21 @@ impl Render {
         let options = CompileOptions {
             dpi: Dpi::try_from(self.dpi)?,
         };
+        if let Some(profile) = &self.thermal_profile {
+            let profile: ThermalProfile = json_file(profile)?;
+            let inventory = self
+                .resident_inventory
+                .as_deref()
+                .map(json_file::<ResidentInventory>)
+                .transpose()?;
+            return Ok(profile.compile(
+                &template,
+                &record,
+                format.into(),
+                options,
+                inventory.as_ref(),
+            )?);
+        }
         Ok(formats::compile(
             &template,
             &record,
@@ -175,6 +219,8 @@ fn run(command: Command) -> Result<()> {
             source,
         } => migration::convert(&input, &output, &source, strict, report),
         Command::ImportBatch(args) => args.run(),
+        Command::CounterHandoff(args) => args.run(),
+        Command::Typography(args) => args.run(),
         Command::Compile {
             input,
             output,
@@ -187,6 +233,19 @@ fn run(command: Command) -> Result<()> {
             stdout(
                 &json!({ "path": output, "format": compiled.format, "bytes": compiled.bytes.len(), "sha256": compiled.sha256 }),
             )
+        }
+        Command::ThermalProvision {
+            input,
+            thermal_profile,
+            font_file,
+            output,
+        } => {
+            let template = load_template(&input)?;
+            let profile: ThermalProfile = json_file(&thermal_profile)?;
+            let font = font_file.as_deref().map(read).transpose()?;
+            let provisioning = profile.provision(&template, font.as_deref())?;
+            save(&output, &provisioning.bytes)?;
+            stdout(&provisioning.inventory)
         }
         Command::Package { input, output } => {
             let package = RevisionPackage::new(&load_template(&input)?)?;
@@ -226,6 +285,8 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Agent(agent) => agent.run(),
+        Command::Queue(queue) => queue.run(),
+        Command::Rfid(rfid) => rfid.run(),
     }
 }
 

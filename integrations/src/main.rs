@@ -11,7 +11,11 @@ use std::{
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
-use vellum_integrations::{Client, Mapping, submit_csv, submit_json_lines, submit_sqlite};
+use vellum_integrations::{
+    Client, Mapping, ReadCommand, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot,
+    submit_csv, submit_json, submit_json_lines, submit_odbc, submit_oledb, submit_sqlite,
+    submit_tsv, submit_xlsx, submit_xml,
+};
 
 #[derive(Parser)]
 #[command(about = "Submit production input through Vellum's jobs API")]
@@ -26,6 +30,32 @@ struct Options {
 enum Command {
     /// Map a complete CSV file and emit one JSON report per source row
     SubmitCsv {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map a complete tab-delimited file and emit one JSON report per source row
+    SubmitTsv {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map the flat record elements of a complete UTF-8 XML document
+    SubmitXml {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Map literal workbook cells from a named XLSX worksheet
+    SubmitXlsx {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        sheet: String,
+        input: PathBuf,
+    },
+    /// Map a complete JSON array from a file or standard input (-)
+    SubmitJson {
         #[arg(long)]
         mapping: PathBuf,
         input: PathBuf,
@@ -46,12 +76,80 @@ enum Command {
         parameters: Vec<(String, String)>,
         database: PathBuf,
     },
+    /// Submit a fixed lookup against an approved view through a Linux ODBC DSN
+    SubmitOdbc {
+        #[command(flatten)]
+        lookup: Lookup,
+        #[arg(long, env = "VELLUM_ODBC_DSN", hide_env_values = true)]
+        dsn: String,
+    },
+    /// Submit a fixed lookup through the native Windows SQL Server OLE DB bridge
+    SubmitOledb {
+        #[command(flatten)]
+        lookup: Lookup,
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        catalog: String,
+    },
+    /// Download an HTTP CSV export, retain it, and submit its records
+    SubmitHttp {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
+    },
+    /// Retain a scheduler-selected CSV and submit its records
+    SubmitFile {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        source: PathBuf,
+    },
+    /// Download a host-key-pinned SFTP CSV, retain it and submit its records
+    SubmitSftp {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        user: String,
+        #[arg(long, env = "VELLUM_SFTP_KEY", hide_env_values = true)]
+        key: PathBuf,
+        #[arg(long)]
+        host_sha256: String,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
+    },
     /// Get an admitted job's state from the service
     Status {
         #[arg(long)]
         tenant: Uuid,
         job_id: Uuid,
     },
+}
+
+#[derive(clap::Args)]
+struct Lookup {
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long)]
+    view: String,
+    #[arg(long)]
+    key_column: String,
+    #[arg(long)]
+    key: String,
+}
+
+impl Lookup {
+    fn read(self) -> Result<(Mapping, ReadCommand), Box<dyn Error>> {
+        let command = ReadCommand::new(&self.view, &self.key_column, &self.key)?;
+        let mapping = Mapping::from_reader(File::open(self.mapping)?)?;
+        Ok((mapping, command))
+    }
 }
 
 fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -69,6 +167,26 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
         Command::SubmitCsv { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_csv(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitTsv { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_tsv(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitXml { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_xml(&client, &mapping, open_input(&input)?, report)?
+        }
+        Command::SubmitXlsx {
+            mapping,
+            sheet,
+            input,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_xlsx(&client, &mapping, open_input(&input)?, &sheet, report)?
+        }
+        Command::SubmitJson { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_json(&client, &mapping, open_input(&input)?, report)?
         }
         Command::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
@@ -95,6 +213,53 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 }
             }
             submit_sqlite(&client, &mapping, &database, &sql, &values, report)?
+        }
+        Command::SubmitOdbc { lookup, dsn } => {
+            let (mapping, command) = lookup.read()?;
+            submit_odbc(&client, &mapping, &dsn, &command, report)?
+        }
+        Command::SubmitOledb {
+            lookup,
+            server,
+            catalog,
+        } => {
+            let (mapping, command) = lookup.read()?;
+            submit_oledb(&client, &mapping, &server, &catalog, &command, report)?
+        }
+        Command::SubmitHttp {
+            mapping,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let source_token = match env::var("VELLUM_SOURCE_TOKEN") {
+                Ok(token) => Some(token),
+                Err(env::VarError::NotPresent) => None,
+                Err(error) => return Err(error.into()),
+            };
+            let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
+            submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitFile {
+            mapping,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let input = retain_file_snapshot(&source, &snapshot)?;
+            submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitSftp {
+            mapping,
+            snapshot,
+            user,
+            key,
+            host_sha256,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
+            submit_csv(&client, &mapping, input, report)?
         }
         Command::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;

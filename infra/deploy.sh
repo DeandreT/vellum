@@ -65,8 +65,8 @@ else
     fail 'An upgrade requires the exact current stable API revision.'
   jq -e --arg app "$VELLUM_NAME-api" --arg rev "$stable" '
     any(.[]; .name == $app and
-      [.properties.configuration.ingress.traffic[] | select(.weight > 0)] |
-      length == 1 and .[0].revisionName == $rev and .[0].weight == 100)
+      ([.properties.configuration.ingress.traffic[] | select(.weight > 0)] |
+       length == 1 and .[0].revisionName == $rev and .[0].weight == 100))
   ' <<< "$apps" >/dev/null || fail 'Pin 100% HTTP traffic to the stable revision before deploying the next candidate.'
   # Routing and code promotion have an independent window from secret rotation.
   for role in api agent worker; do

@@ -146,9 +146,17 @@ struct Entry {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
-    Submitted { evidence: Evidence },
-    Uncertain { detail: String },
-    NotSubmitted { detail: String },
+    Submitted {
+        evidence: Evidence,
+    },
+    Uncertain {
+        detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spool_id: Option<String>,
+    },
+    NotSubmitted {
+        detail: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

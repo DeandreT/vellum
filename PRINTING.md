@@ -43,6 +43,7 @@ with SHA-256 `c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2`.
 | --- | --- | --- |
 | `capture_file` | Absolute `directory` | Exact bytes saved to a fixture file; no printer contacted. |
 | `raw_tcp` | Explicit `address` such as `127.0.0.1:9100` | Thermal commands; local TCP write only. The address is a numeric IP and port. |
+| `windows_raw` | Exact Windows spooler `queue` display name | Thermal commands submitted in native RAW mode, to an installed or connected Windows queue. USB and other queue links are determined by Windows. |
 | `usb_device` | Absolute `path` resolving to a Linux `/dev/usb/lpN` | Thermal commands through the OS USB printer device; local device write only. |
 | `cups_raw` | `server`, `queue`, `tls` | Linux `lp`, one copy, raw mode. Use only a queue configured for the exact thermal language. |
 | `cups_driver` | `server`, `queue`, `tls` | Linux `lp`, one copy, PDF passed to the configured queue for processing. Use the queue's explicit stock, scale and finishing settings. |
@@ -135,3 +136,13 @@ Retain exact artifact, OS/driver, route, device settings, media, independent
 readback, physical measurements and failure evidence together for each tested
 profile. A loopback capture, queue ID, emulator or compatibility build cannot
 qualify a physical profile.
+
+Managed Windows output remains disabled until durable journal and capture
+publication are supported. To qualify RAW submission once it is enabled,
+use an authorized Windows client and an unshared disposable RAW queue
+whose Windows Local Port is an unused absolute capture filename. Run
+`scripts/check-windows-raw.ps1 -Vellum <installed-vellum.exe> -Queue <queue-name> -CaptureFile <capture-path>`.
+The fixture requires a nonzero spooler ID, checks the exact reference bytes
+written by the local spooler, and verifies that a repeated logical job returns
+the same ID. A queue-backed driver rendering path needs its own profile and
+evidence; never submit PDF or PNG to `windows_raw`.

@@ -39,14 +39,25 @@ pub(super) fn provision(
         (Some(font_asset), Some(font)) => {
             if font.len() > MAX_FONT_BYTES
                 || Sha256Digest::of(font) != font_asset.sha256
-                || ttf_parser::Face::parse(font, 0)
-                    .ok()
-                    .is_none_or(|face| face.tables().glyf.is_none())
                 || !font.starts_with(&[0, 1, 0, 0])
             {
                 return Err(FormatError::render(
                     &font_asset.name,
                     "font must be a single TrueType TTF within the size limit and match its declared SHA-256",
+                ));
+            }
+            let face = ttf_parser::Face::parse(font, 0)
+                .ok()
+                .filter(|face| face.tables().glyf.is_some())
+                .ok_or_else(|| {
+                    FormatError::render(&font_asset.name, "font has no valid TrueType outlines")
+                })?;
+            if let Some(missing) =
+                (b' '..=b'~').find(|&byte| face.glyph_index(char::from(byte)).is_none())
+            {
+                return Err(FormatError::render(
+                    &font_asset.name,
+                    format!("font lacks printable ASCII glyph U+{missing:04X}"),
                 ));
             }
             bytes.extend_from_slice(

@@ -35,7 +35,7 @@ def extract_graphic(language, data):
     return bytes(byte ^ 0xff for byte in raw)
 
 
-def run(vellum, font_path, root):
+def run(vellum, font_path, subset_path, root):
     def cli(name, *args, error=None):
         result = subprocess.run([vellum, *args], capture_output=True, text=True, timeout=15)
         (root / f"{name}.json").write_text(result.stdout)
@@ -118,6 +118,14 @@ def run(vellum, font_path, root):
     invalid_font = root / "wrong.ttf"
     invalid_font.write_bytes(b"not a font")
     cli("invalid-font", *args, "--font-file", invalid_font, error="match its declared SHA-256")
+    if subset_path is not None:
+        subset_hash = hashlib.sha256(subset_path.read_bytes()).hexdigest()
+        subset_profile = json.loads(recall.read_text())
+        subset_profile["output"]["font"]["sha256"] = subset_hash
+        policy = write_json(root / "subset.profile", subset_profile)
+        cli("subset-font", "thermal-provision", resident, "--thermal-profile", policy,
+            "--font-file", subset_path, "-o", downloads, error="font lacks printable ASCII glyph")
+        assert not downloads.exists()
     inventory = cli("provision", *args, "--font-file", font_path)
     data = downloads.read_bytes()
     header = f"~DYE:VELLUM.TTF,B,T,{len(font)},,".encode()
@@ -163,11 +171,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vellum", type=Path)
     parser.add_argument("--font", type=Path, required=True, help="an operator-approved TrueType fixture")
+    parser.add_argument("--subset-font", type=Path, help="a valid TrueType font missing some printable ASCII")
     parser.add_argument("--scratch", type=Path, required=True, help="existing private fixture directory")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="thermal-", dir=args.scratch.resolve(strict=True)))
     print(f"Thermal software receipts: {root}", flush=True)
-    run(args.vellum.resolve(strict=True), args.font.resolve(strict=True), root)
+    run(args.vellum.resolve(strict=True), args.font.resolve(strict=True), args.subset_font, root)
     print("PASS: four native/raster languages, exact F01, ZPL assets and variable recall")
 
 

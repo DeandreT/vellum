@@ -171,7 +171,8 @@ select a resident TrueType font by name and SHA-256:
 Build the download bytes separately with `vellum thermal-provision
 label.vellum --thermal-profile profile.json --output provision.zpl`. If the
 profile declares `font: {"name":"E:LABEL.TTF","sha256":"…"}`, also pass the exact
-TrueType file with `--font-file`. The command emits the expected inventory as
+TrueType file with `--font-file`. A custom font needs a glyph for every
+printable ASCII character. The command emits the expected inventory as
 JSON on stdout and does not contact a printer. Form and graphic names use
 1–8 uppercase letters or digits. `R:` storage is volatile.
 

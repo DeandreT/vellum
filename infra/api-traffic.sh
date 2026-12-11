@@ -4,7 +4,7 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
 
 require_live_target
-verify_artifact
+verify_artifact vellum-service "${IMAGE_DIGEST:-}"
 : "${API_REVISION:?}" "${API_WEIGHT:?}"
 [[ $API_REVISION == "$VELLUM_NAME-api--"* && $API_WEIGHT =~ ^([1-9]|[1-9][0-9]|100)$ ]] ||
   fail 'Set a named API revision and a 1–100 percent weight.'

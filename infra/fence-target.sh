@@ -69,7 +69,7 @@ case "$operation" in
        else .journalsReconciled == true end)
     ' <<< "${PRINT_APPROVAL:?Protected print release evidence is required}" >/dev/null ||
       fail 'Print release evidence is missing or does not bind this instance, epoch and artifact.'
-    verify_artifact
+    verify_artifact vellum-service "${IMAGE_DIGEST:-}"
     expected_image="$SERVER/vellum-service@$IMAGE_DIGEST"
     for role in api agent worker; do
       app=$(az containerapp show -g "$GROUP" -n "$VELLUM_NAME-$role" --only-show-errors -o json)

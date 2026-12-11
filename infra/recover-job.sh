@@ -30,7 +30,7 @@ esac
   $(az group show -n "$GROUP" --only-show-errors --query tags.recoveryOnly -o tsv) == true &&
   $(az containerapp list -g "$GROUP" --only-show-errors --query 'length(@)' -o tsv) == 0 ]] ||
   fail 'Explicit recovery is allowed only in an app-free, isolated restored foundation.'
-verify_artifact
+verify_artifact vellum-service "${IMAGE_DIGEST:-}"
 postgres_host=$(foundation_output postgresHost)
 [[ $postgres_host =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]] || fail 'Invalid restored database hostname.'
 

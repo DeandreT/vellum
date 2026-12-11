@@ -2,6 +2,7 @@
 
 mod digital_link;
 mod linear;
+mod pdf417;
 
 use datamatrix::DataMatrixBuilder;
 use expr::gs1::{Gs1Data, Gs1Error};
@@ -79,6 +80,7 @@ pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
     match symbology {
         Symbology::Qr | Symbology::Gs1DigitalLinkQr => [4; 4],
         Symbology::DataMatrix => [1; 4],
+        Symbology::Pdf417 => [2; 4],
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
         Symbology::Upca => [0, 9, 0, 9],
@@ -127,6 +129,10 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
                 image.bits().to_vec(),
                 data.to_owned(),
             )
+        }
+        Symbology::Pdf417 => {
+            let (width, height, bits) = pdf417::encode(data)?;
+            (width, height, bits, data.to_owned())
         }
         _ => {
             let (data, hri) = linear::encode(symbology, data)?;

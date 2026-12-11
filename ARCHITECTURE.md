@@ -72,6 +72,13 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   monochrome graphic for thermal output. The studio never contacts the URI.
   With ZXingReader 3.2 on `PATH`, the [fixture](examples/gs1-digital-link.vellum)
   can be decoded with `cargo test --locked -p cli --test gs1_digital_link -- --include-ignored`.
+- Standard PDF417 (`pdf417`) accepts up to 384 UTF-8 bytes without control
+  characters. It uses UTF-8 ECI 26, four data columns, 3-module-tall rows,
+  error correction level 2, and a 2-module quiet zone on each side. Those
+  dimensions round with the selected `module` width at the requested DPI.
+  The [UTF-8 fixture](examples/pdf417-utf8.vellum) can be independently decoded
+  with `cargo test --locked -p cli --test pdf417 -- --include-ignored`
+  with ZXingReader 3.2 on `PATH`.
 
 ## Revision and print contracts
 

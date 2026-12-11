@@ -12,8 +12,8 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json_lines, submit_sqlite, submit_tsv,
-    submit_xlsx, submit_xml,
+    Client, Mapping, fetch_csv_snapshot, submit_csv, submit_json, submit_json_lines, submit_sqlite,
+    submit_tsv, submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -51,6 +51,12 @@ enum Command {
         mapping: PathBuf,
         #[arg(long)]
         sheet: String,
+        input: PathBuf,
+    },
+    /// Map a complete JSON array from a file or standard input (-)
+    SubmitJson {
+        #[arg(long)]
+        mapping: PathBuf,
         input: PathBuf,
     },
     /// Map one JSON object per line from a file or standard input (-)
@@ -117,6 +123,10 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
         } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xlsx(&client, &mapping, open_input(&input)?, &sheet, report)?
+        }
+        Command::SubmitJson { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_json(&client, &mapping, open_input(&input)?, report)?
         }
         Command::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;

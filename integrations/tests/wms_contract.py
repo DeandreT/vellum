@@ -671,6 +671,108 @@ class Contract(CliTest):
             self.assertEqual(len(self.fixture.requests), requests)
             self.assertEqual(len(self.fixture.jobs), 2)
 
+    def test_json_document_preflights_syntax_and_reports_bad_items_in_order(self):
+        record = {
+            **TYPED_CARTON, "active": True, "units": 2, "total_grams": 250,
+            "copies": 1, "extra_decimal": 1.25, "extra_integer": -(2**63),
+        }
+        valid = json.dumps(record, ensure_ascii=False, indent=2)
+        command = ("submit-json", "--mapping", LOOKUP_MAPPING, "-")
+        malformed = (
+            valid, f"[{valid},", f"[{valid}, {{\"item\": tru}}]",
+            f"[{valid},]", f"[{valid}] []", f"[{valid}]" + " " * (16 * 1024**2),
+            f"[{valid}," + "0," * 99_999 + "0]",
+        )
+        for index, document in enumerate(malformed):
+            with self.subTest(malformed=index):
+                self.assertEqual(self.run_cli(*command, stdin=document, code=1), [])
+                self.assertEqual(self.fixture.requests, [])
+
+        entries = [
+            valid,
+            "false",
+            valid[:-1] + ',"item_id":"duplicate"}',
+            json.dumps({name: value for name, value in record.items() if name != "due"}),
+            valid[:-1] + f',"overflow":{2**63}}}',
+            valid[:-1] + ',"overflow":1e400}',
+            json.dumps({**record, "title": "a" * (64 * 1024)}),
+            json.dumps({**record, "lot": "different-lot"}),
+            json.dumps({**record, "carton_id": "CARTON-0041"}, ensure_ascii=False),
+        ]
+        document = "[\n" + ",\n".join(entries) + "\n]"
+        reports = self.run_cli(*command, stdin=document, code=2)
+        self.assertEqual([row["row"] for row in reports], list(range(1, 10)))
+        self.assertEqual(
+            [row["status"] for row in reports],
+            ["submitted", *(["invalid_record"] * 6), "rejected", "submitted"],
+        )
+        self.assertIn("due", reports[3]["error"])
+        self.assertIn("64 KiB", reports[6]["error"])
+        self.assertEqual(reports[7]["http_status"], 409)
+        self.assertEqual(reports[7]["idempotency_key"], reports[0]["idempotency_key"])
+        self.assertEqual([reports[0]["item_id"], reports[-1]["item_id"]],
+                         ["CARTON-0042", "CARTON-0041"])
+        self.assert_typed_file_record(reports[0])
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_f04_file_formats_replay_the_same_ordered_typed_records(self):
+        records = [
+            TYPED_CARTON,
+            {**TYPED_CARTON, "carton_id": "CARTON-0043", "due": ""},
+            {**TYPED_CARTON, "carton_id": "CARTON-0041"},
+        ]
+        root = ET.Element("records")
+        for row in records:
+            element = ET.SubElement(root, "record")
+            for key, value in row.items():
+                if value:
+                    ET.SubElement(element, key).text = value
+        json_records = [
+            {**row, "active": True, "units": 2, "total_grams": 250, "copies": 1}
+            for row in records
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            inputs = {}
+            for extension, delimiter in (("csv", ","), ("tsv", "\t")):
+                path = directory / f"cartons.{extension}"
+                with path.open("w", encoding="utf-8", newline="") as output:
+                    writer = csv.DictWriter(output, fieldnames=TYPED_CARTON, delimiter=delimiter)
+                    writer.writeheader()
+                    writer.writerows(records)
+                inputs[extension] = (path,)
+            xml = directory / "cartons.xml"
+            xml.write_bytes(ET.tostring(root, encoding="utf-8"))
+            inputs["xml"] = (xml,)
+            document = directory / "cartons.json"
+            document.write_text(json.dumps(json_records, ensure_ascii=False, indent=2), encoding="utf-8")
+            inputs["json"] = (document,)
+            workbook = directory / "cartons.xlsx"
+            write_carton_workbook(workbook, [
+                list({**row, "due": date.fromisoformat(row["due"]) if row["due"] else None}.values())
+                for row in json_records
+            ])
+            inputs["xlsx"] = ("--sheet", "Cartons", workbook)
+
+            baseline = None
+            for kind, args in inputs.items():
+                with self.subTest(format=kind):
+                    reports = self.run_cli(f"submit-{kind}", "--mapping", LOOKUP_MAPPING, *args, code=2)
+                    self.assertEqual([row["status"] for row in reports],
+                                     ["submitted", "invalid_record", "submitted"])
+                    self.assertIn("due", reports[1]["error"])
+                    self.assert_typed_file_record(reports[0])
+                    keys = [(reports[i]["item_id"], reports[i]["idempotency_key"], reports[i]["job_id"])
+                            for i in (0, 2)]
+                    self.assertEqual([key[0] for key in keys], ["CARTON-0042", "CARTON-0041"])
+                    self.assertEqual([reports[i]["replayed"] for i in (0, 2)],
+                                     [baseline is not None] * 2)
+                    if baseline is None:
+                        baseline = keys
+                    self.assertEqual(keys, baseline)
+        self.assertEqual(len(self.fixture.requests), 10)
+        self.assertEqual(len(self.fixture.jobs), 2)
+
 
 class ServiceContract(CliTest):
     def test_wms_fixture_on_real_service(self):

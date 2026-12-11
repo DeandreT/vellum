@@ -1,5 +1,7 @@
 mod agent;
+mod ipp;
 mod journal;
+mod queue;
 mod routes;
 
 use std::{collections::BTreeMap, io, path::PathBuf};
@@ -15,6 +17,7 @@ use self::routes::{Destination, Profile};
 use crate::{Result, json_file, stdout};
 
 pub(crate) use agent::Agent;
+pub(crate) use queue::Queue;
 
 type Routes = BTreeMap<String, Profile>;
 
@@ -154,9 +157,15 @@ enum Outcome {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Evidence {
-    CaptureFile { path: PathBuf },
+    CaptureFile {
+        path: PathBuf,
+    },
     LocalStream,
-    QueueAccepted { spool_id: String },
+    QueueAccepted {
+        spool_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission_id: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

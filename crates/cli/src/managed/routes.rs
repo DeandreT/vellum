@@ -10,7 +10,7 @@ use formats::{Compiled, OutputFormat};
 use serde::{Deserialize, Serialize};
 use spooler::{PrintError, PrintJob, StreamTarget, Tcp9100, Transport};
 
-use super::{Entry, Evidence, Outcome};
+use super::{Entry, Evidence, Outcome, windows_driver::DriverProfile};
 use crate::Result;
 
 type Submission = std::result::Result<Evidence, PrintError>;
@@ -31,6 +31,7 @@ pub(super) enum Destination {
     WindowsRaw {
         queue: String,
     },
+    WindowsDriver(DriverProfile),
     UsbDevice {
         path: PathBuf,
     },
@@ -63,6 +64,9 @@ impl Profile {
                     && !queue.trim().is_empty()
                     && !queue.contains('\0')
                     && self.format.is_thermal()
+            }
+            Destination::WindowsDriver(profile) => {
+                profile.valid() && self.format == OutputFormat::Png
             }
             Destination::UsbDevice { path } => {
                 cfg!(target_os = "linux") && path.is_absolute() && self.format.is_thermal()
@@ -99,11 +103,19 @@ impl Destination {
             .submit(job)
             .map(|_| Evidence::LocalStream),
             #[cfg(windows)]
-            Self::WindowsRaw { queue } => return windows_raw(queue, entry, &compiled.bytes),
+            Self::WindowsRaw { queue } => {
+                return windows_outcome(windows_print::submit_raw(
+                    queue,
+                    &entry.job_id,
+                    &compiled.bytes,
+                ));
+            }
+            #[cfg(windows)]
+            Self::WindowsDriver(profile) => return profile.submit(&entry.job_id, &compiled.bytes),
             #[cfg(not(windows))]
-            Self::WindowsRaw { .. } => {
+            Self::WindowsRaw { .. } | Self::WindowsDriver(_) => {
                 return Outcome::NotSubmitted {
-                    detail: "Windows RAW queues require Windows".into(),
+                    detail: "Windows print queues require Windows".into(),
                 };
             }
             Self::UsbDevice { path } => usb(path, job),
@@ -129,10 +141,12 @@ impl Destination {
 }
 
 #[cfg(windows)]
-fn windows_raw(queue: &str, entry: &Entry, bytes: &[u8]) -> Outcome {
+pub(super) fn windows_outcome(
+    result: std::result::Result<std::num::NonZeroU32, windows_print::RawError>,
+) -> Outcome {
     use windows_print::RawError;
 
-    match windows_print::submit_raw(queue, &entry.job_id, bytes) {
+    match result {
         Ok(job_id) => Outcome::Submitted {
             evidence: Evidence::QueueAccepted {
                 spool_id: job_id.to_string(),

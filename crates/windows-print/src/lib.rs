@@ -3,6 +3,9 @@
 
 use std::{error::Error, fmt, io, num::NonZeroU32};
 
+mod raster;
+pub use raster::Raster;
+
 #[allow(unsafe_code)]
 mod winspool;
 
@@ -18,9 +21,9 @@ pub enum RawError {
 impl fmt::Display for RawError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotSubmitted(error) => write!(f, "could not open RAW submission: {error}"),
+            Self::NotSubmitted(error) => write!(f, "Windows queue did not receive a job: {error}"),
             Self::DeliveryUnknown { source, .. } => {
-                write!(f, "Windows RAW handoff may be incomplete: {source}")
+                write!(f, "Windows queue handoff may be incomplete: {source}")
             }
         }
     }
@@ -40,6 +43,16 @@ impl Error for RawError {
 /// delivery or physical output. A possibly partial submission is never resent.
 pub fn submit_raw(queue: &str, title: &str, bytes: &[u8]) -> Result<NonZeroU32, RawError> {
     winspool::submit_raw(queue, title, bytes)
+}
+
+/// Render one raster through the configured queue's Windows driver, one dot
+/// per driver pixel. Refuses mismatched stock, resolution, or clipped marks.
+pub fn submit_driver(
+    queue: &str,
+    title: &str,
+    raster: &Raster<'_>,
+) -> Result<NonZeroU32, RawError> {
+    winspool::submit_driver(queue, title, raster)
 }
 
 #[cfg(test)]

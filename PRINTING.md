@@ -44,6 +44,7 @@ with SHA-256 `c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2`.
 | `capture_file` | Absolute `directory` | Exact bytes saved to a fixture file; no printer contacted. |
 | `raw_tcp` | Explicit `address` such as `127.0.0.1:9100` | Thermal commands; local TCP write only. The address is a numeric IP and port. |
 | `windows_raw` | Exact Windows spooler `queue` display name | Thermal commands submitted in native RAW mode, to an installed or connected Windows queue. USB and other queue links are determined by Windows. |
+| `windows_driver` | Exact `queue`, `dpi`, `width_mm`, `height_mm` | One matching 8-bit grayscale PNG handed to the Windows driver, with raster dots kept at the driver's resolution. |
 | `usb_device` | Absolute `path` resolving to a Linux `/dev/usb/lpN` | Thermal commands through the OS USB printer device; local device write only. |
 | `cups_raw` | `server`, `queue`, `tls` | Linux `lp`, one copy, raw mode. Use only a queue configured for the exact thermal language. |
 | `cups_driver` | `server`, `queue`, `tls` | Linux `lp`, one copy, PDF passed to the configured queue for processing. Use the queue's explicit stock, scale and finishing settings. |
@@ -146,3 +147,13 @@ The fixture requires a nonzero spooler ID, checks the exact reference bytes
 written by the local spooler, and verifies that a repeated logical job returns
 the same ID. A queue-backed driver rendering path needs its own profile and
 evidence; never submit PDF or PNG to `windows_raw`.
+
+For a driver-rendered profile, set the Windows queue to the named stock,
+resolution, and one copy. Select `format: "png"` and the `windows_driver`
+destination in the route, and use `--format png --dpi <profile-dpi>` when
+compiling for it. The raster dimensions and embedded resolution must match
+the explicit route profile, and the queue's driver must report matching
+stock and DPI. Marks outside the driver's printable area block the
+submission. The returned Windows spooler job ID reports queue submission
+only; confirm the stock, scaling, feed, and signal quality on the actual
+station. This route shares the managed Windows publication gate.

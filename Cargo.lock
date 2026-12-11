@@ -2180,6 +2180,7 @@ dependencies = [
  "svgtypes 0.16.2",
  "thiserror 2.0.21",
  "tiny-skia",
+ "ttf-parser 0.25.1",
  "zip",
 ]
 

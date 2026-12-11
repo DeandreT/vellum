@@ -124,6 +124,32 @@ enum Command {
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
     },
+    /// Process one work-order release from a dedicated MES MQTT session
+    #[command(name = "submit-mes-mqtt")]
+    SubmitMesMqtt {
+        #[arg(long, env = "VELLUM_MQTT_BROKER", hide_env_values = true)]
+        broker: String,
+        #[arg(long)]
+        client_id: String,
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        ca: Option<PathBuf>,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=30))]
+        wait_seconds: u64,
+    },
+    /// Replay a retained manufacturing event without contacting its broker
+    ReplayMesEvent {
+        #[arg(long)]
+        report: PathBuf,
+        archive: PathBuf,
+    },
     /// Get an admitted job's state from the service
     Status {
         #[arg(long)]
@@ -260,6 +286,50 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
+        }
+        Command::SubmitMesMqtt {
+            broker,
+            client_id,
+            topic,
+            ca,
+            user,
+            mapping,
+            archive,
+            wait_seconds,
+        } => {
+            let password = user
+                .as_ref()
+                .map(|_| env::var("VELLUM_MQTT_PASSWORD"))
+                .transpose()?;
+            let report = vellum_integrations::submit_mes_mqtt(
+                &client,
+                vellum_integrations::MesMqtt {
+                    broker: &broker,
+                    client_id: &client_id,
+                    topic: &topic,
+                    ca: ca.as_deref(),
+                    credentials: user.as_deref().zip(password.as_deref()),
+                    mapping: &mapping,
+                    archive: &archive,
+                    wait: std::time::Duration::from_secs(wait_seconds),
+                },
+            )?;
+            let Some(report) = report else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            write_json_line(&mut output, &report)?;
+            matches!(
+                report.item.outcome,
+                vellum_integrations::Outcome::Submitted { .. }
+            )
+        }
+        Command::ReplayMesEvent { report, archive } => {
+            let receipt = vellum_integrations::replay_mes_event(&client, &archive, &report)?;
+            write_json_line(&mut output, &receipt)?;
+            matches!(
+                receipt.item.outcome,
+                vellum_integrations::Outcome::Submitted { .. }
+            )
         }
         Command::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;

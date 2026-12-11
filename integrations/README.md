@@ -262,6 +262,57 @@ the retained mapping, actor and snapshot to retry without contacting the
 source. A scheduler should retain reports from exit code `2` for per-record
 handling and retry `unconfirmed` items according to the recorded retry delay.
 
+## Consume an MQTT work-order release
+
+The manufacturing cell profile uses MQTT 3.1.1, a literal topic per cell
+(for example `mes/cell-07/work-order-released`) and non-retained QoS 1
+messages. Use an exclusive, persistent client ID per topic and mapping.
+Enroll the consumer with one invocation before the publisher starts; the
+broker must queue QoS 1 traffic for its disconnected session. Do not run two
+invocations for the same client ID, reuse it for another topic, or use retained
+publishes on this topic. The broker should cap packets at 72 KiB.
+
+Each delivery is one flat UTF-8 JSON object up to 64 KiB. It carries
+`work_order_id` (ASCII letters, digits, hyphens or underscores),
+`sequence` (a positive JSON integer within signed 64-bit range, assigned by
+the MES per work order), and `event_id` equal to `<work_order_id>:<sequence>`.
+For example, the first release of work order `WO-0107` uses event ID
+`WO-0107:1`. Keep that identity and payload identical on delivery retry.
+Other fields are bound through the usual typed mapping. Set `item_key_column`
+to `event_id`, keep the cell's `source_id` stable, and use the site's approved
+revision and printer in the mapping. Sequences identify releases; the client
+does not allocate, reorder or require gapless sequences.
+
+```sh
+vellum-integrations submit-mes-mqtt --broker mqtts://broker.example:8883 \
+  --ca mes-ca.pem --client-id vellum-cell-07 --topic mes/cell-07/work-order-released \
+  --mapping cell-07.v1.json --archive retained/mes --wait-seconds 5
+```
+
+Use the broker's trusted PEM CA, and if it requires a username, supply
+`--user` and inject `VELLUM_MQTT_PASSWORD` separately from the jobs bearer.
+Cleartext `mqtt://` is restricted to loopback IPs. Each invocation waits at
+most the specified delivery window (1–30 seconds) after connection and
+subscription, then submits at most one item. An idle receive exits `0` with no
+output. The private archive must exist. The client syncs the exact event,
+mapping and delivery metadata before submission. It retains the item report
+before acknowledging an admission, a terminal service rejection or an invalid
+item. `unconfirmed` is left unacknowledged and returns `2`; the scheduler
+should respect the reported retry delay and retry with the same actor, mapping
+and persistent MQTT session. Setup, broker, archive and report I/O failures
+return `1`. Use bounded scheduler retries and surface any outstanding
+deliveries to the operator.
+
+To replay a retained delivery without contacting the broker, use
+`replay-mes-event --report retained/replay.json retained/mes/mes-…`.
+It reuses the archived mapping and refuses to overwrite the original or replay
+report path. The job service owns idempotency and dispatch.
+
+The loopback Mosquitto contract uses synthetic manufacturing orders and a
+stand-in jobs API. It exercises MQTT delivery, durable per-item outcomes and
+the client wire contract; it does not qualify a plant broker or actual jobs
+service/print output.
+
 ## Run the local contract fixture
 
 ```sh

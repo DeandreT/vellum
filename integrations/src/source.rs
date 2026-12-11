@@ -12,12 +12,14 @@ use crate::{Client, Mapping, MappingError, SourceValue};
 
 mod database;
 mod json;
+mod mes;
 mod sqlite;
 mod xlsx;
 mod xml;
 
 pub use database::{ReadCommand, submit_odbc, submit_oledb};
 pub use json::{submit_json, submit_json_lines};
+pub use mes::{MesError, MesMqtt, MesReceipt, replay_mes_event, submit_mes_mqtt};
 pub use sqlite::submit_sqlite;
 pub use xlsx::submit_xlsx;
 pub use xml::submit_xml;

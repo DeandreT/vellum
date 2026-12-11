@@ -83,11 +83,7 @@ fn submit_item(
     item: &[u8],
 ) -> Result<(), BatchError> {
     match serde_json::from_slice::<JsonRecord>(item) {
-        Ok(JsonRecord(fields)) => batch.item(
-            ordinal,
-            |name| fields.get(name).map(JsonScalar::as_source_value),
-            None,
-        ),
+        Ok(record) => batch.item(ordinal, |name| record.get(name), None),
         Err(_) => batch.item(
             ordinal,
             |_| None,
@@ -162,7 +158,13 @@ impl JsonScalar {
     }
 }
 
-struct JsonRecord(BTreeMap<String, JsonScalar>);
+pub(super) struct JsonRecord(BTreeMap<String, JsonScalar>);
+
+impl JsonRecord {
+    pub(super) fn get(&self, name: &str) -> Option<SourceValue<'_>> {
+        self.0.get(name).map(JsonScalar::as_source_value)
+    }
+}
 
 impl<'de> Deserialize<'de> for JsonRecord {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

@@ -4,7 +4,6 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
 verb=${1:?Usage: configure-monitor.sh suspend OR validate|what-if|apply redaction|alerts PRIVATE_POLICY_JSON}
 [[ $verb =~ ^(suspend|validate|what-if|apply)$ ]] || fail 'Unknown monitor operation.'
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 require_live_target
 [[ $STAGE != registry ]] || fail 'Telemetry belongs to a workload group.'
 
@@ -27,6 +26,7 @@ fi
 
 phase=${2:?}
 policy=$(realpath -- "${3:?}")
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 [[ $phase =~ ^(redaction|alerts)$ ]] || fail 'Unknown monitor phase.'
 jq -e --arg id "$INSTANCE" --arg region "$REGION" --arg stage "$STAGE" --arg uuid "$uuid" '
   .instance == $id and .region == $region and .stage == $stage and

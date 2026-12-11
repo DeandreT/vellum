@@ -145,8 +145,11 @@ bash "$root/configure-monitor.sh" suspend
 bash "$root/foundation.sh" create "$parameters"
 diff -u <(printf 'delete vellum-logs\nfoundation\n') "$MUTATIONS"
 expect_denial 'Attach the redaction rule' configure-monitor.sh apply alerts "$policy"
-bash "$root/configure-monitor.sh" apply redaction "$policy"
-bash "$root/configure-monitor.sh" apply alerts "$policy"
+(
+  cd -- "$temp"
+  bash "$root/configure-monitor.sh" apply redaction policy.json
+  bash "$root/configure-monitor.sh" apply alerts policy.json
+)
 diff -u <(printf 'redaction\nattach-rule\nalerts\n') "$MUTATIONS"
 expect_denial 'Suspend diagnostics' foundation.sh create "$parameters"
 expect_denial 'Suspend legacy or active diagnostics' configure-monitor.sh apply redaction "$policy"

@@ -352,6 +352,7 @@ class Contract(CliTest):
             self.assertIn("units", results[3]["error"])
             self.assertEqual(query(0, "CARTON-'MISSING"), [])
 
+            requests = len(self.fixture.requests)
             query_path = Path(temporary) / "forbidden.sql"
             query_path.write_text("DELETE FROM erp_item WHERE item_id = :carton_id RETURNING *;")
             self.assertEqual(query(1, "000042", query_path), [])
@@ -359,6 +360,9 @@ class Contract(CliTest):
             self.assertEqual(query(1, "", query_path), [])
             query_path.write_text(LOOKUP.read_text() + "\nSELECT 1;")
             self.assertEqual(query(1, "CARTON-0042", query_path), [])
+            query_path.write_bytes(LOOKUP.read_bytes() + b"\0SELECT 1;")
+            self.assertEqual(query(1, "CARTON-0042", query_path), [])
+            self.assertEqual(len(self.fixture.requests), requests)
             unchanged, = query(0, "CARTON-0042")
             self.assertEqual(unchanged["job_id"], key_lookup["job_id"])
 
@@ -385,6 +389,11 @@ class Contract(CliTest):
             '{"unterminated":',
             json.dumps({**entry, "carton_id": "CARTON-0053", "due": "2026-02-30"}),
             json.dumps({**entry, "carton_id": "CARTON-0054", "copies": 11}),
+            json.dumps({**entry, "carton_id": "CARTON-0055"})[:-1]
+                + ',"unmapped":{"duplicated":1,"duplicated":2}}',
+            json.dumps({**entry, "carton_id": "CARTON-0056", "unmapped": [1]}),
+            json.dumps({**entry, "carton_id": "CARTON-0057", "unmapped": None}),
+            json.dumps({**entry, "carton_id": "CARTON-0058", "unmapped": 2**63}),
             json.dumps(entry),
         ]
         output = self.run_cli(
@@ -394,14 +403,16 @@ class Contract(CliTest):
         self.assertEqual(
             [r["status"] for r in output],
             ["submitted", "invalid_record", "invalid_record", "invalid_record",
+             "invalid_record", "invalid_record", "invalid_record", "invalid_record",
              "invalid_record", "invalid_record", "submitted"],
         )
         self.assertIn("item_id", output[1]["error"])
         self.assertIn("unique fields", output[2]["error"])
         self.assertIn("due", output[4]["error"])
         self.assertEqual(output[5]["requested_copies"], 11)
-        self.assertTrue(output[6]["replayed"])
-        self.assertEqual(output[0]["job_id"], output[6]["job_id"])
+        self.assertTrue(output[-1]["replayed"])
+        self.assertEqual(output[0]["job_id"], output[-1]["job_id"])
+        self.assertEqual(len(self.fixture.requests), 2)
         self.assertEqual(len(self.fixture.jobs), 1)
         request, _ = self.fixture.jobs[uuid.UUID(output[0]["idempotency_key"])]
         self.assertEqual(request["data"]["active"], {"type": "boolean", "value": True})

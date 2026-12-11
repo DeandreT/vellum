@@ -51,7 +51,7 @@ pub fn submit_json_lines(
                 batch.item(
                     ordinal,
                     |_| None,
-                    Some("expected a JSON object with unique fields"),
+                    Some("expected a flat JSON object with unique fields and scalar values"),
                 )?;
             }
         }
@@ -79,12 +79,15 @@ impl<'de> Deserialize<'de> for JsonRecord {
             type Value = JsonRecord;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object with unique fields")
+                formatter.write_str("a flat JSON object with unique fields and scalar values")
             }
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<JsonRecord, A::Error> {
                 let mut fields = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry()? {
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    if source_value(&value).is_none() {
+                        return Err(de::Error::custom("unsupported source field value"));
+                    }
                     if fields.insert(key, value).is_some() {
                         return Err(de::Error::custom("duplicate source field"));
                     }

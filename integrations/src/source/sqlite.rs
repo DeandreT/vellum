@@ -20,6 +20,9 @@ pub fn submit_sqlite(
     parameters: &BTreeMap<String, String>,
     report: impl FnMut(ItemReport) -> io::Result<()>,
 ) -> Result<bool, BatchError> {
+    if query.contains('\0') {
+        return Err(BatchError::Query("query contains a NUL byte"));
+    }
     let mut db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(2))?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;

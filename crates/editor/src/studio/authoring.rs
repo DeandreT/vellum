@@ -80,13 +80,21 @@ impl Studio {
                 },
             },
             InsertKind::Barcode => {
+                let symbology = Symbology::Code128;
+                let payload = "000000";
                 bounds.y = mm(h * 0.52)?;
                 bounds.height = mm((h * 0.33).min(24.0))?;
                 Content::Barcode {
-                    value: Expr::Literal("000000".into()),
+                    value: Expr::Literal(payload.into()),
                     style: BarcodeStyle {
-                        symbology: Symbology::Code128,
-                        module: mm((bounds.width.mm() / 90.0).min(0.375))?,
+                        symbology,
+                        module: formats::fit_barcode_module_width(
+                            symbology,
+                            payload,
+                            bounds.width,
+                            mm(0.375)?,
+                            self.dpi,
+                        )?,
                         human_readable: false,
                     },
                 }

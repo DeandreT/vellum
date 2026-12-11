@@ -59,10 +59,11 @@ type for identifiers such as `000042`. In a text or Code 128 layer, set
 **Source field** to that variable to show the same record value in both
 objects. Enter the value under **Variable data**. **Draft defaults** change
 the template revision; **Preview only** values change the rendered label
-without changing the saved design. Each export renders the current record.
+without changing the saved design. Rendered outputs use the current record.
 
 Choose **Canonical .vellum** or **Revision package** in **Output** to save
-an editable design, then use **Import label** to reopen it. The current blank
+an editable design with its saved defaults. Preview-only values are excluded.
+Use **Import label** to reopen it. The current blank
 draft, latest imported draft and sample drafts are kept separately while the
 studio is open. Save the blank draft before starting another one.
 

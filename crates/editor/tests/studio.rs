@@ -226,3 +226,39 @@ fn unresolved_migration_does_not_replace_the_active_draft() {
     assert!(studio.imported_source().is_none());
     assert_eq!(studio.revision().unwrap().manifest(), before.manifest());
 }
+
+#[test]
+fn default_code128_uses_whole_dots_and_refuses_a_box_that_cannot_fit() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    for (dpi, dots) in [(203, 1.0), (300, 2.0)] {
+        studio.dpi = Dpi::try_from(dpi).unwrap();
+        studio
+            .create_blank("Small label", "20", "12", Unit::Mm)
+            .unwrap();
+        studio.insert(InsertKind::Barcode).unwrap();
+        let ir::Content::Barcode { style, .. } = studio.selected().unwrap().content else {
+            panic!("expected a barcode");
+        };
+        assert_eq!(
+            style.module,
+            ir::Length::new(dots, Unit::Dots(studio.dpi)).unwrap()
+        );
+        assert!(
+            studio
+                .preview(OutputFormat::Svg, studio.dpi)
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+        assert!(studio.render(OutputFormat::Png).is_ok());
+    }
+
+    studio.dpi = Dpi::THERMAL;
+    studio
+        .create_blank("Too narrow", "12", "12", Unit::Mm)
+        .unwrap();
+    let error = studio.insert(InsertKind::Barcode).unwrap_err().to_string();
+    assert!(error.contains("need more width at 203 DPI"), "{error}");
+    assert!(studio.editor.template().elements.is_empty());
+    assert!(!studio.editor.can_undo());
+}

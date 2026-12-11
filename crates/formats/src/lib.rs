@@ -278,6 +278,34 @@ pub fn import_svg_with_assets(
     Ok(imported)
 }
 
+/// Choose a whole-dot module width that leaves room for the symbol's quiet zones.
+pub fn fit_barcode_module_width(
+    symbology: ir::Symbology,
+    payload: &str,
+    width: ir::Length,
+    preferred: ir::Length,
+    dpi: Dpi,
+) -> Result<ir::Length, FormatError> {
+    let modules = barcode::encode(symbology, payload).map_err(|source| FormatError::Barcode {
+        element: "barcode".into(),
+        source,
+    })?;
+    let [_, right, _, left] = modules.quiet();
+    let dots = ir::Unit::Dots(dpi);
+    let fit = (width.in_unit(dots) / (modules.width() + left + right) as f64).floor();
+    if fit < 1.0 {
+        return Err(FormatError::render(
+            "barcode",
+            format!(
+                "the barcode and quiet zones need more width at {} DPI",
+                dpi.get()
+            ),
+        ));
+    }
+    let preferred = f64::from(preferred.dots(dpi).max(1));
+    Ok(ir::Length::new(fit.min(preferred), dots)?)
+}
+
 pub fn compile(
     template: &Template,
     data: &Record,

@@ -47,10 +47,18 @@ if [[ -n $schema ]]; then
   psql -Xq -v ON_ERROR_STOP=1 -f "$schema"
 else
   psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
-CREATE TABLE print_grants (singleton boolean PRIMARY KEY CHECK (singleton), epoch uuid NOT NULL, enabled boolean NOT NULL);
-INSERT INTO print_grants VALUES (true, '00000000-0000-0000-0000-000000000000', false);
+CREATE TABLE print_grants (singleton boolean PRIMARY KEY CHECK (singleton), epoch uuid NOT NULL,
+  enabled boolean NOT NULL, restoring boolean NOT NULL DEFAULT false);
+INSERT INTO print_grants (singleton, epoch, enabled) VALUES (true, '00000000-0000-0000-0000-000000000000', false);
 CREATE TABLE attempts (id uuid PRIMARY KEY, tenant_id uuid, site_id uuid, agent_id uuid, printer_id text, job_id uuid);
 CREATE TABLE receipts (attempt_id uuid PRIMARY KEY REFERENCES attempts);
+CREATE TABLE jobs (id uuid PRIMARY KEY, tenant_id uuid, site_id uuid, printer_id text, revision_id uuid,
+  requested_by uuid, request_key uuid, request_sha256 text, content_sha256 text, content_length bigint, ready_at timestamptz);
+CREATE TABLE restore_epochs (epoch uuid PRIMARY KEY, operator_id uuid, evidence_ref text,
+  database_principal name, prepared_at timestamptz DEFAULT now());
+CREATE TABLE restore_job_holds (job_id uuid PRIMARY KEY, epoch uuid);
+CREATE TABLE restore_recoveries (job_id uuid, epoch uuid, operator_id uuid, evidence_ref text,
+  database_principal name, recovered_at timestamptz DEFAULT now(), PRIMARY KEY (job_id, epoch));
 SQL
 fi
 
@@ -60,7 +68,7 @@ psql -Xq -v ON_ERROR_STOP=1 -v fence_password="$fence_password" -v agent_passwor
 ALTER ROLE fixture_fence PASSWORD :'fence_password';
 ALTER ROLE fixture_agent PASSWORD :'agent_password';
 SQL
-psql -Xq -v ON_ERROR_STOP=1 -v fence_role=fixture_fence -f "$root/infra/print-fence-grants.sql"
+psql -Xq -v ON_ERROR_STOP=1 -v fence_role=fixture_fence -v restore_checks=true -f "$root/infra/print-fence-grants.sql"
 fence() {
   if [[ -n $ops_image ]]; then
     PGUSER=fixture_fence PGPASSWORD="$fence_password" "${runtime[@]}" run --rm --network host \
@@ -115,3 +123,32 @@ fence rotate "$old" "$next" | jq -e --arg epoch "$next" '.epoch == $epoch and .e
 expect_failure fence open "$old"
 fence check "$next" | jq -e '.enabled == false and .unresolved_attempts == 0'
 fence open "$next" | jq -e '.enabled == true'
+
+restore=00000000-0000-4000-8000-000000000003
+fence begin-restore "$next" "$restore" |
+  jq -e --arg epoch "$restore" '.epoch == $epoch and .enabled == false and .restoring == true'
+expect_failure fence open "$restore"
+expect_failure fence rotate "$restore" "$old"
+expect_failure fence check-restore "$restore"
+psql -Xq -v ON_ERROR_STOP=1 -v epoch="$restore" -v previous="$next" <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+INSERT INTO public.restore_epochs (epoch, operator_id, evidence_ref, database_principal)
+VALUES (:'epoch', :'epoch', 'synthetic-restore', current_user);
+INSERT INTO public.jobs (id, tenant_id, site_id, printer_id, revision_id, requested_by, request_key,
+  request_sha256, content_sha256, content_length, ready_at)
+VALUES (:'epoch', :'epoch', :'epoch', 'capture', :'epoch', :'epoch', :'epoch',
+  repeat('a',64), repeat('b',64), 1, now());
+INSERT INTO public.restore_recoveries (job_id, epoch, operator_id, evidence_ref, database_principal)
+VALUES (:'epoch', :'previous', :'epoch', 'wrong-epoch-clear', current_user);
+COMMIT;
+SQL
+expect_failure fence open-restore "$restore"
+fence status | jq -e '.enabled == false and .restoring == true'
+psql -Xq -v ON_ERROR_STOP=1 -v epoch="$restore" <<'SQL'
+INSERT INTO public.restore_job_holds (job_id, epoch) VALUES (:'epoch', :'epoch');
+SQL
+fence check-restore "$restore" | jq -e '.enabled == false and .restoring == true'
+fence open-restore "$restore" | jq -e '.enabled == true and .restoring == false'
+fence open-restore "$restore" | jq -e '.enabled == true and .restoring == false'
+[[ $(psql -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM public.restore_job_holds') == 1 ]]

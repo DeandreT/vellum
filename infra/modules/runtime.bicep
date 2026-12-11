@@ -1,6 +1,7 @@
 param appName string
 @allowed(['api', 'agent', 'worker'])
 param role string
+param publicIngress bool
 param location string
 param tags object
 param environmentId string
@@ -35,7 +36,7 @@ var apiTraffic = empty(stableApiRevision) ? [{ latestRevision: true, weight: 100
   apiCanaryPercent > 0 ? [{ latestRevision: true, weight: apiCanaryPercent }] : []
 )
 var ingress = {
-  external: true
+  external: publicIngress
   targetPort: 8080
   allowInsecure: false
   transport: 'auto'

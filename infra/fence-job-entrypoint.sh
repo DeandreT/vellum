@@ -27,7 +27,10 @@ case "${1:?}" in
     fi
     ;;
   close) bash /app/print-fence.sh close "${EXPECTED_EPOCH:?}" ;;
+  begin-restore) bash /app/print-fence.sh begin-restore "${EXPECTED_EPOCH:?}" "${CLAIM_EPOCH:?}" ;;
   open) bash /app/print-fence.sh open "${CLAIM_EPOCH:?}" ;;
+  check-restore) bash /app/print-fence.sh check-restore "${CLAIM_EPOCH:?}" ;;
+  open-restore) bash /app/print-fence.sh open-restore "${CLAIM_EPOCH:?}" ;;
   status) bash /app/print-fence.sh status ;;
   *) exit 2 ;;
 esac

@@ -7,6 +7,10 @@ on:
         required: true
         type: choice
         options: [sandbox, staging, production]
+      operation:
+        required: true
+        type: choice
+        options: [prepare-restore, hold-restored-job, recover-job]
       image_digest:
         required: true
         type: string
@@ -16,17 +20,15 @@ on:
         type: string
         description: Exact signed main source commit
       job_id:
-        required: true
         type: string
-        description: Explicit job UUID with no evidence of a grant or output
+        description: Explicit job UUID for hold or recover
       closed_epoch:
         required: true
         type: string
         description: Exact closed epoch UUID in the isolated restored database
       payload_digest:
-        required: true
         type: string
-        description: Independently expected payload SHA-256 (64 lowercase hex characters)
+        description: Independently expected payload SHA-256 for recover-job
       operator_id:
         required: true
         type: string
@@ -62,6 +64,7 @@ jobs:
       DB_SECRET_VERSION: ${{ vars.VELLUM_RECOVERY_SECRET_VERSION }}
       RESTORE_SOURCE_EPOCH: ${{ vars.VELLUM_RESTORE_SOURCE_EPOCH }}
       STAGE: ${{ inputs.stage }}
+      RECOVERY_OPERATION: ${{ inputs.operation }}
       IMAGE_DIGEST: ${{ inputs.image_digest }}
       SOURCE_COMMIT: ${{ inputs.source_commit }}
       JOB_ID: ${{ inputs.job_id }}
@@ -79,7 +82,7 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Apply one reviewed, fenced readiness recovery
+      - name: Apply one reviewed, fenced restore action
         shell: bash
         run: |
           bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign

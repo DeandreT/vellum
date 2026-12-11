@@ -4,7 +4,7 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-command=${1:?Usage: deploy.sh what-if|bootstrap-schema|rollout}
+command=${1:?Usage: deploy.sh what-if|bootstrap-schema|rollout|restore-ingress}
 require_live_target
 verify_artifact
 : "${ENTRA_AUDIENCE:?}" "${CLAIM_EPOCH:?}" "${DB_SECRET_VERSIONS:?}"
@@ -20,22 +20,36 @@ postgres_host=$(foundation_output postgresHost)
 [[ $postgres_mode == new || $postgres_mode == recovered ]] || fail 'The foundation has no active database.'
 [[ $postgres_host =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]] || fail 'Invalid foundation database hostname.'
 if [[ $postgres_mode == recovered && $command != what-if ]]; then
-  [[ $command == rollout ]] || fail 'Recovered databases must not be bootstrapped as empty.'
+  [[ $command == rollout || $command == restore-ingress ]] || fail 'Recovered databases must not be bootstrapped as empty.'
   jq -e --arg instance "$INSTANCE" --arg host "$postgres_host" \
     --arg closed "${EXPECTED_EPOCH:-}" --arg next "$CLAIM_EPOCH" --arg uuid "$uuid" '
     .instance == $instance and .restoredHost == $host and
     (.referencesSha256 | strings | test("^[a-f0-9]{64}$")) and
-    (.sourceEpoch | strings | test($uuid)) and .sourceEpoch != $closed and .sourceEpoch != $next and
-    .closedEpoch == $closed and ($closed | test($uuid)) and
-    .journalsReconciled == true and .readinessReconciled == true and
+    (.sourceEpoch | strings | test($uuid)) and .sourceEpoch != $closed and
+    .closedEpoch == $closed and $next == $closed and ($closed | test($uuid)) and
+    (.journalsReconciled == true or .unavailableJournalsHeld == true) and .readinessReconciled == true and
     .sourceFenceClosed == true and .previousQueuesIsolated == true
   ' <<< "${RECOVERY_APPROVAL:?Protected restore attach evidence is required}" >/dev/null ||
     fail 'Recovery attach evidence does not match the isolated restore.'
 fi
 
+public_ingress=true
+[[ $postgres_mode != recovered || $command == restore-ingress ]] || public_ingress=false
+if [[ $command == restore-ingress ]]; then
+  [[ $postgres_mode == recovered && ${RESTORE_OPEN_INSTANCE:-} == "$INSTANCE" &&
+    ${RESTORE_OPEN_EPOCH:-} == "$CLAIM_EPOCH" ]] ||
+    fail 'External restore ingress requires the matching recovered print release from this workflow run.'
+fi
+
 apps=$(az containerapp list -g "$GROUP" --only-show-errors -o json)
 app_count=$(jq --arg name "$VELLUM_NAME" '[.[] | select(.name | IN($name+"-api",$name+"-agent",$name+"-worker"))] | length' <<< "$apps")
 stable=${STABLE_API_REVISION:-}
+if [[ $command == restore-ingress ]]; then
+  stable=$(jq -er --arg app "$VELLUM_NAME-api" --arg image "$IMAGE" '
+    .[] | select(.name == $app and any(.properties.template.containers[]; .image == $image)) |
+    .properties.latestReadyRevisionName | strings | select(length > 0)
+  ' <<< "$apps") || fail 'The verified API candidate is no longer ready.'
+fi
 if [[ $app_count == 0 ]]; then
   [[ -z $stable ]] || fail 'An empty target cannot have a stable API revision.'
 else
@@ -60,6 +74,7 @@ params=(
   "owner=$OWNER" "expiresOn=$EXPIRES" "imageDigest=$IMAGE_DIGEST"
   "registryServer=$SERVER"
   "postgresHost=$postgres_host"
+  "publicIngress=$public_ingress"
   "entraTenant=$AZURE_TENANT_ID" "entraAudience=$ENTRA_AUDIENCE"
   "claimEpoch=$CLAIM_EPOCH" "dbSecretVersions=$DB_SECRET_VERSIONS"
   "stableApiRevision=$stable" "apiCanaryPercent=0"
@@ -81,11 +96,12 @@ run_migration() {
 check_workload_edges() {
   local name="$VELLUM_NAME" state
   state=$(az containerapp list -g "$GROUP" --only-show-errors -o json)
-  jq -e --arg name "$name" '
+  jq -e --arg name "$name" --argjson external "$public_ingress" '
     any(.[]; .name == $name+"-worker" and .properties.configuration.ingress == null and
       .properties.template.scale.minReplicas == 1) and
-    any(.[]; .name == $name+"-agent" and .properties.configuration.ingress.clientCertificateMode == "require") and
-    any(.[]; .name == $name+"-api" and .properties.configuration.ingress.external == true)
+    any(.[]; .name == $name+"-agent" and .properties.configuration.ingress.clientCertificateMode == "require" and
+      .properties.configuration.ingress.external == $external) and
+    any(.[]; .name == $name+"-api" and .properties.configuration.ingress.external == $external)
   ' <<< "$state" >/dev/null || fail 'Observed ACA ingress or worker minimum does not match the contract. Printing stays closed.'
 }
 
@@ -107,6 +123,10 @@ case "$command" in
     template create application -o none
     check_workload_edges
     printf 'Installed %s with printing closed at %s. Stable API revision: %s\n' "$IMAGE" "$CLAIM_EPOCH" "${stable:-first deployment}"
+    ;;
+  restore-ingress)
+    template create application -o none
+    check_workload_edges
     ;;
   *) fail 'Unknown deployment phase.' ;;
 esac

@@ -5,12 +5,27 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 require_live_target
-: "${JOB_ID:?}" "${CLOSED_EPOCH:?}" "${PAYLOAD_DIGEST:?}" "${OPERATOR_ID:?}" "${JOURNAL_REF:?}" "${DB_SECRET_VERSION:?}"
+operation=${RECOVERY_OPERATION:?Set prepare-restore, hold-restored-job or recover-job}
+: "${CLOSED_EPOCH:?}" "${OPERATOR_ID:?}" "${JOURNAL_REF:?}" "${DB_SECRET_VERSION:?}"
 : "${RESTORE_SOURCE_EPOCH:?Record the fenced source epoch in the protected recovery environment}"
-[[ $JOB_ID =~ $uuid && $CLOSED_EPOCH =~ $uuid && $OPERATOR_ID =~ $uuid &&
+[[ $CLOSED_EPOCH =~ $uuid && $OPERATOR_ID =~ $uuid && $OPERATOR_ID != "$nil" &&
   $RESTORE_SOURCE_EPOCH =~ $uuid && $CLOSED_EPOCH != "$RESTORE_SOURCE_EPOCH" && $CLOSED_EPOCH != "$nil" &&
-  $PAYLOAD_DIGEST =~ ^[a-f0-9]{64}$ && $DB_SECRET_VERSION =~ ^[a-f0-9]{32}$ &&
+  $DB_SECRET_VERSION =~ ^[a-f0-9]{32}$ &&
   $JOURNAL_REF =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]] || fail 'Invalid explicit recovery arguments.'
+case "$operation" in
+  prepare-restore)
+    args=("$operation" "$CLOSED_EPOCH" "$OPERATOR_ID" "$JOURNAL_REF")
+    ;;
+  hold-restored-job)
+    [[ ${JOB_ID:-} =~ $uuid ]] || fail 'Specify the exact job to hold.'
+    args=("$operation" "$JOB_ID" "$CLOSED_EPOCH" "$OPERATOR_ID" "$JOURNAL_REF")
+    ;;
+  recover-job)
+    [[ ${JOB_ID:-} =~ $uuid && ${PAYLOAD_DIGEST:-} =~ ^[a-f0-9]{64}$ ]] || fail 'Specify the job and verified payload digest.'
+    args=("$operation" "$JOB_ID" "$CLOSED_EPOCH" "$PAYLOAD_DIGEST" "$OPERATOR_ID" "$JOURNAL_REF")
+    ;;
+  *) fail 'Unknown restore operation.' ;;
+esac
 [[ $(foundation_output postgresMode) == recovered &&
   $(az group show -n "$GROUP" --only-show-errors --query tags.recoveryOnly -o tsv) == true &&
   $(az containerapp list -g "$GROUP" --only-show-errors --query 'length(@)' -o tsv) == 0 ]] ||
@@ -32,10 +47,9 @@ override=$(mktemp)
 trap 'rm -f -- "$override"' EXIT
 az containerapp job show -g "$GROUP" -n "$VELLUM_NAME-recovery" \
   --query properties.template --only-show-errors -o json |
-  jq -e --arg image "$IMAGE" --arg job "$JOB_ID" --arg epoch "$CLOSED_EPOCH" \
-    --arg digest "$PAYLOAD_DIGEST" --arg operator "$OPERATOR_ID" --arg journal "$JOURNAL_REF" '
+  jq -e --arg image "$IMAGE" --argjson args "$(jq -cn --args '$ARGS.positional' "${args[@]}")" '
     select(.containers | length == 1 and .[0].name == "recovery" and .[0].image == $image and
       .[0].args == ["recover-job"]) |
-    .containers[0].args += [$job, $epoch, $digest, $operator, $journal]
+    .containers[0].args = $args
   ' > "$override" || fail 'Recovery job template does not match the signed service digest.'
 run_job "$VELLUM_NAME-recovery" 180 --yaml "$override"

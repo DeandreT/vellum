@@ -392,21 +392,17 @@ impl ObjectStyle {
                 .map_or(10.0, |(_, h)| h * inferred_module)
                 + caption_height;
         }
-        if explicit
-            && let Some(code) = &encoded
-            && let Err(error) = layout_barcode(
-                &self.name,
-                bounds(self.x, self.y, self.w, self.h)?,
-                style,
-                code,
-                Some(dpi),
-            )
-        {
-            let FormatError::Render { message, .. } = error else {
-                return Err(error);
-            };
-            builder.migration_blocker(REQUIRED_SYMBOL, &self.name, message);
-            return Ok(());
+        if explicit && let Some(code) = &encoded {
+            let bounds = bounds(self.x, self.y, self.w, self.h)?;
+            for target in [None, Some(dpi)] {
+                if let Err(error) = layout_barcode(&self.name, bounds, style, code, target) {
+                    let FormatError::Render { message, .. } = error else {
+                        return Err(error);
+                    };
+                    builder.migration_blocker(REQUIRED_SYMBOL, &self.name, message);
+                    return Ok(());
+                }
+            }
         }
         self.push(builder, Content::Barcode { value, style })
     }

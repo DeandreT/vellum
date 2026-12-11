@@ -270,6 +270,31 @@ fn explicit_literal_module_must_fit_and_strict_batch_reports_its_policy() {
     assert!(!refused.status.success());
     assert!(!dir.join("oversize.vellum").exists());
 
+    let physical = source
+        .replace(r#"<Field name="carton"/>"#, "00001234")
+        .replace(r#"field="carton"/>"#, r#"data="00001234"/>"#)
+        .replace(r#"module_width="0.5mm""#, r#"module_width="0.52mm""#);
+    // At 203 DPI, rounding down to four dots fits 76 mm, but the physical
+    // module width used by SVG and PDF requires 77.480 mm.
+    fs::write(
+        dir.join("vector-overflow.glabels"),
+        physical.replace(r#"w="78mm""#, r#"w="76mm""#),
+    )
+    .unwrap();
+    let refused = run(
+        dir,
+        &[
+            "import",
+            "vector-overflow.glabels",
+            "--strict",
+            "-o",
+            "vector-overflow.vellum",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("77.480 mm"));
+    assert!(!dir.join("vector-overflow.vellum").exists());
+
     let automatic = literal.replace(r#" module_width="0.5mm""#, "");
     fs::write(dir.join("automatic.glabels"), &automatic).unwrap();
     success(

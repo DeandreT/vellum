@@ -394,7 +394,9 @@ class Contract(CliTest):
             json.dumps({**entry, "carton_id": "CARTON-0056", "unmapped": [1]}),
             json.dumps({**entry, "carton_id": "CARTON-0057", "unmapped": None}),
             json.dumps({**entry, "carton_id": "CARTON-0058", "unmapped": 2**63}),
-            json.dumps(entry),
+            json.dumps({**entry, "carton_id": "CARTON-0059", "unmapped": 2**64}),
+            json.dumps({**entry, "carton_id": "CARTON-0060", "unmapped": -(2**63) - 1}),
+            json.dumps({**entry, "unmapped_decimal": 1.25, "unmapped_integer": -(2**63)}),
         ]
         output = self.run_cli(
             "submit-json-lines", "--mapping", LOOKUP_MAPPING, "-",
@@ -404,7 +406,8 @@ class Contract(CliTest):
             [r["status"] for r in output],
             ["submitted", "invalid_record", "invalid_record", "invalid_record",
              "invalid_record", "invalid_record", "invalid_record", "invalid_record",
-             "invalid_record", "invalid_record", "submitted"],
+             "invalid_record", "invalid_record", "invalid_record", "invalid_record",
+             "submitted"],
         )
         self.assertIn("item_id", output[1]["error"])
         self.assertIn("unique fields", output[2]["error"])

@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, de};
-use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::{BatchError, Client, ItemReport, Mapping, SourceValue};
 
@@ -43,7 +43,7 @@ pub fn submit_json_lines(
             Ok(JsonRecord(fields)) => {
                 batch.item(
                     ordinal,
-                    |name| fields.get(name).and_then(source_value),
+                    |name| fields.get(name).map(JsonScalar::as_source_value),
                     None,
                 )?;
             }
@@ -59,17 +59,41 @@ pub fn submit_json_lines(
     Ok(batch.all_admitted())
 }
 
-fn source_value(value: &Value) -> Option<SourceValue<'_>> {
-    match value {
-        Value::String(value) => Some(SourceValue::Text(value)),
-        Value::Number(value) if value.is_i64() => value.as_i64().map(SourceValue::Integer),
-        Value::Number(value) if value.is_f64() => value.as_f64().map(SourceValue::Decimal),
-        Value::Bool(value) => Some(SourceValue::Boolean(*value)),
-        _ => None,
+enum JsonScalar {
+    Text(String),
+    Integer(i64),
+    Decimal(f64),
+    Boolean(bool),
+}
+
+impl JsonScalar {
+    fn parse(raw: &RawValue) -> Option<Self> {
+        let text = raw.get();
+        match text.as_bytes().first().copied()? {
+            b'"' => serde_json::from_str(text).ok().map(Self::Text),
+            b't' | b'f' => serde_json::from_str(text).ok().map(Self::Boolean),
+            b'-' | b'0'..=b'9' if text.contains(['.', 'e', 'E']) => {
+                let value = text.parse::<f64>().ok()?;
+                value.is_finite().then_some(Self::Decimal(value))
+            }
+            // Read integer tokens directly: a JSON number deserializer can
+            // otherwise fall back to a rounded float outside the i64 range.
+            b'-' | b'0'..=b'9' => text.parse().ok().map(Self::Integer),
+            _ => None,
+        }
+    }
+
+    fn as_source_value(&self) -> SourceValue<'_> {
+        match self {
+            Self::Text(value) => SourceValue::Text(value),
+            Self::Integer(value) => SourceValue::Integer(*value),
+            Self::Decimal(value) => SourceValue::Decimal(*value),
+            Self::Boolean(value) => SourceValue::Boolean(*value),
+        }
     }
 }
 
-struct JsonRecord(BTreeMap<String, Value>);
+struct JsonRecord(BTreeMap<String, JsonScalar>);
 
 impl<'de> Deserialize<'de> for JsonRecord {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -84,10 +108,9 @@ impl<'de> Deserialize<'de> for JsonRecord {
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<JsonRecord, A::Error> {
                 let mut fields = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    if source_value(&value).is_none() {
-                        return Err(de::Error::custom("unsupported source field value"));
-                    }
+                while let Some((key, raw)) = map.next_entry::<String, &RawValue>()? {
+                    let value = JsonScalar::parse(raw)
+                        .ok_or_else(|| de::Error::custom("unsupported source field value"))?;
                     if fields.insert(key, value).is_some() {
                         return Err(de::Error::custom("duplicate source field"));
                     }

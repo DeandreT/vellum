@@ -73,9 +73,12 @@ def check(cli, examples, version, directory):
     run("compile", carton, "--data", "missing.json", "--format", "zpl",
         "--output", "missing.zpl", failure="sscc")
     require(not (directory / "missing.zpl").exists(), "Missing SSCC created output")
+    existing = directory / "existing.zpl"
+    sentinel = b"pre-existing output, not the reference label\n"
+    existing.write_bytes(sentinel)
     # The OS error text for an existing file varies by platform and locale.
-    run("compile", carton, *compiled, "--output", "carton.zpl", failure="")
-    require((directory / "carton.zpl").read_bytes() == zpl, "Existing output was overwritten")
+    run("compile", carton, *compiled, "--output", existing.name, failure="")
+    require(existing.read_bytes() == sentinel, "Existing output was overwritten")
     return receipt
 
 

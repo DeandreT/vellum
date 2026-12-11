@@ -1,0 +1,63 @@
+//! Safe access to a named Windows spooler queue.
+#![cfg(windows)]
+
+use std::{error::Error, fmt, io, num::NonZeroU32};
+
+#[allow(unsafe_code)]
+mod winspool;
+
+#[derive(Debug)]
+pub enum RawError {
+    NotSubmitted(io::Error),
+    DeliveryUnknown {
+        job_id: Option<NonZeroU32>,
+        source: io::Error,
+    },
+}
+
+impl fmt::Display for RawError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSubmitted(error) => write!(f, "could not open RAW submission: {error}"),
+            Self::DeliveryUnknown { source, .. } => {
+                write!(f, "Windows RAW handoff may be incomplete: {source}")
+            }
+        }
+    }
+}
+
+impl Error for RawError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::NotSubmitted(source) | Self::DeliveryUnknown { source, .. } => Some(source),
+        }
+    }
+}
+
+/// Submit exactly one nonempty printer-ready document in RAW mode.
+///
+/// Success is a Windows spooler job ID. The result does not establish device
+/// delivery or physical output. A possibly partial submission is never resent.
+pub fn submit_raw(queue: &str, title: &str, bytes: &[u8]) -> Result<NonZeroU32, RawError> {
+    winspool::submit_raw(queue, title, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rejects_invalid_arguments_before_opening_a_queue() {
+        use super::{RawError, submit_raw};
+
+        for (queue, title, payload) in [
+            ("", "fixture", b"label".as_slice()),
+            ("fixture\0other", "fixture", b"label".as_slice()),
+            ("fixture", "title\0other", b"label".as_slice()),
+            ("fixture", "title", b"".as_slice()),
+        ] {
+            assert!(matches!(
+                submit_raw(queue, title, payload),
+                Err(RawError::NotSubmitted(error)) if error.kind() == std::io::ErrorKind::InvalidInput
+            ));
+        }
+    }
+}

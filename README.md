@@ -121,6 +121,15 @@ before output. The new
 stock and built-in text can reopen in a normal Vellum package; keep the
 source and conversion report for font and stock provenance.
 
+In either Studio's import drawer, select an optional local import-mapping
+JSON with `fields`, `fonts`, `stock`, or `assets`. The first three use the
+same data as `--field-map`, `--font-map`, and `--stock-map`. The `assets`
+object maps exact SVG references to standard base64 PNG bytes, without a
+`data:` prefix. For a single image, enter the exact SVG reference shown in the
+diagnostic and select a local replacement PNG directly. A drawing or mapping
+value cannot open a path or fetch a URL.
+Import errors are shown in the drawer and leave the existing draft intact.
+
 For an external merge with supported text and barcode fields, pass
 `--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every
 referenced merge field (use an identity mapping to keep its name), then pass

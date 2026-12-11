@@ -528,11 +528,72 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
     }
 }
 
+#[derive(Clone, Copy)]
+struct ImportFile {
+    file: RwSignal<Option<LocalFile>>,
+    generation: RwSignal<u64>,
+    loading: RwSignal<bool>,
+    selected: RwSignal<bool>,
+    error: Status,
+}
+
+impl ImportFile {
+    fn new() -> Self {
+        Self {
+            file: RwSignal::new(None),
+            generation: RwSignal::new(0),
+            loading: RwSignal::new(false),
+            selected: RwSignal::new(false),
+            error: RwSignal::new(None),
+        }
+    }
+
+    fn blocked(self) -> bool {
+        self.loading.get() || self.selected.get() && self.file.with(Option::is_none)
+    }
+
+    fn control(
+        self,
+        label: &'static str,
+        accept: &'static str,
+        clear: &'static str,
+    ) -> impl IntoView {
+        let node = NodeRef::<leptos::html::Input>::new();
+        view! {
+            <label><span>{label}</span>
+                <input type="file" node_ref=node accept=accept on:change=move |event| {
+                    let input = event_target::<HtmlInputElement>(&event);
+                    let file = input.files().and_then(|files| files.get(0));
+                    self.selected.set(file.is_some());
+                    self.error.set(None);
+                    read_file(file, self.file, self.generation, self.loading, self.error);
+                } />
+            </label>
+            <Show when=move || self.selected.get()>
+                <button type="button" on:click=move |_| {
+                    if let Some(input) = node.get() {
+                        input.set_value("");
+                    }
+                    self.selected.set(false);
+                    self.error.set(None);
+                    read_file(None, self.file, self.generation, self.loading, self.error);
+                }>{clear}</button>
+            </Show>
+            <Show when=move || self.error.with(Option::is_some)>
+                <p class="import-error" role="status">{move || self.error.get()}</p>
+            </Show>
+        }
+    }
+}
+
 fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
     let pending = RwSignal::new(None::<LocalFile>);
     let pending_id = RwSignal::new(0_u64);
     let fallback = RwSignal::new(None::<LocalFile>);
     let fallback_id = RwSignal::new(0_u64);
+    let mapping = ImportFile::new();
+    let png = ImportFile::new();
+    let png_reference = RwSignal::new(String::new());
     let pending_loading = RwSignal::new(false);
     let fallback_loading = RwSignal::new(false);
     let tokens = RwSignal::new(String::new());
@@ -541,8 +602,21 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
             if let Some(file) = file {
                 let fallback =
                     fallback.with_untracked(|file| file.as_ref().map(|f| f.bytes.clone()));
-                mutate(studio, status, |s| {
-                    s.import(&file.name, &file.bytes, &tokens.get_untracked(), fallback)
+                let reference = png_reference.get_untracked();
+                mapping.file.with_untracked(|mapping| {
+                    png.file.with_untracked(|png| {
+                        mutate(studio, status, |s| {
+                            s.import_with_mappings(
+                                &file.name,
+                                &file.bytes,
+                                &tokens.get_untracked(),
+                                fallback,
+                                mapping.as_ref().map(|file| file.bytes.as_slice()),
+                                png.as_ref()
+                                    .map(|file| (reference.as_str(), file.bytes.as_slice())),
+                            )
+                        });
+                    });
                 });
             }
         });
@@ -575,7 +649,14 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                         read_file(input.files().and_then(|files| files.get(0)), fallback, fallback_id, fallback_loading, status);
                     } />
                 </label>
-                <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get() || fallback_loading.get()
+                {mapping.control("Import mapping · optional JSON", ".json,application/json", "Clear mapping")}
+                <label><span>"Linked SVG image reference"</span>
+                    <input type="text" placeholder="Exact reference from the diagnostic"
+                        on:input=move |event| png_reference.set(event_target_value(&event)) />
+                </label>
+                {png.control("Replacement PNG · optional local file", ".png,image/png", "Clear PNG")}
+                <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get()
+                    || fallback_loading.get() || mapping.blocked() || png.blocked()
                     on:click=submit>{move || if studio.with(|s| s.imported_source().is_some()) {
                         "Replace imported draft"
                     } else { "Import into draft" }}</button>

@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, path::Path};
 
 use formats::{
-    CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
+    CompileOptions, Compiled, Diagnostic, FormatError, ImportMappings, ImportOptions, InputFormat,
+    OutputFormat,
 };
 use ir::{
     Content, Dpi, Element, Expr, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
@@ -211,6 +212,8 @@ pub enum StudioError {
     Format(#[from] FormatError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Invalid import mapping JSON: {0}")]
+    MappingJson(serde_json::Error),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,17 +397,47 @@ impl Studio {
         tokens: &str,
         fallback: Option<Vec<u8>>,
     ) -> Result<(), StudioError> {
+        self.import_with_mappings(name, bytes, tokens, fallback, None, None)
+    }
+
+    pub fn import_with_mappings(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        tokens: &str,
+        fallback: Option<Vec<u8>>,
+        mapping_json: Option<&[u8]>,
+        png: Option<(&str, &[u8])>,
+    ) -> Result<(), StudioError> {
         let path = Path::new(name);
-        if bytes.len() > formats::MAX_INPUT_BYTES {
+        if bytes.len() > formats::MAX_INPUT_BYTES
+            || mapping_json.is_some_and(|mapping| mapping.len() > formats::MAX_INPUT_BYTES)
+        {
             return Err(FormatError::InputTooLarge.into());
         }
+        let mappings: ImportMappings = mapping_json
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(StudioError::MappingJson)?
+            .unwrap_or_default();
         let package = path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("vpack"));
         let next = if package {
             let package: RevisionPackage = serde_json::from_slice(bytes)?;
-            Editor::new(package.verify()?)?
+            if png.is_some() {
+                return Err(StudioError::Input {
+                    field: "A linked PNG".into(),
+                    expected: "the original SVG layout",
+                });
+            }
+            let template = package.verify()?;
+            if mapping_json.is_some() {
+                Editor::from_import(mappings.import_template(template)?)?
+            } else {
+                Editor::new(template)?
+            }
         } else {
             let format = InputFormat::from_path(path)?;
             if format == InputFormat::Btw {
@@ -416,7 +449,7 @@ impl Studio {
                 nicelabel_fallback: fallback,
                 ..Default::default()
             };
-            Editor::from_import(formats::import(format, bytes, &options)?)?
+            Editor::from_import(mappings.import(format, bytes, &options, png)?)?
         };
         let name = path
             .file_name()

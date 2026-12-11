@@ -61,6 +61,17 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   logistics AIs and supported measure AIs. Check digits, field lengths,
   characters, calendar dates and non-predefined-length separators are checked.
   This is an application-identifier subset, with errors for unrecognized AIs.
+- GS1 DataMatrix (`gs1_data_matrix`) is a distinct ECC200 trade-item symbol.
+  Its profile requires GTIN `(01)` and supports lot `(10)`, production date
+  `(11)`, packaging date `(13)`, best-before `(15)`, expiry `(17)` and serial
+  `(21)`. The encoder preserves the supplied AI order and text, emits leading
+  FNC1 and inserts ASCII GS after non-predefined fields when another field
+  follows. The shared renderer reserves a one-module quiet zone and sends
+  exact modules as a monochrome graphic for thermal formats. Plain `data_matrix`
+  retains its existing meaning; older readers may reject the new variant.
+  The [trade-item fixture](examples/gs1-datamatrix.vellum) has an independent
+  PNG and ZPL-graphic decode check: with ZXingReader 3.2 on `PATH`, run
+  `cargo test --locked -p cli --test gs1_datamatrix -- --include-ignored`.
 
 - GS1 Digital Link QR (`gs1_digital_link_qr`) accepts a bounded
   [uncompressed Digital Link URI](https://ref.gs1.org/standards/digital-link/uri-syntax/1.7.0):

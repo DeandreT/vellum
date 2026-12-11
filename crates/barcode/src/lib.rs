@@ -78,7 +78,7 @@ impl Modules {
 pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
     match symbology {
         Symbology::Qr | Symbology::Gs1DigitalLinkQr => [4; 4],
-        Symbology::DataMatrix => [1; 4],
+        Symbology::DataMatrix | Symbology::Gs1DataMatrix => [1; 4],
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
         Symbology::Upca => [0, 9, 0, 9],
@@ -115,11 +115,17 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
             }
             (size as usize, size as usize, bits, hri)
         }
-        Symbology::DataMatrix => {
-            let matrix = DataMatrixBuilder::new()
-                .with_macros(false)
-                .encode_str(data)
-                .map_err(|_| invalid("unencodable text or capacity exceeded"))?;
+        Symbology::DataMatrix | Symbology::Gs1DataMatrix => {
+            let builder = DataMatrixBuilder::new().with_macros(false);
+            let matrix = if symbology == Symbology::Gs1DataMatrix {
+                let gs1 = Gs1Data::parse_hri(data)?;
+                gs1.validate_datamatrix()?;
+                // The leading FNC1 marks GS1; ASCII GS delimits non-predefined fields.
+                builder.with_fnc1_start(true).encode(gs1.wire().as_bytes())
+            } else {
+                builder.encode_str(data)
+            }
+            .map_err(|_| invalid("unencodable text or capacity exceeded"))?;
             let image = matrix.bitmap();
             (
                 image.width(),

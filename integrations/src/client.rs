@@ -128,40 +128,10 @@ pub struct Client {
 
 impl Client {
     pub fn new(url: &str, token: &str) -> Result<Self, ClientError> {
-        let uri: Uri = url.parse().map_err(|_| ClientError::Url)?;
-        let is_loopback = uri
-            .host()
-            .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        let https = uri.scheme_str() == Some("https");
-        let unsafe_url = uri
-            .authority()
-            .is_none_or(|value| value.as_str().contains('@'))
-            || uri.query().is_some()
-            || url.contains('#');
-        if unsafe_url || !(https || uri.scheme_str() == Some("http") && is_loopback) {
-            return Err(ClientError::Url);
-        }
-        if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
-            return Err(ClientError::Token);
-        }
-        let mut token =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| ClientError::Token)?;
-        token.set_sensitive(true);
-        let config = Agent::config_builder()
-            .https_only(https)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(10)));
-        let config = if is_loopback {
-            config.proxy(None)
-        } else {
-            config
-        };
         Ok(Self {
             base: url.trim_end_matches('/').to_owned(),
-            token,
-            agent: config.build().new_agent(),
+            token: bearer_header(token).ok_or(ClientError::Token)?,
+            agent: http_agent(url, false, Duration::from_secs(10)).ok_or(ClientError::Url)?,
         })
     }
 
@@ -233,6 +203,43 @@ impl Client {
             attempts,
         })
     }
+}
+
+pub(crate) fn http_agent(url: &str, allow_query: bool, timeout: Duration) -> Option<Agent> {
+    let uri: Uri = url.parse().ok()?;
+    let is_loopback = uri
+        .host()
+        .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+        .is_some_and(|ip| ip.is_loopback());
+    let https = uri.scheme_str() == Some("https");
+    let unsafe_url = uri
+        .authority()
+        .is_none_or(|value| value.as_str().contains('@'))
+        || (!allow_query && uri.query().is_some())
+        || url.contains('#');
+    if unsafe_url || !(https || uri.scheme_str() == Some("http") && is_loopback) {
+        return None;
+    }
+    let config = Agent::config_builder()
+        .https_only(https)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout));
+    let config = if is_loopback {
+        config.proxy(None)
+    } else {
+        config
+    };
+    Some(config.build().new_agent())
+}
+
+pub(crate) fn bearer_header(token: &str) -> Option<HeaderValue> {
+    if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return None;
+    }
+    let mut value = HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+    value.set_sensitive(true);
+    Some(value)
 }
 
 fn response_json<T: DeserializeOwned>(response: &mut Response<Body>) -> Result<T, ClientError> {

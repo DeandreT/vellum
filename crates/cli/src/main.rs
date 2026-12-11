@@ -1,7 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod migration;
+mod rfid;
+
 use std::{
-    collections::BTreeMap,
     error::Error,
     fs::File,
     io::{self, Read, Write},
@@ -12,12 +14,13 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use formats::{
-    CompileOptions, Diagnostic, ImportOptions, InputFormat, MAX_INPUT_BYTES, OutputFormat, Severity,
-};
+use formats::{CompileOptions, Diagnostic, MAX_INPUT_BYTES, OutputFormat};
 use ir::{Dpi, Record, RevisionPackage, Template};
+use migration::{ImportBatch, Source};
 use serde_json::json;
 use spooler::{PrintError, PrintJob, RAW_PORT, Tcp9100, Transport};
+
+mod managed;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -37,6 +40,9 @@ enum Command {
     /// Show an editable label, its bindings, and any import diagnostics.
     Inspect {
         input: PathBuf,
+        /// Include a migration report without creating an output file.
+        #[arg(long)]
+        report: bool,
         #[command(flatten)]
         source: Source,
     },
@@ -47,9 +53,14 @@ enum Command {
         output: PathBuf,
         #[arg(long)]
         strict: bool,
+        /// Include a migration report on successful conversion.
+        #[arg(long)]
+        report: bool,
         #[command(flatten)]
         source: Source,
     },
+    /// Convert multiple labels and report each result without overwriting any files.
+    ImportBatch(ImportBatch),
     /// Render a `.vellum` or `.vpack` with a typed JSON data record.
     Compile {
         input: PathBuf,
@@ -66,33 +77,24 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Preview a payload receipt, or send raw printer commands over TCP.
+    /// Preview compiled output or send it to a local print destination.
     Print {
         input: PathBuf,
         #[arg(short, long, default_value = "zpl")]
         format: Target,
-        #[arg(long, conflicts_with = "tcp", required_unless_present = "tcp")]
+        #[arg(long, conflicts_with_all = ["tcp", "route"], required_unless_present_any = ["tcp", "route"])]
         dry_run: bool,
-        #[arg(long, value_name = "HOST[:PORT]")]
+        #[arg(long, value_name = "HOST[:PORT]", conflicts_with = "route")]
         tcp: Option<String>,
+        #[command(flatten)]
+        managed: managed::LocalPrint,
         #[command(flatten)]
         render: Render,
     },
-}
-
-#[derive(Args)]
-struct Source {
-    #[arg(long, default_value_t = 203)]
-    dpi: u16,
-    /// JSON object mapping exact capture tokens to variable names.
-    #[arg(long)]
-    token_map: Option<PathBuf>,
-    /// PDF page to import (one-based).
-    #[arg(long, default_value_t = 1)]
-    pdf_page: u32,
-    /// Zebra Print-to-File capture accompanying a NiceLabel layout.
-    #[arg(long)]
-    nicelabel_fallback: Option<PathBuf>,
+    /// Manage a durable local print journal and run an outbound site agent.
+    Agent(managed::Agent),
+    /// Prepare an offline RFID payload from a bound label.
+    Rfid(rfid::Rfid),
 }
 
 #[derive(Args)]
@@ -130,30 +132,6 @@ impl From<Target> for OutputFormat {
     }
 }
 
-impl Source {
-    fn import(&self, path: &Path) -> Result<formats::Imported> {
-        let format = InputFormat::from_path(path)?;
-        // Refusal is extension-based; never inspect proprietary BarTender bytes.
-        let input = if format == InputFormat::Btw {
-            Vec::new()
-        } else {
-            read(path)?
-        };
-        let options = ImportOptions {
-            dpi: Dpi::try_from(self.dpi)?,
-            tokens: self
-                .token_map
-                .as_deref()
-                .map(json_file::<BTreeMap<String, String>>)
-                .transpose()?
-                .unwrap_or_default(),
-            pdf_page: self.pdf_page,
-            nicelabel_fallback: self.nicelabel_fallback.as_deref().map(read).transpose()?,
-        };
-        Ok(formats::import(format, &input, &options)?)
-    }
-}
-
 impl Render {
     fn compile(&self, path: &Path, format: Target) -> Result<formats::Compiled> {
         let template = load_template(path)?;
@@ -187,37 +165,19 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Inspect { input, source } if !is_package(&input) => {
-            let imported = source.import(&input)?;
-            stdout(&json!({ "template": imported.template, "diagnostics": imported.diagnostics }))
-        }
-        Command::Inspect { input, .. } => {
-            let package = json_file::<RevisionPackage>(&input)?;
-            let template = package.verify()?;
-            stdout(&json!({ "manifest": package.manifest(), "template": template }))
-        }
+        Command::Inspect {
+            input,
+            report,
+            source,
+        } => migration::inspect(&input, &source, report),
         Command::Import {
             input,
             output,
             strict,
+            report,
             source,
-        } => {
-            let imported = source.import(&input)?;
-            diagnostics(&imported.diagnostics)?;
-            if strict
-                && imported
-                    .diagnostics
-                    .iter()
-                    .any(|item| item.severity == Severity::Unsupported)
-            {
-                return Err(io::Error::other("strict import refused unsupported features").into());
-            }
-            let bytes = imported.template.canonical_json()?;
-            save(&output, &bytes)?;
-            stdout(
-                &json!({ "path": output, "bytes": bytes.len(), "sha256": ir::Sha256Digest::of(&bytes) }),
-            )
-        }
+        } => migration::convert(&input, &output, &source, strict, report),
+        Command::ImportBatch(args) => args.run(),
         Command::Compile {
             input,
             output,
@@ -240,11 +200,15 @@ fn run(command: Command) -> Result<()> {
             input,
             format,
             tcp,
+            managed,
             render,
             ..
         } => {
             let compiled = render.compile(&input, format)?;
             diagnostics(&compiled.diagnostics)?;
+            if managed.route.is_some() {
+                return managed.submit(&compiled);
+            }
             let job = PrintJob::new(&compiled)?;
             if let Some(target) = tcp {
                 if !compiled.format.is_thermal() {
@@ -264,6 +228,8 @@ fn run(command: Command) -> Result<()> {
                 )
             }
         }
+        Command::Agent(agent) => agent.run(),
+        Command::Rfid(rfid) => rfid.run(),
     }
 }
 

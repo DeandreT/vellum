@@ -1,6 +1,9 @@
 use barcode::{Modules, encode};
 use expr::Bindings;
-use ir::{Align, Content, Dpi, Element, Record, Rotation, Symbology, Template, TextStyle};
+use ir::{
+    Align, BarcodeStyle, Bounds, Content, Dpi, Element, Record, Rotation, Symbology, Template,
+    TextStyle,
+};
 
 use crate::{Diagnostic, FormatError, OutputFormat};
 
@@ -202,109 +205,116 @@ impl Item<'_> {
                 "missing barcode style",
             ));
         };
-        let mut module = style.module.mm();
-        if let Some(dpi) = dpi {
-            let dots = style.module.dots(dpi);
-            if dots < 1 {
-                return Err(FormatError::render(
-                    &self.element.id,
-                    "barcode module is smaller than one target dot",
-                ));
-            }
-            module = 25.4 * f64::from(dots) / f64::from(dpi.get());
-        }
-        let [qt, qr, qb, ql] = modules.quiet();
-        let [top, right, bottom, left] = [qt, qr, qb, ql].map(|n| n as f64 * module);
-        let bounds = self.element.bounds;
-        let width = modules.width() as f64 * module + left + right;
-        let linear = modules.height() == 1;
-        let hri_size = if style.human_readable { 2.5 } else { 0.0 };
-        let hri_space = hri_size * 1.3;
-        let bearer = if style.symbology == Symbology::Itf14 {
-            module * 4.0
-        } else {
-            0.0
-        };
-        let bar_height = if linear {
-            bounds.height.mm() - hri_space - 2.0 * bearer
-        } else {
-            module
-        };
-        let height = if linear {
-            bounds.height.mm()
-        } else {
-            modules.height() as f64 * module + top + bottom + hri_space
-        };
-        // A stored module and its enclosing bounds are independently rounded.
-        // Account for up to half a nanometre per module plus the bound itself.
-        let longest_axis = (modules.width() + ql + qr).max(modules.height() + qt + qb);
-        let slack = (longest_axis as f64 + 1.0) * 0.000_000_5 + f64::EPSILON;
-        if width > bounds.width.mm() + slack
-            || height > bounds.height.mm() + slack
-            || bar_height <= 0.0
-        {
+        layout_barcode(&self.element.id, self.element.bounds, *style, modules, dpi)
+    }
+}
+
+pub(crate) fn layout_barcode<'a>(
+    location: &str,
+    bounds: Bounds,
+    style: BarcodeStyle,
+    modules: &'a Modules,
+    dpi: Option<Dpi>,
+) -> Result<BarcodeLayout<'a>, FormatError> {
+    let mut module = style.module.mm();
+    if let Some(dpi) = dpi {
+        let dots = style.module.dots(dpi);
+        if dots < 1 {
             return Err(FormatError::render(
-                &self.element.id,
-                format!(
-                    "barcode and quiet zones require at least {width:.3} mm width and enough room for bars/caption at the selected module size"
-                ),
+                location,
+                "barcode module is smaller than one target dot",
             ));
         }
-        let mut black: Vec<_> = modules
-            .dark_runs()
-            .map(|run| Rect {
-                x: left + run.x as f64 * module,
-                y: top + run.y as f64 * module + bearer,
-                w: run.width as f64 * module,
-                h: bar_height,
-            })
-            .collect();
-        if bearer > 0.0 {
-            let w = width - left - right;
-            black.extend([
-                Rect {
-                    x: left,
-                    y: 0.0,
-                    w,
-                    h: bearer,
-                },
-                Rect {
-                    x: left,
-                    y: bearer + bar_height,
-                    w,
-                    h: bearer,
-                },
-            ]);
-        }
-        let caption = if style.human_readable {
-            let value = modules.human_readable();
-            let text_width = estimate_width(value, hri_size);
-            if text_width > bounds.width.mm() {
-                return Err(FormatError::render(
-                    &self.element.id,
-                    "barcode caption would exceed its bounds",
-                ));
-            }
-            Some((
-                value,
-                ((width - text_width) / 2.0).max(0.0),
-                height - 0.3,
-                hri_size,
-            ))
-        } else {
-            None
-        };
-        Ok(BarcodeLayout {
-            black,
-            mask: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: width,
-                h: height,
-            },
-            caption,
-        })
+        module = 25.4 * f64::from(dots) / f64::from(dpi.get());
     }
+    let [qt, qr, qb, ql] = modules.quiet();
+    let [top, right, bottom, left] = [qt, qr, qb, ql].map(|n| n as f64 * module);
+    let width = modules.width() as f64 * module + left + right;
+    let linear = modules.height() == 1;
+    let hri_size = if style.human_readable { 2.5 } else { 0.0 };
+    let hri_space = hri_size * 1.3;
+    let bearer = if style.symbology == Symbology::Itf14 {
+        module * 4.0
+    } else {
+        0.0
+    };
+    let bar_height = if linear {
+        bounds.height.mm() - hri_space - 2.0 * bearer
+    } else {
+        module
+    };
+    let height = if linear {
+        bounds.height.mm()
+    } else {
+        modules.height() as f64 * module + top + bottom + hri_space
+    };
+    // A stored module and its enclosing bounds are independently rounded.
+    // Account for up to half a nanometre per module plus the bound itself.
+    let longest_axis = (modules.width() + ql + qr).max(modules.height() + qt + qb);
+    let slack = (longest_axis as f64 + 1.0) * 0.000_000_5 + f64::EPSILON;
+    if width > bounds.width.mm() + slack || height > bounds.height.mm() + slack || bar_height <= 0.0
+    {
+        return Err(FormatError::render(
+            location,
+            format!(
+                "barcode and quiet zones require at least {width:.3} mm width and enough room for bars/caption at the selected module size"
+            ),
+        ));
+    }
+    let mut black: Vec<_> = modules
+        .dark_runs()
+        .map(|run| Rect {
+            x: left + run.x as f64 * module,
+            y: top + run.y as f64 * module + bearer,
+            w: run.width as f64 * module,
+            h: bar_height,
+        })
+        .collect();
+    if bearer > 0.0 {
+        let w = width - left - right;
+        black.extend([
+            Rect {
+                x: left,
+                y: 0.0,
+                w,
+                h: bearer,
+            },
+            Rect {
+                x: left,
+                y: bearer + bar_height,
+                w,
+                h: bearer,
+            },
+        ]);
+    }
+    let caption = if style.human_readable {
+        let value = modules.human_readable();
+        let text_width = estimate_width(value, hri_size);
+        if text_width > bounds.width.mm() {
+            return Err(FormatError::render(
+                location,
+                "barcode caption would exceed its bounds",
+            ));
+        }
+        Some((
+            value,
+            ((width - text_width) / 2.0).max(0.0),
+            height - 0.3,
+            hri_size,
+        ))
+    } else {
+        None
+    };
+    Ok(BarcodeLayout {
+        black,
+        mask: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        },
+        caption,
+    })
 }
 
 pub(crate) fn estimate_width(text: &str, size: f64) -> f64 {

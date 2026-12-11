@@ -30,6 +30,9 @@ test -s "$temp/site/studio/THIRD-PARTY-NOTICES/trunk-LICENSE-MIT"
   if grep -Fq '(PILOT.md)' README.md; then
     docs+=(PILOT.md)
   fi
+  if grep -Fq '(PRINTING.md)' README.md; then
+    docs+=(PRINTING.md)
+  fi
   for doc in "${docs[@]}"; do
     if [[ ! -s $doc ]]; then
       printf 'Missing README link target: %s\n' "$doc" >&2

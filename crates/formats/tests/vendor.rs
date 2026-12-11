@@ -222,6 +222,29 @@ fn nicelabel_reads_standard_objects_and_switches_to_requested_capture() {
 }
 
 #[test]
+fn counter_migration_does_not_use_the_saved_start_as_live_state() {
+    let source = r#"<LabelDefinition><Label name="Serial carton"><Size Width="101600" Height="152400"/>
+        <Variables><Variable name="LOT-SEQ" type="integer" IncrementType="1"
+            InitialValue="0001" NextValue="0043"/></Variables>
+        <Objects><Barcode name="Serial" x="12700" y="48000" w="78000" h="21000"
+            symbology="Code39" variable="LOT-SEQ"/></Objects>
+    </Label></LabelDefinition>"#;
+    let bytes = zip(&[("label.xml", source)]);
+    let doc = import(InputFormat::Nicelabel, &bytes, &ImportOptions::default()).unwrap();
+    assert_eq!(doc.template.variables["LOT-SEQ"].default, None);
+    assert!(
+        doc.require_resolved()
+            .unwrap_err()
+            .to_string()
+            .contains("live-state")
+    );
+    let mapped = doc
+        .map_fields(&[("LOT-SEQ".into(), "lot_serial".into())].into())
+        .unwrap();
+    assert!(mapped.require_resolved().is_err());
+}
+
+#[test]
 fn xml_external_entities_are_not_read_and_archive_layout_must_be_present() {
     let bad = br#"<!DOCTYPE DesktopLabel [<!ENTITY ref SYSTEM "file:///etc/passwd">]><DesktopLabel>&ref;</DesktopLabel>"#;
     let options = ImportOptions::default();

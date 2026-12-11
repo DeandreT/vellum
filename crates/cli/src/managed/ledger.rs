@@ -14,6 +14,15 @@ const MAGIC: &[u8] = b"VellumCapture\0\x01";
 pub(super) const HEADER_LEN: u64 = (MAGIC.len() + 16) as u64;
 pub(super) const TAG_LEN: u64 = 64;
 
+pub(super) fn check_payload_size(bytes: usize) -> io::Result<()> {
+    if !(1..=formats::MAX_INPUT_BYTES).contains(&bytes) {
+        return Err(io::Error::other(
+            "prepared print payload must be nonempty and at most 64 MiB",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Pair {
     pub id: Uuid,
@@ -45,8 +54,29 @@ impl Pair {
         Ok(self.open(false)?.metadata()?.len())
     }
 
-    pub fn append(&self, entry: &Entry, expected_offset: u64, bytes: &[u8]) -> io::Result<u64> {
-        let mut file = self.open(true)?;
+    pub fn open_writer(&self) -> io::Result<File> {
+        self.open(true)
+    }
+
+    pub fn sync_interrupted_tail(&self, committed_end: u64) -> io::Result<u64> {
+        let len = self.len()?;
+        if len <= committed_end {
+            return Ok(len);
+        }
+        // Recovery may see bytes that the previous process never flushed.
+        let file = self.open_writer()?;
+        let len = file.metadata()?.len();
+        file.sync_all()?;
+        Ok(len)
+    }
+
+    pub fn append(
+        &self,
+        mut file: &File,
+        entry: &Entry,
+        expected_offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<u64> {
         let offset = file.seek(SeekFrom::End(0))?;
         if offset != expected_offset {
             return Err(io::Error::other(
@@ -62,14 +92,12 @@ impl Pair {
 
     pub fn read(&self, entry: &Entry, ledger_id: Uuid, offset: u64) -> io::Result<Vec<u8>> {
         let payload = &entry.payload;
-        if ledger_id != self.id
-            || offset < HEADER_LEN
-            || !(1..=formats::MAX_INPUT_BYTES).contains(&payload.bytes)
-        {
+        if ledger_id != self.id || offset < HEADER_LEN {
             return Err(io::Error::other(
                 "capture range does not belong to this prepared ledger",
             ));
         }
+        check_payload_size(payload.bytes)?;
         let mut file = self.open(false)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut tag = [0; TAG_LEN as usize];

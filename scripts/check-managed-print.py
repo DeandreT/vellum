@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from contextlib import contextmanager
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -467,13 +468,35 @@ def export_capture(vellum, journal, job_id, expected):
         assert result.returncode == 0 and result.stdout == expected, result.stderr
 
 
+@contextmanager
+def shared_ledger(ledger):
+    import fcntl  # Prepared writes are currently supported only on Unix.
+
+    with ledger.open("rb") as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+
+
 def prepared_site_replay(vellum, directory, payload):
     path = directory / "prepared-site"
-    with SiteFixture(payload, drop_receipt=True) as fixture:
+    with SiteFixture(payload, drop_claim=True, drop_receipt=True) as fixture:
         run, status, journal, _ = commands(
             vellum, path, fixture, {"type": "capture_ledger"}, prepared=True,
         )
         ledger = path / "capture.bin"
+        initial_journal, initial_ledger = journal.read_bytes(), ledger.read_bytes()
+        with shared_ledger(ledger):
+            invoke(run, ok=False)
+        assert not fixture.claim_keys and not fixture.payload_reads and not fixture.receipts
+        assert journal.read_bytes() == initial_journal and ledger.read_bytes() == initial_ledger
+
+        invoke(run, ok=False)  # Claim response lost; retry must be the same key.
+        pending_claim = journal.read_bytes()
+        with shared_ledger(ledger):
+            invoke(run, ok=False)
+        assert len(fixture.claim_keys) == 1 and not fixture.payload_reads and not fixture.receipts
+        assert journal.read_bytes() == pending_claim and ledger.read_bytes() == initial_ledger
+
         invoke(run, ok=False)  # Durable capture and receipt; ACK was lost.
         original = ledger.read_bytes()
         evidence = invoke(status)["outcome"]["evidence"]
@@ -486,10 +509,13 @@ def prepared_site_replay(vellum, directory, payload):
         export_capture(vellum, journal, JOB, None)
         assert fixture.receipts == [{"outcome": "captured"}]
         ledger.write_bytes(original)
-        invoke(run)  # Replay the same captured receipt.
+        with shared_ledger(ledger):
+            export_capture(vellum, journal, JOB, payload)
+            invoke(run)  # Replay the captured receipt without append access.
         invoke(run)  # Already acknowledged; no grant to send.
         assert ledger.read_bytes() == original
         assert fixture.payload_reads == 1
+        assert len(fixture.claim_keys) == 3 and fixture.claim_keys[0] == fixture.claim_keys[1]
         assert fixture.receipts == [{"outcome": "captured"}] * 2
 
 
@@ -503,18 +529,27 @@ def prepared_site_interrupted(vellum, directory, payload):
         invoke(run, ok=False)
         assert not fixture.receipts
         ledger = path / "capture.bin"
-        synced_append = ledger.read_bytes()
-        assert synced_append.endswith(payload)
+        full_append = ledger.read_bytes()
+        assert full_append.endswith(payload)
         lines = journal.read_bytes().splitlines(keepends=True)
         assert json.loads(lines[-1])["event"] == "finished"
-        journal.write_bytes(b"".join(lines[:-1]) + lines[-1][:12])
+        started = b"".join(lines[:-1])
+        partial_append = full_append[:-len(payload) // 2]
+        journal.write_bytes(started)
+        ledger.write_bytes(partial_append)
         assert invoke(status)["outcome"] is None
         fixture.refuse_receipts = False
+        with shared_ledger(ledger):
+            invoke(run, ok=False)
+        assert not fixture.receipts and invoke(status)["outcome"] is None
+        assert journal.read_bytes() == started and ledger.read_bytes() == partial_append
         invoke(run)
-        assert ledger.read_bytes() == synced_append
+        assert ledger.read_bytes() == partial_append
         assert fixture.payload_reads == 1 and len(fixture.claim_keys) == 1
         assert fixture.receipts == [{"outcome": "uncertain"}]
         assert invoke(status)["outcome"]["status"] == "uncertain"
+        finished = json.loads(journal.read_bytes().splitlines()[-2])
+        assert finished["event"] == "finished" and finished["ledger_end"] == len(partial_append)
         export_capture(vellum, journal, JOB, None)
 
 

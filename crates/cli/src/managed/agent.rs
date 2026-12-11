@@ -243,6 +243,7 @@ fn step(
     }
 
     let routes: Routes = json_file(routes_path)?;
+    journal.preflight_handoff()?;
     let claim_key = match journal.claim_key {
         Some(key) => key,
         None => {

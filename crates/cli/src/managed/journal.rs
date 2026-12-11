@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     Destination, Disposition, Entry, Evidence, Outcome, Payload, Reconciliation,
-    ledger::{HEADER_LEN, Pair, TAG_LEN},
+    ledger::{HEADER_LEN, Pair, TAG_LEN, check_payload_size},
     routes::sync_directory,
 };
 use crate::Result;
@@ -75,6 +75,7 @@ pub(super) struct Journal {
     file: File,
     scope: Option<Scope>,
     pub prepared: Option<Pair>,
+    ledger_writer: Option<File>,
     ledger_end: u64,
     prepared_job: Option<String>,
     pub claim_key: Option<Uuid>,
@@ -234,6 +235,7 @@ impl Journal {
             file,
             scope: None,
             prepared: None,
+            ledger_writer: None,
             ledger_end: HEADER_LEN,
             prepared_job: None,
             claim_key: None,
@@ -279,17 +281,36 @@ impl Journal {
             .ok_or_else(|| io::Error::other("capture ledger requires a prepared journal"))
     }
 
-    pub fn ledger_end(&self) -> u64 {
-        self.ledger_end
+    pub fn preflight_handoff(&mut self) -> Result<()> {
+        if let Some(pair) = &self.prepared
+            && self.ledger_writer.is_none()
+        {
+            let writer = pair.open_writer()?;
+            if writer.metadata()?.len() != self.ledger_end {
+                return Err(io::Error::other(
+                    "prepared capture ledger changed before possible handoff",
+                )
+                .into());
+            }
+            // Hold the pair's writer lock through the claim and handoff.
+            self.ledger_writer = Some(writer);
+        }
+        Ok(())
+    }
+
+    pub fn append_prepared(&self, entry: &Entry, bytes: &[u8]) -> Result<u64> {
+        let writer = self
+            .ledger_writer
+            .as_ref()
+            .ok_or_else(|| io::Error::other("prepared ledger is not open for writing"))?;
+        Ok(self.pair()?.append(writer, entry, self.ledger_end, bytes)?)
     }
 
     fn ledger_limit(&self, entry: &Entry) -> io::Result<u64> {
         // Queue handoffs commit a fixed attempt marker. A capture also stores
         // its exact payload before the journal can refer to its location.
         let bytes = if matches!(entry.destination, Destination::CaptureLedger) {
-            if !(1..=formats::MAX_INPUT_BYTES).contains(&entry.payload.bytes) {
-                return Err(io::Error::other("invalid prepared capture payload size"));
-            }
+            check_payload_size(entry.payload.bytes)?;
             entry.payload.bytes as u64
         } else {
             0
@@ -318,12 +339,19 @@ impl Journal {
     }
 
     pub fn finish(&mut self, job_id: &str, outcome: Outcome) -> Result<()> {
-        let ledger_end = self.prepared.as_ref().map(Pair::len).transpose()?;
+        let ledger_end = match (&self.prepared, &self.ledger_writer) {
+            // Normal submission has already flushed the marker (and any capture).
+            (Some(_), Some(writer)) => Some(writer.metadata()?.len()),
+            (Some(pair), None) => Some(pair.sync_interrupted_tail(self.ledger_end)?),
+            (None, _) => None,
+        };
         self.append(Event::Finished {
             job_id: job_id.to_owned(),
             outcome,
             ledger_end,
-        })
+        })?;
+        self.ledger_writer = None;
+        Ok(())
     }
 
     fn apply(&mut self, Record { unix_ms, event }: Record) -> Result<()> {

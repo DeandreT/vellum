@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use self::journal::{Event, Journal, Scope};
+use self::ledger::check_payload_size;
 use self::routes::{Destination, Profile};
 use crate::{Result, json_file, stdout};
 
@@ -48,6 +49,9 @@ impl LocalPrint {
                 "invalid job ID: use 1–64 ASCII letters, digits, '.', '_' or '-'",
             )
             .into());
+        }
+        if self.prepared {
+            check_payload_size(compiled.bytes.len())?;
         }
         let mut journal = Journal::local(path, self.prepared)?;
         let payload = Payload::from(compiled);
@@ -109,12 +113,14 @@ fn submit(
     profile.check(compiled)?;
     if matches!(profile.destination, Destination::CaptureLedger) {
         journal.pair()?;
+        check_payload_size(compiled.bytes.len())?;
     }
     if journal.prepared.is_some() && matches!(profile.destination, Destination::CaptureFile { .. })
     {
         return Err(io::Error::other("prepared capture must use capture_ledger").into());
     }
     let job = spooler::PrintJob::new(compiled)?;
+    journal.preflight_handoff()?;
     journal.append(Event::Started {
         job_id: job_id.to_owned(),
         route: route.to_owned(),
@@ -131,17 +137,16 @@ fn submit(
             } else {
                 &[]
             };
-            match pair.append(entry, journal.ledger_end(), bytes) {
-                Ok(offset) if capture => Outcome::Submitted {
+            let offset = journal.append_prepared(entry, bytes)?;
+            if capture {
+                Outcome::Submitted {
                     evidence: Evidence::CaptureLedger {
                         ledger_id: pair.id,
                         offset,
                     },
-                },
-                Ok(_) => profile.destination.submit(entry, compiled, &job),
-                Err(error) => Outcome::Uncertain {
-                    detail: error.to_string(),
-                },
+                }
+            } else {
+                profile.destination.submit(entry, compiled, &job)
             }
         }
         None => profile.destination.submit(entry, compiled, &job),
@@ -209,4 +214,47 @@ enum Disposition {
     ConfirmedOutput,
     ConfirmedNoOutput,
     Unresolved,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn oversized_local_prepared_print_leaves_both_files_untouched() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let journal = directory.path().join("journal.jsonl");
+        let ledger = directory.path().join("capture.bin");
+        let routes = directory.path().join("routes.json");
+        fs::write(&journal, [])?;
+        fs::write(&ledger, [])?;
+        fs::write(
+            &routes,
+            r#"{"capture":{"format":"zpl","destination":{"type":"capture_ledger"}}}"#,
+        )?;
+        drop(Journal::prepare(&journal, &ledger, Scope::Local)?);
+        let history = fs::read(&journal)?;
+        let ledger_header = fs::read(&ledger)?;
+        let bytes = vec![b'A'; formats::MAX_INPUT_BYTES + 1];
+        let compiled = Compiled {
+            format: OutputFormat::Zpl,
+            sha256: Sha256Digest::of(&bytes),
+            bytes,
+            diagnostics: Vec::new(),
+        };
+        let print = LocalPrint {
+            route: Some("capture".into()),
+            routes: Some(routes),
+            journal: Some(journal.clone()),
+            prepared: true,
+            job_id: Some("oversized".into()),
+        };
+        let error = print.submit(&compiled).unwrap_err();
+        assert!(error.to_string().contains("at most 64 MiB"));
+        assert_eq!(fs::read(journal)?, history);
+        assert_eq!(fs::read(ledger)?, ledger_header);
+        Ok(())
+    }
 }

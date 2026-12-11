@@ -141,6 +141,7 @@ pub enum Symbology {
     Upca,
     Qr,
     DataMatrix,
+    Gs1DataMatrix,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

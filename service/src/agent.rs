@@ -94,7 +94,7 @@ async fn claim(State(app): State<App>, headers: HeaderMap) -> Result<Response, A
                 .execute(&mut *tx)
                 .await?;
             let grant = sqlx::query_scalar::<_, bool>(
-                "SELECT enabled AND epoch = $1 FROM print_grants WHERE singleton",
+                "SELECT enabled AND NOT restoring AND epoch = $1 FROM print_grants WHERE singleton",
             )
             .bind(epoch)
             .fetch_optional(&mut *tx)
@@ -109,6 +109,7 @@ async fn claim(State(app): State<App>, headers: HeaderMap) -> Result<Response, A
                  WHERE j.tenant_id = $1 AND j.site_id = $2 AND p.agent_id = $3 AND j.ready_at IS NOT NULL
                    AND g.enabled
                    AND NOT EXISTS (SELECT 1 FROM attempts WHERE job_id = j.id)
+                   AND NOT EXISTS (SELECT 1 FROM restore_job_holds WHERE job_id = j.id)
                  ORDER BY j.created_at, j.id LIMIT 1",
             )
             .bind(agent.tenant)

@@ -18,9 +18,9 @@ async fn main() -> Result<()> {
     init_http_tls();
     tracing_subscriber::fmt().json().finish().try_init()?;
     let mut args = env::args().skip(1);
-    let mode = args
-        .next()
-        .context("expected api, agent, worker, migrate or recover-job")?;
+    let mode = args.next().context(
+        "expected api, agent, worker, migrate, prepare-restore, hold-restored-job or recover-job",
+    )?;
     let recovery = if mode == "recover-job" {
         let usage = "expected recover-job JOB_UUID CLOSED_EPOCH_UUID PAYLOAD_SHA256 OPERATOR_UUID EVIDENCE_REF";
         let options = VerifiedPending {
@@ -48,6 +48,24 @@ async fn main() -> Result<()> {
     let db = database::connect(&env::var("DATABASE_URL")?, !local, db_identity).await?;
     if mode == "migrate" {
         MIGRATIONS.run(&db).await?;
+        return Ok(());
+    }
+    if mode == "prepare-restore" || mode == "hold-restored-job" {
+        let usage = "expected prepare-restore EPOCH OPERATOR EVIDENCE_REF or hold-restored-job JOB EPOCH OPERATOR JOURNAL_REF";
+        let job: Option<Uuid> = if mode == "hold-restored-job" {
+            Some(args.next().context(usage)?.parse()?)
+        } else {
+            None
+        };
+        let epoch = args.next().context(usage)?.parse()?;
+        let operator = args.next().context(usage)?.parse()?;
+        let reference = args.next().context(usage)?;
+        ensure!(args.next().is_none(), "{usage}");
+        if let Some(job) = job {
+            recovery::record_handoff(&db, job, epoch, operator, &reference).await?;
+        } else {
+            recovery::prepare(&db, epoch, operator, &reference).await?;
+        }
         return Ok(());
     }
     let identity = if local {
@@ -119,7 +137,7 @@ async fn main() -> Result<()> {
             .with_graceful_shutdown(shutdown())
             .await?;
         }
-        _ => bail!("expected api, agent, worker, migrate or recover-job"),
+        _ => bail!("unknown service process"),
     }
     Ok(())
 }

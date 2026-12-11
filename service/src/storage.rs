@@ -22,9 +22,12 @@ use uuid::Uuid;
 pub const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_CONTENT: usize = 2 * 1024 * 1024;
 
+#[allow(
+    deprecated,
+    reason = "the service explicitly uses Rustls's ring provider"
+)]
 pub fn init_http_tls() {
-    // Install Rustls's selected provider before the SDK and reqwest use it.
-    let _ = rustls::ClientConfig::builder();
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 #[derive(Clone)]
@@ -102,8 +105,10 @@ impl Storage {
     pub async fn read(&self, name: &str, digest: &Sha256Digest) -> Result<Bytes> {
         let blob = self.blobs.blob_client(name);
         tokio::time::timeout(STORAGE_TIMEOUT, async {
-            let mut options = BlobClientDownloadOptions::default();
-            options.range = Some(HttpRange::new(0, MAX_CONTENT as u64 + 1));
+            let options = BlobClientDownloadOptions {
+                range: Some(HttpRange::new(0, MAX_CONTENT as u64 + 1)),
+                ..Default::default()
+            };
             let download = blob.download(Some(options)).await?;
             ensure!(
                 download
@@ -123,11 +128,17 @@ impl Storage {
         .await?
     }
 
+    #[allow(
+        clippy::field_reassign_with_default,
+        reason = "QueueMessage is non-exhaustive"
+    )]
     pub async fn enqueue(&self, job_id: Uuid) -> Result<()> {
         let mut message = QueueMessage::default();
         message.message_text = Some(job_id.to_string());
-        let mut options = QueueClientSendMessageOptions::default();
-        options.message_time_to_live = Some(-1);
+        let options = QueueClientSendMessageOptions {
+            message_time_to_live: Some(-1),
+            ..Default::default()
+        };
         tokio::time::timeout(
             STORAGE_TIMEOUT,
             self.queue.send_message(message.try_into()?, Some(options)),

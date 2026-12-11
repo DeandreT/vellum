@@ -27,6 +27,9 @@ use vellum_service::{
     worker,
 };
 
+#[path = "carton/restore.rs"]
+mod restore;
+
 const CARTON_SHA256: &str = "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2";
 const TENANT: &str = "10000000-0000-4000-8000-000000000001";
 const OTHER_TENANT: &str = "10000000-0000-4000-8000-000000000002";
@@ -417,8 +420,10 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     assert_eq!(first, replay);
     assert_eq!(first["sha256"], package_digest.as_str());
     let revision = Storage::object_name(TENANT.parse().unwrap(), "revision", &package_digest);
-    let mut stale = BlobClientDownloadOptions::default();
-    stale.if_match = Some("\"wrong-etag\"".into());
+    let stale = BlobClientDownloadOptions {
+        if_match: Some("\"wrong-etag\"".into()),
+        ..Default::default()
+    };
     assert_eq!(
         storage
             .blobs
@@ -831,140 +836,27 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     .await;
     set_printer_assignment(&db, true).await;
 
-    // Snapshot the sent outbox before the worker's readiness commit. Lose the
-    // queue message while leaving Floci's blobs intact. No agent has the
-    // restore fixture route, so the pending job cannot have left this service.
-    let mut restore_request = request.clone();
-    restore_request["printer_id"] = json!("carton-restore");
-    let pending = json_value(
-        app.request(
-            Method::POST,
-            &submit,
+    restore::verify(
+        app,
+        restore::Fixture {
+            storage: &storage,
+            worker: &worker_db,
+            database_url: &database_url,
+            api_url: &api_url,
+            worker_url: &worker_url,
+            identities: &identities,
             operator,
-            Some(Uuid::new_v4()),
-            Some(&restore_request),
-        )
-        .await,
-        StatusCode::CREATED,
+            peer,
+            jobs_path: &submit,
+            request: &request,
+            captured: &job,
+            captured_key: job_key,
+            uncertain_job: unknown_job,
+        },
     )
     .await;
-    let pending = pending["job_id"].as_str().unwrap();
-    assert!(worker::dispatch(&worker_db, &storage).await.unwrap());
-    run_postgres_tool(&[
-        "pg_dump",
-        "-U",
-        "postgres",
-        "-Fc",
-        "-f",
-        "/tmp/vellum-fixture.dump",
-        "vellum",
-    ])
-    .await;
-    let message = worker::receive(&storage, 30).await.unwrap().pop().unwrap();
-    worker::consume(&worker_db, &storage, message)
-        .await
-        .unwrap();
-    assert!(worker::receive(&storage, 1).await.unwrap().is_empty());
-
-    run_postgres_tool(&["createdb", "-U", "postgres", "vellum_restore_fixture"]).await;
-    run_postgres_tool(&[
-        "pg_restore",
-        "-U",
-        "postgres",
-        "-d",
-        "vellum_restore_fixture",
-        "/tmp/vellum-fixture.dump",
-    ])
-    .await;
-    let mut restore_url = reqwest::Url::parse(&database_url).unwrap();
-    restore_url.set_path("/vellum_restore_fixture");
-    let restored = database::connect(restore_url.as_str(), false, None)
-        .await
-        .unwrap();
-    grants(&restored, NEXT_EPOCH, RESTORE_EPOCH, false).await;
-    let state: (bool, bool) = sqlx::query_as(
-        "SELECT o.sent_at IS NOT NULL, j.ready_at IS NULL FROM jobs j JOIN outbox o ON o.job_id = j.id WHERE j.id = $1",
-    )
-    .bind(pending.parse::<Uuid>().unwrap())
-    .fetch_one(&restored).await.unwrap();
-    assert_eq!(state, (true, true));
-    let recovery_password = Uuid::new_v4().to_string();
-    sqlx::raw_sql(&format!(
-        "CREATE ROLE fixture_recovery LOGIN PASSWORD '{recovery_password}'; GRANT vellum_recovery TO fixture_recovery;",
-    ))
-    .execute(&restored).await.unwrap();
-    restore_url.set_username("fixture_recovery").unwrap();
-    restore_url.set_password(Some(&recovery_password)).unwrap();
-    let recover = async |job: &str, epoch: &str, hash: &str| {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_vellum-service"));
-        command
-            .args([
-                "recover-job",
-                job,
-                epoch,
-                hash,
-                OPERATOR_ID,
-                "fixture/journals-reconciled",
-            ])
-            .env("DATABASE_URL", restore_url.as_str())
-            .kill_on_drop(true);
-        tokio::time::timeout(Duration::from_secs(30), command.output())
-            .await
-            .unwrap()
-            .unwrap()
-    };
-    for job in [job["job_id"].as_str().unwrap(), unknown_job] {
-        assert!(
-            !recover(job, RESTORE_EPOCH, CARTON_SHA256)
-                .await
-                .status
-                .success()
-        );
-    }
-    assert!(
-        !recover(pending, NEXT_EPOCH, CARTON_SHA256)
-            .await
-            .status
-            .success()
-    );
-    let wrong_digest = Sha256Digest::of(b"wrong output");
-    assert!(
-        !recover(pending, RESTORE_EPOCH, wrong_digest.as_str())
-            .await
-            .status
-            .success()
-    );
-    let recovered = recover(pending, RESTORE_EPOCH, CARTON_SHA256).await;
-    assert!(
-        recovered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recovered.stderr)
-    );
-    assert!(
-        !recover(pending, RESTORE_EPOCH, CARTON_SHA256)
-            .await
-            .status
-            .success()
-    );
-    let completion: (Uuid, String, bool) = sqlx::query_as(
-        "SELECT r.job_id, r.evidence_ref, (j.ready_at IS NOT NULL)
-         FROM restore_recoveries r JOIN jobs j ON j.id = r.job_id WHERE r.epoch = $1",
-    )
-    .bind(RESTORE_EPOCH.parse::<Uuid>().unwrap())
-    .fetch_one(&restored)
-    .await
-    .unwrap();
-    assert_eq!(
-        completion,
-        (
-            pending.parse().unwrap(),
-            "fixture/journals-reconciled".into(),
-            true
-        )
-    );
-    assert!(worker::receive(&storage, 1).await.unwrap().is_empty());
-
     if let Some(hook) = env::var_os("VELLUM_FIXTURE_HOOK") {
+        let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
         let _worker = Process(
             Command::new(env!("CARGO_BIN_EXE_vellum-service"))
                 .arg("worker")

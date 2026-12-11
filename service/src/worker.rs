@@ -42,9 +42,11 @@ pub async fn dispatch(db: &PgPool, storage: &Storage) -> Result<bool> {
 }
 
 pub async fn receive(storage: &Storage, visibility_seconds: i32) -> Result<Vec<ReceivedMessage>> {
-    let mut options = QueueClientReceiveMessagesOptions::default();
-    options.number_of_messages = Some(8);
-    options.visibility_timeout = Some(visibility_seconds);
+    let options = QueueClientReceiveMessagesOptions {
+        number_of_messages: Some(8),
+        visibility_timeout: Some(visibility_seconds),
+        ..Default::default()
+    };
     tokio::time::timeout(STORAGE_TIMEOUT, async {
         let response = storage.queue.receive_messages(Some(options)).await?;
         Ok(response.into_model()?.items.unwrap_or_default())

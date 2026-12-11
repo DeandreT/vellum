@@ -80,8 +80,9 @@ revision automatically.
 `GET /v1/tenants/{tenant_id}/jobs/{job_id}` (`Jobs.Operate`) returns `job_id`,
 `revision_id`, `site_id`, `printer_id`, `content_sha256`, `content_length`, and
 `state`. States are `pending`, `ready`, `held`, `captured`, `accepted`,
-`uncertain`, and `queue_failed`. `held` is an unresolved claim. Neither held nor
-uncertain output may be printed again automatically.
+`uncertain`, and `queue_failed`. `held` is an unresolved claim or an unverified
+restored job. Neither held nor uncertain output may be printed again
+automatically.
 
 ### Claim and receipt
 
@@ -190,12 +191,27 @@ the closed expected epoch to a fresh UUID matching the new agent revision, then
 enable it. Put both fields in the same update. Old replicas cannot grant new
 attempts once the epoch changes.
 
-During a restore, keep operator submission, workers and agent ingress disabled,
-then set a fresh, **closed** grant epoch on the isolated restored database.
-Reconcile surviving agent journals against the restore point, including any
-attempts absent from the snapshot. A queue message can be gone even though the
-restored database shows an outbox send and no readiness commit. For each such
-job whose journal reconciliation rules out any grant or possible output, run:
+During a restore, keep ingress, operator submissions and workers disconnected
+until the isolated target has a fresh epoch with `enabled=false` and
+`restoring=true`, set under the same advisory lock. The service also blocks new
+submissions and new grants while `restoring=true`. Record the reviewed snapshot:
+
+```sh
+vellum-service prepare-restore "$closed_epoch" "$operator_id" "$snapshot_evidence"
+```
+
+Preparation writes `restore_epochs` and holds every restored job without a
+database attempt. A row may have been ready before a handoff that appears only
+in an agent journal after the restore point. Preserve that witness without
+inventing an attempt or receipt:
+
+```sh
+vellum-service hold-restored-job "$job_id" "$closed_epoch" "$operator_id" "$journal_reference"
+```
+
+Jobs without journal coverage remain held. Reconcile journals including
+attempts absent from the snapshot. For each held job whose evidence rules out
+any grant or possible output, run:
 
 ```sh
 vellum-service recover-job "$job_id" "$closed_epoch" "$reviewed_payload_sha256" \
@@ -207,10 +223,14 @@ to the reviewed evidence. Run from the private restore environment with the
 `vellum_recovery` database role and Blob Reader identity. The command uses the
 same database and storage settings as the service. It verifies the expected
 closed epoch, job state, revision digest, and exact payload digest and length.
-It commits readiness and a `restore_recoveries` record with the evidence
-reference and database principal. It neither sends a queue message nor creates
-an attempt. Jobs with any possible output remain held for reconciliation.
+It clears that hold and commits a `restore_recoveries` record with the evidence
+reference and database principal. If an outbox send survived but readiness did
+not, it repairs the readiness marker without a new send. A job with an unsent
+outbox keeps its normal dispatch path. Jobs with any possible output remain
+held across worker readiness and future epochs.
 
-Before reopening, require the resulting recovery records and journal
-reconciliation as deployment evidence. Never use queue replay or an older
+Before reopening, require the exact epoch's preparation record and verify that
+every outstanding job has a database attempt, a persistent hold, or a
+clearance for that epoch. Use the same lock to set `enabled=true` and
+`restoring=false` for the expected epoch. Never use queue replay or an older
 snapshot as authority that a label was not handed off.

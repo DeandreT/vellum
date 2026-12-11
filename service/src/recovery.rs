@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use ir::Sha256Digest;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{api::audit, storage::Storage};
@@ -13,14 +13,7 @@ pub struct VerifiedPending {
     pub evidence_ref: String,
 }
 
-pub async fn make_ready(db: &PgPool, storage: &Storage, recovery: VerifiedPending) -> Result<()> {
-    let VerifiedPending {
-        job_id,
-        closed_epoch,
-        expected_payload,
-        operator,
-        evidence_ref,
-    } = recovery;
+fn evidence(closed_epoch: Uuid, operator: Uuid, evidence_ref: &str) -> Result<&str> {
     ensure!(
         !closed_epoch.is_nil() && !operator.is_nil(),
         "expected identified epoch and operator"
@@ -30,30 +23,130 @@ pub async fn make_ready(db: &PgPool, storage: &Storage, recovery: VerifiedPendin
         !evidence_ref.is_empty() && evidence_ref.chars().count() <= 200,
         "expected journal reconciliation evidence reference"
     );
+    Ok(evidence_ref)
+}
+
+async fn closed_restore(db: &PgPool, closed_epoch: Uuid) -> Result<Transaction<'static, Postgres>> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(48173905)")
         .execute(&mut *tx)
         .await?;
-    let fenced: Option<bool> =
-        sqlx::query_scalar("SELECT NOT enabled AND epoch = $1 FROM print_grants WHERE singleton")
-            .bind(closed_epoch)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let fenced: Option<bool> = sqlx::query_scalar(
+        "SELECT restoring AND NOT enabled AND epoch = $1 FROM print_grants WHERE singleton",
+    )
+    .bind(closed_epoch)
+    .fetch_optional(&mut *tx)
+    .await?;
     ensure!(
         fenced == Some(true),
-        "restore requires the expected closed epoch"
+        "restore requires the expected closed restore epoch"
     );
+    Ok(tx)
+}
 
-    let (tenant, site, payload, length, revision): (Uuid, Uuid, String, i64, String) =
+pub async fn prepare(
+    db: &PgPool,
+    closed_epoch: Uuid,
+    operator: Uuid,
+    evidence_ref: &str,
+) -> Result<()> {
+    let evidence_ref = evidence(closed_epoch, operator, evidence_ref)?;
+    let mut tx = closed_restore(db, closed_epoch).await?;
+    let inserted = sqlx::query(
+        "INSERT INTO restore_epochs (epoch, operator_id, evidence_ref) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(closed_epoch)
+    .bind(operator)
+    .bind(evidence_ref)
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        let prior: (Uuid, String) =
+            sqlx::query_as("SELECT operator_id, evidence_ref FROM restore_epochs WHERE epoch = $1")
+                .bind(closed_epoch)
+                .fetch_one(&mut *tx)
+                .await?;
+        ensure!(
+            prior == (operator, evidence_ref.to_owned()),
+            "restore epoch was already prepared"
+        );
+    } else {
+        // A restored no-attempt row says nothing about handoffs after the
+        // snapshot. Fence every such job, including ready and unsent ones.
+        sqlx::query(
+            "INSERT INTO restore_job_holds (job_id, epoch)
+             SELECT j.id, $1 FROM jobs j WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE job_id = j.id)
+             ON CONFLICT (job_id) DO UPDATE SET epoch = EXCLUDED.epoch
+             WHERE restore_job_holds.journal_ref IS NULL",
+        )
+        .bind(closed_epoch)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn record_handoff(
+    db: &PgPool,
+    job_id: Uuid,
+    closed_epoch: Uuid,
+    operator: Uuid,
+    journal_ref: &str,
+) -> Result<()> {
+    let journal_ref = evidence(closed_epoch, operator, journal_ref)?;
+    let mut tx = closed_restore(db, closed_epoch).await?;
+    let changed = sqlx::query(
+        "UPDATE restore_job_holds SET journal_ref = $3, journal_operator_id = $4, journal_recorded_at = now()
+         WHERE job_id = $1 AND epoch = $2 AND journal_ref IS NULL",
+    )
+    .bind(job_id)
+    .bind(closed_epoch)
+    .bind(journal_ref)
+    .bind(operator)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        let prior: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+            "SELECT journal_operator_id, journal_ref FROM restore_job_holds WHERE job_id = $1 AND epoch = $2",
+        )
+        .bind(job_id)
+        .bind(closed_epoch)
+        .fetch_optional(&mut *tx)
+        .await?;
+        ensure!(
+            prior == Some((Some(operator), Some(journal_ref.into()))),
+            "no matching unverified hold for this epoch"
+        );
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn make_ready(db: &PgPool, storage: &Storage, recovery: VerifiedPending) -> Result<()> {
+    let VerifiedPending {
+        job_id,
+        closed_epoch,
+        expected_payload,
+        operator,
+        evidence_ref,
+    } = recovery;
+    let evidence_ref = evidence(closed_epoch, operator, &evidence_ref)?;
+    let mut tx = closed_restore(db, closed_epoch).await?;
+
+    let (tenant, site, payload, length, revision, sent): (Uuid, Uuid, String, i64, String, bool) =
         sqlx::query_as(
-            "SELECT j.tenant_id, j.site_id, j.content_sha256, j.content_length, r.sha256
-         FROM jobs j JOIN outbox o ON o.job_id = j.id
-         JOIN revisions r ON (r.tenant_id, r.id) = (j.tenant_id, j.revision_id)
-         WHERE j.id = $1 AND j.ready_at IS NULL AND o.sent_at IS NOT NULL AND o.failed_at IS NULL
+            "SELECT j.tenant_id, j.site_id, j.content_sha256, j.content_length, r.sha256, o.sent_at IS NOT NULL
+          FROM jobs j JOIN outbox o ON o.job_id = j.id
+          JOIN revisions r ON (r.tenant_id, r.id) = (j.tenant_id, j.revision_id)
+          JOIN restore_job_holds h ON h.job_id = j.id
+          WHERE j.id = $1 AND h.epoch = $2 AND h.journal_ref IS NULL AND o.failed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM attempts WHERE job_id = j.id)
          FOR UPDATE OF j",
         )
         .bind(job_id)
+        .bind(closed_epoch)
         .fetch_optional(&mut *tx)
         .await?
         .context("job is not eligible for pending restore recovery")?;
@@ -71,9 +164,15 @@ pub async fn make_ready(db: &PgPool, storage: &Storage, recovery: VerifiedPendin
         "restored payload length differs"
     );
 
-    // Recovery repairs only readiness. It sends no queue message and cannot
-    // widen the approved list or create an attempt.
-    sqlx::query("UPDATE jobs SET ready_at = now() WHERE id = $1")
+    // The original outbox still dispatches any job that was never sent.
+    // Recovery sends no queue message and cannot create an attempt.
+    if sent {
+        sqlx::query("UPDATE jobs SET ready_at = COALESCE(ready_at, now()) WHERE id = $1")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM restore_job_holds WHERE job_id = $1")
         .bind(job_id)
         .execute(&mut *tx)
         .await?;

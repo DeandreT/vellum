@@ -66,7 +66,8 @@ CREATE TABLE agent_certificates (
 CREATE TABLE print_grants (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     epoch uuid NOT NULL,
-    enabled boolean NOT NULL DEFAULT false
+    enabled boolean NOT NULL DEFAULT false,
+    restoring boolean NOT NULL DEFAULT false
 );
 INSERT INTO print_grants (epoch) VALUES ('00000000-0000-0000-0000-000000000000');
 
@@ -149,13 +150,30 @@ CREATE TABLE receipts (
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE restore_recoveries (
+CREATE TABLE restore_epochs (
+    epoch uuid PRIMARY KEY,
+    operator_id uuid NOT NULL,
+    evidence_ref text NOT NULL CHECK (char_length(evidence_ref) BETWEEN 1 AND 200),
+    database_principal name NOT NULL DEFAULT session_user,
+    prepared_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE restore_job_holds (
     job_id uuid PRIMARY KEY REFERENCES jobs,
-    epoch uuid NOT NULL,
+    epoch uuid NOT NULL REFERENCES restore_epochs,
+    journal_ref text CHECK (char_length(journal_ref) BETWEEN 1 AND 200),
+    journal_operator_id uuid,
+    journal_recorded_at timestamptz
+);
+
+CREATE TABLE restore_recoveries (
+    job_id uuid NOT NULL REFERENCES jobs,
+    epoch uuid NOT NULL REFERENCES restore_epochs,
     operator_id uuid NOT NULL,
     database_principal name NOT NULL DEFAULT session_user,
     evidence_ref text NOT NULL CHECK (char_length(evidence_ref) BETWEEN 1 AND 200),
-    recovered_at timestamptz NOT NULL DEFAULT now()
+    recovered_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (job_id, epoch)
 );
 
 CREATE TABLE audit (

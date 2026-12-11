@@ -311,6 +311,16 @@ async fn submit(
             Err(ApiError::Conflict)
         };
     }
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
+        .execute(&mut *tx)
+        .await?;
+    let accepting: Option<bool> =
+        sqlx::query_scalar("SELECT NOT restoring FROM print_grants WHERE singleton")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if accepting != Some(true) {
+        return Err(ApiError::Unavailable);
+    }
     let revision_sha: String =
         sqlx::query_scalar("SELECT sha256 FROM revisions WHERE tenant_id = $1 AND id = $2")
             .bind(tenant)
@@ -410,7 +420,8 @@ async fn job_status(
     let status = sqlx::query_as(
         "SELECT j.id AS job_id, j.revision_id, j.site_id, j.printer_id, j.content_sha256, j.content_length,
             CASE WHEN r.outcome IS NOT NULL THEN r.outcome
-                 WHEN a.id IS NOT NULL THEN 'held'
+                 WHEN a.id IS NOT NULL OR EXISTS
+                      (SELECT 1 FROM restore_job_holds WHERE job_id = j.id) THEN 'held'
                  WHEN j.ready_at IS NOT NULL THEN 'ready'
                  WHEN outbox.failed_at IS NOT NULL THEN 'queue_failed'
                  ELSE 'pending' END AS state

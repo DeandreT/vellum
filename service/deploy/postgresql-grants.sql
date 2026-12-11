@@ -19,6 +19,8 @@ END
 $roles$;
 GRANT USAGE ON SCHEMA public TO vellum_api, vellum_agent, vellum_worker;
 GRANT SELECT ON memberships, site_operators, printers, revisions, jobs, outbox, attempts, receipts TO vellum_api;
+GRANT SELECT (job_id) ON restore_job_holds TO vellum_api, vellum_agent;
+GRANT SELECT (singleton, restoring) ON print_grants TO vellum_api;
 GRANT INSERT ON revisions, jobs, outbox, audit TO vellum_api;
 GRANT SELECT ON agents, agent_printers, agent_certificates, print_grants, jobs, attempts, claim_requests, receipts TO vellum_agent;
 GRANT INSERT ON attempts, claim_requests, receipts, audit TO vellum_agent;
@@ -28,6 +30,9 @@ GRANT UPDATE (failures, due_at, sent_at, failed_at) ON outbox TO vellum_worker;
 GRANT INSERT ON failed_messages TO vellum_worker;
 GRANT USAGE ON SCHEMA public TO vellum_recovery;
 GRANT SELECT ON print_grants, jobs, outbox, attempts, revisions TO vellum_recovery;
+GRANT SELECT, INSERT ON restore_epochs TO vellum_recovery;
+GRANT SELECT, INSERT, DELETE ON restore_job_holds TO vellum_recovery;
+GRANT UPDATE (epoch, journal_ref, journal_operator_id, journal_recorded_at) ON restore_job_holds TO vellum_recovery;
 GRANT UPDATE (ready_at) ON jobs TO vellum_recovery;
 GRANT INSERT ON restore_recoveries, audit TO vellum_recovery;
 COMMIT;

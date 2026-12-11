@@ -2175,11 +2175,15 @@ dependencies = [
  "lopdf",
  "png 0.18.1",
  "roxmltree 0.21.2",
+ "rustybuzz 0.20.1",
  "serde",
  "serde_json",
  "svgtypes 0.16.2",
  "thiserror 2.0.21",
  "tiny-skia",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-segmentation",
  "zip",
 ]
 
@@ -3241,6 +3245,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 name = "ir"
 version = "1.0.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "sha2 0.10.9",

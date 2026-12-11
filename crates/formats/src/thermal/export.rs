@@ -162,6 +162,7 @@ fn emit_native(
                 _ => return Ok(None),
             };
         }
+        Resolved::ShapedText(..) => return Ok(None),
         Resolved::Barcode { value, .. } => {
             let (Content::Barcode { style, .. }, Some(layout)) = (&el.content, barcode_layout)
             else {

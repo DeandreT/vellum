@@ -13,10 +13,14 @@ font8x8 = "0.3"
 lopdf = { version = "0.42", default-features = false, features = ["wasm_js"] }
 png = "0.18"
 roxmltree = "0.21"
+rustybuzz = "0.20"
 serde.workspace = true
 svgtypes = "0.16"
 thiserror.workspace = true
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+unicode-bidi = "0.3"
+unicode-script = "0.5"
+unicode-segmentation = "1.14"
 ir.workspace = true
 expr.workspace = true
 barcode.workspace = true

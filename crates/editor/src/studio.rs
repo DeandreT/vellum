@@ -1,5 +1,7 @@
 //! Toolkit-independent studio actions, output choices and draft preview state.
 
+mod typography;
+
 use std::{collections::BTreeMap, path::Path};
 
 use formats::{
@@ -162,6 +164,13 @@ pub enum Property {
     Rotation,
     Text,
     TextSize,
+    ShapedLiteral,
+    ShapedSize,
+    ShapedFont,
+    ShapedFallback,
+    ShapedDirection,
+    ShapedOverflow,
+    ShapedAlignment,
     Module,
 }
 
@@ -176,6 +185,13 @@ impl Property {
             Self::Rotation => "Rotation (°)",
             Self::Text => "Text",
             Self::TextSize => "Font size (mm)",
+            Self::ShapedLiteral => "Text",
+            Self::ShapedSize => "Font size (mm)",
+            Self::ShapedFont => "Primary font (name or SHA-256)",
+            Self::ShapedFallback => "Fallback fonts (comma-separated)",
+            Self::ShapedDirection => "Direction (auto, ltr, rtl)",
+            Self::ShapedOverflow => "Overflow (error, shrink)",
+            Self::ShapedAlignment => "Alignment (left, center, right)",
             Self::Module => "Module (mm)",
         }
     }
@@ -446,6 +462,9 @@ impl Studio {
             (Property::Rotation, el.rotation.degrees().to_string()),
         ];
         match &el.content {
+            Content::ShapedText { value, style } => {
+                typography::properties(self.editor.template(), &mut properties, value, style);
+            }
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
                 properties.push((Property::TextSize, style.size.mm().to_string()));
@@ -496,6 +515,18 @@ impl Studio {
                     _ => return Err(invalid("0, 90, 180 or 270 degrees")),
                 }
             }
+            Property::ShapedLiteral
+            | Property::ShapedSize
+            | Property::ShapedFont
+            | Property::ShapedFallback
+            | Property::ShapedDirection
+            | Property::ShapedOverflow
+            | Property::ShapedAlignment => typography::edit(
+                self.editor.template(),
+                &mut selected.content,
+                property,
+                text,
+            )?,
             Property::Text => match &mut selected.content {
                 Content::Text { text: content, .. } => *content = text.into(),
                 _ => return Err(invalid("a literal text element")),
@@ -614,6 +645,15 @@ impl Studio {
             let template = draft.as_ref().unwrap_or_else(|| self.editor.template());
             match formats::compile(template, self.editor.preview_record(), format, options) {
                 Ok(output) => {
+                    for code in ["font_unavailable", "text_shrunk", "font_substitution"] {
+                        issues.extend(
+                            output
+                                .diagnostics
+                                .iter()
+                                .filter(|d| d.code == code)
+                                .map(|d| format!("{}: {}", d.location, d.message)),
+                        );
+                    }
                     return Ok(Preview {
                         bytes: output.bytes,
                         issues,

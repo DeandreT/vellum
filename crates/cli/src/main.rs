@@ -2,6 +2,7 @@
 
 mod migration;
 mod rfid;
+mod typography;
 
 use std::{
     error::Error,
@@ -61,6 +62,8 @@ enum Command {
     },
     /// Convert multiple labels and report each result without overwriting any files.
     ImportBatch(ImportBatch),
+    /// Set portable OpenType typography on a text element and write an editable label.
+    Typography(typography::Typography),
     /// Render a `.vellum` or `.vpack` with a typed JSON data record.
     Compile {
         input: PathBuf,
@@ -178,6 +181,7 @@ fn run(command: Command) -> Result<()> {
             source,
         } => migration::convert(&input, &output, &source, strict, report),
         Command::ImportBatch(args) => args.run(),
+        Command::Typography(args) => args.run(),
         Command::Compile {
             input,
             output,

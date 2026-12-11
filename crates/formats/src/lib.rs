@@ -7,6 +7,7 @@ mod raster;
 mod scene;
 mod svg;
 mod thermal;
+mod typography;
 mod vendor;
 
 use std::{collections::BTreeMap, path::Path};
@@ -86,6 +87,7 @@ impl OutputFormat {
 pub enum Severity {
     Warning,
     Unsupported,
+    Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +125,10 @@ impl Diagnostic {
 
     fn warning(code: &str, location: impl ToString, message: impl ToString) -> Self {
         Self::new(Severity::Warning, code, location, message)
+    }
+
+    fn info(code: &str, location: impl ToString, message: impl ToString) -> Self {
+        Self::new(Severity::Info, code, location, message)
     }
 }
 
@@ -302,3 +308,5 @@ pub fn compile(
         diagnostics: scene.diagnostics,
     })
 }
+
+pub use typography::validate_font;

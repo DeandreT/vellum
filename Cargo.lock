@@ -1019,6 +1019,7 @@ dependencies = [
  "spooler",
  "tempfile",
  "uuid",
+ "windows-print",
 ]
 
 [[package]]

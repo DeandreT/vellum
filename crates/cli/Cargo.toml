@@ -19,5 +19,8 @@ ir.workspace = true
 formats.workspace = true
 spooler.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-print = { path = "../windows-print" }
+
 [lints]
 workspace = true

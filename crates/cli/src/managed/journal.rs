@@ -220,6 +220,7 @@ impl Journal {
                 job_id: job_id.to_owned(),
                 outcome: Outcome::Uncertain {
                     detail: "previous process stopped after recording a possible handoff; inspect the destination".into(),
+                    spool_id: None,
                 },
             })?;
         }

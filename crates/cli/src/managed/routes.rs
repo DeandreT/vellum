@@ -28,6 +28,9 @@ pub(super) enum Destination {
     RawTcp {
         address: std::net::SocketAddr,
     },
+    WindowsRaw {
+        queue: String,
+    },
     UsbDevice {
         path: PathBuf,
     },
@@ -55,6 +58,12 @@ impl Profile {
         }
         let supported = match &self.destination {
             Destination::RawTcp { .. } => self.format.is_thermal(),
+            Destination::WindowsRaw { queue } => {
+                cfg!(windows)
+                    && !queue.trim().is_empty()
+                    && !queue.contains('\0')
+                    && self.format.is_thermal()
+            }
             Destination::UsbDevice { path } => {
                 cfg!(target_os = "linux") && path.is_absolute() && self.format.is_thermal()
             }
@@ -89,6 +98,14 @@ impl Destination {
             }
             .submit(job)
             .map(|_| Evidence::LocalStream),
+            #[cfg(windows)]
+            Self::WindowsRaw { queue } => return windows_raw(queue, entry, &compiled.bytes),
+            #[cfg(not(windows))]
+            Self::WindowsRaw { .. } => {
+                return Outcome::NotSubmitted {
+                    detail: "Windows RAW queues require Windows".into(),
+                };
+            }
             Self::UsbDevice { path } => usb(path, job),
             Self::CupsRaw { server, queue, tls } => {
                 cups(server, queue, *tls, true, entry, compiled)
@@ -102,11 +119,32 @@ impl Destination {
             Ok(evidence) => Outcome::Submitted { evidence },
             Err(error @ PrintError::DeliveryUnknown(_)) => Outcome::Uncertain {
                 detail: error.to_string(),
+                spool_id: None,
             },
             Err(error) => Outcome::NotSubmitted {
                 detail: error.to_string(),
             },
         }
+    }
+}
+
+#[cfg(windows)]
+fn windows_raw(queue: &str, entry: &Entry, bytes: &[u8]) -> Outcome {
+    use windows_print::RawError;
+
+    match windows_print::submit_raw(queue, &entry.job_id, bytes) {
+        Ok(job_id) => Outcome::Submitted {
+            evidence: Evidence::QueueAccepted {
+                spool_id: job_id.to_string(),
+            },
+        },
+        Err(error @ RawError::NotSubmitted(_)) => Outcome::NotSubmitted {
+            detail: error.to_string(),
+        },
+        Err(error @ RawError::DeliveryUnknown { job_id, .. }) => Outcome::Uncertain {
+            detail: error.to_string(),
+            spool_id: job_id.map(|id| id.to_string()),
+        },
     }
 }
 

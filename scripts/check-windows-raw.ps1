@@ -14,8 +14,12 @@ if (Test-Path -LiteralPath $captureFile) {
 }
 if ($Queue -match '[*?\[\]]') { throw 'Specify the exact capture queue name.' }
 $printer = Get-Printer -Name $Queue
-if ($printer.PortName -ne $captureFile) {
-    throw 'The requested queue must use the capture file as its local port.'
+if ($printer.Type -ne 'Local' -or $printer.Shared -or $printer.PortName -ne $captureFile) {
+    throw 'Use an unshared local Windows queue with the capture file as its port.'
+}
+$port = Get-PrinterPort -Name $printer.PortName
+if ($port.Name -ne $captureFile -or $port.PortMonitor -ne 'Local Port') {
+    throw 'The capture port must use the Windows Local Port monitor.'
 }
 
 $queueWatcher = [System.IO.FileSystemWatcher]::new(

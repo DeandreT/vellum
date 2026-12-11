@@ -41,7 +41,8 @@ TYPED_CARTON = {
 }
 
 
-def write_carton_workbook(path, records, shared_count=None):
+def write_carton_workbook(path, records, shared_count=None, *, shared_path="xl/sharedStrings.xml",
+                          split_row=False, crossed_coordinate=False):
     sheet = ET.Element("worksheet", {"xmlns": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"})
     rows = ET.SubElement(sheet, "sheetData")
     for number, source in enumerate([list(TYPED_CARTON), *records], start=1):
@@ -65,6 +66,15 @@ def write_carton_workbook(path, records, shared_count=None):
                 formula, value = value
                 ET.SubElement(cell, "f").text = formula
             ET.SubElement(cell, "v").text = str(value)
+
+    if split_row:
+        original = rows[1]
+        duplicate = ET.SubElement(rows, "row", {"r": original.attrib["r"]})
+        for cell in list(original)[6:]:
+            original.remove(cell)
+            duplicate.append(cell)
+    if crossed_coordinate:
+        rows[1][0].set("r", "A3")
 
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
         package.writestr("[Content_Types].xml", """
@@ -93,7 +103,7 @@ def write_carton_workbook(path, records, shared_count=None):
 </styleSheet>""")
         package.writestr("xl/worksheets/sheet1.xml", ET.tostring(sheet, encoding="utf-8"))
         if shared_count is not None:
-            package.writestr("xl/sharedStrings.xml", f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
+            package.writestr(shared_path, f'<sst uniqueCount="{shared_count}"><si><t>x</t></si></sst>')
 
 
 class JobsFixture(http.server.HTTPServer):
@@ -669,7 +679,39 @@ class Contract(CliTest):
             write_carton_workbook(path, records, shared_count=10**12)
             self.assertEqual(self.run_cli(*command, code=1), [])
             self.assertEqual(len(self.fixture.requests), requests)
-            self.assertEqual(len(self.fixture.jobs), 2)
+        self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_xlsx_physical_rows_and_native_identity_types_are_validated(self):
+        first = {**TYPED_CARTON, "due": date(2026, 2, 3)}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cartons.xlsx"
+            command = ("submit-xlsx", "--mapping", LOOKUP_MAPPING, "--sheet", "Cartons", path)
+            for variant in (
+                {"shared_count": 500_001, "shared_path": "xl\\sharedStrings.xml"},
+                {"shared_count": 500_001, "shared_path": "XL/SHAREDSTRINGS.XML"},
+                {"split_row": True},
+                {"crossed_coordinate": True},
+            ):
+                with self.subTest(variant=variant):
+                    write_carton_workbook(path, [list(first.values())], **variant)
+                    self.assertEqual(self.run_cli(*command, code=1), [])
+                    self.assertEqual(self.fixture.requests, [])
+
+            records = [
+                {**first, "carton_id": date(2026, 2, 3)},
+                {**first, "carton_id": "CARTON-0043", "item_id": date(2026, 2, 3)},
+                first,
+                {**TYPED_CARTON, "carton_id": "CARTON-0044"},
+            ]
+            write_carton_workbook(path, [list(row.values()) for row in records])
+            results = self.run_cli(*command, code=2)
+            self.assertEqual([row["status"] for row in results],
+                             ["invalid_record", "invalid_record", "submitted", "submitted"])
+            self.assertIsNone(results[0]["idempotency_key"])
+            self.assertIn("item_id", results[1]["error"])
+            for report in results[2:]:
+                self.assert_typed_file_record(report)
+            self.assertEqual(len(self.fixture.requests), 2)
 
 
 class ServiceContract(CliTest):

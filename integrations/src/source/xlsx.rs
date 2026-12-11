@@ -1,10 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Cursor, Read},
+    io::{self, BufRead, BufReader, Cursor, Read},
 };
 
 use calamine::{DataRef, Reader, Xlsx};
 use ir::Value;
+use quick_xml::{Reader as XmlReader, events::Event};
 use roxmltree::{Document, ParsingOptions};
 use zip::ZipArchive;
 
@@ -15,6 +16,7 @@ use super::Batch;
 const MAX_COMPRESSED: usize = 16 * 1024 * 1024;
 const MAX_DECOMPRESSED: u64 = 64 * 1024 * 1024;
 const MAX_CELLS: usize = 500_000;
+const MAX_WORKSHEET_ROW: u32 = 1_048_576;
 
 /// Admit mapped rows from a bounded values-only worksheet.
 pub fn submit_xlsx(
@@ -103,6 +105,7 @@ struct Row<'a> {
 
 enum CellValue<'a> {
     Text(String),
+    Date(String),
     Scalar(SourceValue<'a>),
 }
 
@@ -110,6 +113,7 @@ impl CellValue<'_> {
     fn as_source(&self) -> SourceValue<'_> {
         match self {
             Self::Text(text) => SourceValue::Text(text),
+            Self::Date(day) => SourceValue::Date(day),
             Self::Scalar(value) => *value,
         }
     }
@@ -142,7 +146,7 @@ fn date(value: String) -> Result<CellValue<'static>, &'static str> {
     if !Value::Date(value.clone()).valid() {
         return Err("worksheet date must be an ISO calendar day");
     }
-    Ok(CellValue::Text(value))
+    Ok(CellValue::Date(value))
 }
 
 fn check_archive(bytes: &[u8]) -> Result<(), BatchError> {
@@ -151,17 +155,24 @@ fn check_archive(bytes: &[u8]) -> Result<(), BatchError> {
         return Err(BatchError::WorkbookShape("archive exceeds 2,048 entries"));
     }
     let mut remaining = MAX_DECOMPRESSED;
+    let mut entries = BTreeSet::new();
     for index in 0..archive.len() {
         let file = archive.by_index(index)?;
         if file.size() > remaining {
             return Err(BatchError::WorkbookShape("expanded archive exceeds 64 MiB"));
+        }
+        if file.name().contains('\\') || !entries.insert(file.name().to_ascii_lowercase()) {
+            return Err(BatchError::WorkbookShape(
+                "workbook archive has noncanonical or ambiguous entry names",
+            ));
         }
         let shared_strings = file
             .name()
             .rsplit('/')
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("sharedStrings.xml"));
-        let mut bounded = file.take(remaining + 1);
+        let limit = remaining + 1;
+        let mut bounded = file.take(limit);
         let size = if shared_strings {
             let mut xml = String::new();
             let size = bounded.read_to_string(&mut xml)? as u64;
@@ -169,15 +180,108 @@ fn check_archive(bytes: &[u8]) -> Result<(), BatchError> {
                 return Err(BatchError::WorkbookShape("expanded archive exceeds 64 MiB"));
             }
             check_shared_strings(&xml)?;
+            check_sheet_rows(&mut xml.as_bytes())?;
             size
         } else {
-            io::copy(&mut bounded, &mut io::sink())?
+            let mut input = BufReader::new(&mut bounded);
+            check_sheet_rows(&mut input)?;
+            io::copy(&mut input, &mut io::sink())?;
+            limit - bounded.limit()
         };
         remaining = remaining
             .checked_sub(size)
             .ok_or(BatchError::WorkbookShape("expanded archive exceeds 64 MiB"))?;
     }
     Ok(())
+}
+
+/// The cell reader reports coordinates but discards physical row boundaries.
+/// Inspect the XML stream before grouping cells; relationship targets need not
+/// use a conventional worksheet filename.
+fn check_sheet_rows(input: &mut impl BufRead) -> Result<(), BatchError> {
+    let mut xml = XmlReader::from_reader(input);
+    xml.config_mut().expand_empty_elements = true;
+    xml.config_mut().check_end_names = false;
+    let mut buffer = Vec::new();
+    let mut in_sheet = false;
+    let mut in_row = false;
+    let mut next_row = 1;
+    loop {
+        buffer.clear();
+        match xml.read_event_into(&mut buffer) {
+            Ok(Event::Start(node)) if node.local_name().as_ref() == b"sheetData" => {
+                in_sheet = true;
+            }
+            Ok(Event::Start(node)) if in_sheet && node.local_name().as_ref() == b"row" => {
+                let row = node
+                    .try_get_attribute("r")
+                    .map_err(quick_xml::Error::from)?
+                    .map(|attr| worksheet_row(&attr.value))
+                    .transpose()?
+                    .unwrap_or(next_row);
+                if in_row || row < next_row || row > MAX_WORKSHEET_ROW {
+                    return Err(BatchError::WorkbookShape(
+                        "worksheet row elements must be unique and ordered",
+                    ));
+                }
+                next_row = row;
+                in_row = true;
+            }
+            Ok(Event::Start(node)) if in_sheet && node.local_name().as_ref() == b"c" => {
+                if !in_row {
+                    return Err(BatchError::WorkbookShape("worksheet cell is outside a row"));
+                }
+                if let Some(address) = node
+                    .try_get_attribute("r")
+                    .map_err(quick_xml::Error::from)?
+                {
+                    let column = address
+                        .value
+                        .iter()
+                        .take_while(|b| b.is_ascii_alphabetic())
+                        .count();
+                    if !(1..=3).contains(&column)
+                        || worksheet_row(&address.value[column..])? != next_row
+                    {
+                        return Err(BatchError::WorkbookShape(
+                            "worksheet cell coordinate does not match its physical row",
+                        ));
+                    }
+                }
+            }
+            Ok(Event::End(node)) if in_sheet && node.local_name().as_ref() == b"row" => {
+                if !in_row {
+                    return Err(BatchError::WorkbookShape("unexpected worksheet row end"));
+                }
+                in_row = false;
+                next_row += 1;
+            }
+            Ok(Event::End(node)) if in_sheet && node.local_name().as_ref() == b"sheetData" => {
+                if in_row {
+                    return Err(BatchError::WorkbookShape("unclosed worksheet row"));
+                }
+                return Ok(());
+            }
+            Err(error) if in_sheet || matches!(error, quick_xml::Error::Io(_)) => {
+                return Err(error.into());
+            }
+            Ok(Event::Eof) if in_sheet => {
+                return Err(BatchError::WorkbookShape("unclosed worksheet data"));
+            }
+            // Other ZIP parts, including binary resources, are not worksheets.
+            Ok(Event::Eof) | Err(_) => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+fn worksheet_row(address: &[u8]) -> Result<u32, BatchError> {
+    std::str::from_utf8(address)
+        .ok()
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse().ok())
+        .filter(|row| (1..=MAX_WORKSHEET_ROW).contains(row))
+        .ok_or(BatchError::WorkbookShape("invalid worksheet row number"))
 }
 
 fn check_shared_strings(xml: &str) -> Result<(), BatchError> {

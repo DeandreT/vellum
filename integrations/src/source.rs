@@ -44,6 +44,8 @@ pub enum BatchError {
     Workbook(#[from] calamine::XlsxError),
     #[error("invalid workbook archive: {0}")]
     WorkbookZip(#[from] zip::result::ZipError),
+    #[error("invalid workbook XML: {0}")]
+    WorkbookXml(#[from] quick_xml::Error),
     #[error("invalid workbook intake: {0}")]
     WorkbookShape(&'static str),
 }

@@ -248,7 +248,7 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
 
 
 class CliTest(unittest.TestCase):
-    def run_cli(self, *args, code, stdin=None):
+    def run_cli(self, *args, code, stdin=None, error=None):
         result = subprocess.run(
             [str(BINARY), *map(str, args)],
             env=self.env,
@@ -259,6 +259,8 @@ class CliTest(unittest.TestCase):
             timeout=12,
         )
         self.assertEqual(result.returncode, code, result.stderr)
+        if error:
+            self.assertIn(error, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def submit(self, *, mapping=MAPPING, batch=BATCH, code=2):
@@ -836,6 +838,53 @@ class Contract(CliTest):
         self.assertEqual(sum(row["serial_count"] for row in f07_records), 15_000)
         self.assertEqual(requested_instances, 30_000)
         self.assertEqual(len(self.fixture.jobs), 21)
+
+        changed = copy.deepcopy(manifest)
+        changed["job"]["production"]["records"].reverse()
+        self.assertEqual(self.run_cli(*command, stdin=json.dumps(changed), code=1, error="HTTP 409"), [])
+        self.assertEqual(self.fixture.requests[-1][0], key)
+        self.assertEqual(len(self.fixture.jobs), 21)
+        self.assertEqual(self.fixture.jobs[key][1], first["job_id"])
+
+        defaults = copy.deepcopy(manifest)
+        defaults["batch_id"] = "defaults"
+        job = defaults["job"]
+        production = job["production"]
+        del production["copies_per_serial"]
+        record = production["records"][0]
+        production["records"] = [record]
+        record["record_id"] = "箱" * 200
+        record["data"] = {"item": {"type": "text", "value": "x"}}
+        job["printer_id"] = "a._-" * 16
+        self.run_cli(*command, stdin=json.dumps(defaults), code=0)
+        raw = self.fixture.requests[-1][1]
+        self.assertEqual(json.loads(raw), job)
+        before = len(self.fixture.requests)
+        for target, field, values in [
+            (production, "copies_per_serial", [None, 0]),
+            (record, "serial_count", [None, 0]),
+            (record, "record_id", ["   ", "A\nB", "箱" * 201]),
+            (job, "printer_id", ["", "bad name", "é", "p" * 65]),
+        ]:
+            saved = target.copy()
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    target[field] = value
+                    self.assertEqual(self.run_cli(*command, stdin=json.dumps(defaults), code=1), [])
+            target.clear()
+            target.update(saved)
+
+        # Size the actual wire body from the observed one-byte value. The compact
+        # input and the service request have different envelopes and whitespace.
+        defaults["batch_id"] = "boundary"
+        item = record["data"]["item"]
+        item["value"] = "x" * (2 * 1024 * 1024 - len(raw) + 2)
+        self.assertEqual(self.run_cli(*command, stdin=json.dumps(defaults), code=1,
+                                      error="exceeds 2 MiB"), [])
+        self.assertEqual(len(self.fixture.requests), before)
+        item["value"] = item["value"][:-1]
+        self.run_cli(*command, stdin=json.dumps(defaults), code=0)
+        self.assertEqual(len(self.fixture.requests[-1][1]), 2 * 1024 * 1024)
 
     def test_xlsx_imports_typed_cells_and_isolates_bad_records(self):
         typed = {

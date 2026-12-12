@@ -248,7 +248,11 @@ submits one atomic batch of typed records. The manifest contains the stable
 - `copies_per_serial` is a batch-wide positive count, defaulting to one.
   Each ordered `records` entry supplies a unique text `record_id`, a typed
   `data` object and optional `serial_count` (distinct serials, default one).
+  Omit a count to use the default; explicit `null` is invalid.
   A batch can request up to 500 records and 2,000 total label instances.
+  Record IDs must be nonblank, with at most 200 characters and no controls.
+  Printer IDs use 1–64 ASCII letters, digits, dots, underscores or hyphens.
+  The serialized job body must fit in 2 MiB, including JSON formatting.
 - Supply the original `queue_sequence` for a printer configured for ordered
   work. Keep the manifest, list order, source UUID and same service actor
   when retrying. The CLI derives a separate UUIDv5 namespace for batch IDs so a batch

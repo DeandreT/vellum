@@ -10,8 +10,13 @@ runs:
     - name: Install native dependencies
       shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends \
+        # All native packages come from Noble. Keep the runner's mirrors and
+        # signing keys without consulting unrelated preinstalled vendor feeds.
+        sources=/etc/apt/sources.list.d/ubuntu.sources
+        test -s "$sources"
+        ubuntu=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+        sudo apt-get "${ubuntu[@]}" update --error-on=any --no-list-cleanup
+        sudo apt-get "${ubuntu[@]}" install -y --no-install-recommends \
           libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev \
           libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers xauth xdotool xvfb
     - name: Set up Rust

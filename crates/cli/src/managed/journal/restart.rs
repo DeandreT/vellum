@@ -49,6 +49,10 @@ fn open_pair(root: &Path, id: Uuid, port: u16) -> Result<Journal> {
 #[test]
 #[ignore = "only invoked by prepared_restart"]
 fn child() -> Result<()> {
+    // An unfiltered --include-ignored run also discovers this helper.
+    if env::var_os("RESTART_PAIR").is_none() {
+        return Ok(());
+    }
     let id: Uuid = env::var("RESTART_PAIR")?.parse()?;
     let port = env::var("RESTART_PORT")?.parse()?;
     let root = env::current_dir()?;

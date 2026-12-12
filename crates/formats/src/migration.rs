@@ -175,8 +175,9 @@ impl Imported {
             }
         }
         for element in &mut self.template.elements {
-            if let Content::Field { value, .. } | Content::Barcode { value, .. } =
-                &mut element.content
+            if let Content::Field { value, .. }
+            | Content::ShapedText { value, .. }
+            | Content::Barcode { value, .. } = &mut element.content
             {
                 rename_fields(value, names);
             }

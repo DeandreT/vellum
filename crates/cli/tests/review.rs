@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use ir::{RevisionPackage, Sha256Digest, Template};
+use ir::{Content, Expr, RevisionPackage, Sha256Digest, Template};
 use release_policy::{Action, Actor, Candidate, Denial, Release, Revision, Role, Stage};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -248,8 +248,86 @@ fn retained_package_follows_each_approved_revision_after_replacement_and_withdra
     );
 }
 
+fn check_shaped_swap(dir: &Path) {
+    // Both names remain valid after this swap, even if a reader misses a binding.
+    let original = fs::read(dir.join("valid.vpack")).unwrap();
+    let source = RevisionPackage::reopen(&original, &Sha256Digest::of(&original)).unwrap();
+    write(dir, "swap.json", &json!({"order":"route","route":"order"}));
+    run(
+        dir,
+        &[
+            "import",
+            "valid.vpack",
+            "--field-map",
+            "swap.json",
+            "-o",
+            "mapped.vellum",
+        ],
+        true,
+    );
+    run(
+        dir,
+        &["package", "mapped.vellum", "-o", "mapped.vpack"],
+        true,
+    );
+    let bytes = fs::read(dir.join("mapped.vpack")).unwrap();
+    let mapped = RevisionPackage::reopen(&bytes, &Sha256Digest::of(&bytes)).unwrap();
+    assert_eq!(mapped.operator_form.unwrap().fields[0].variable, "route");
+    let order = mapped.elements.iter().find(|el| el.id == "order").unwrap();
+    let Content::ShapedText { value, style } = &order.content else {
+        panic!("mapped order lost its typography");
+    };
+    let source_order = source.elements.iter().find(|el| el.id == "order").unwrap();
+    assert!(
+        matches!(&source_order.content, Content::ShapedText { style: prior, .. } if prior == style)
+    );
+    assert_eq!(
+        value,
+        &Expr::Concat(vec![
+            Expr::Literal("ORDER ".into()),
+            Expr::Field("route".into())
+        ])
+    );
+    assert_eq!(style.font, Sha256Digest::of(LATIN));
+    assert_eq!(mapped.fonts[&style.font].bytes(), LATIN);
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../../examples/carton-data.json")).unwrap();
+    write(dir, "original.json", &data);
+    let order_value = data["order"].take();
+    data["order"] = data["route"].take();
+    data["route"] = order_value;
+    write(dir, "mapped.json", &data);
+    let record = serde_json::from_value(data).unwrap();
+    let bindings = expr::Bindings::new(&mapped.variables, &record).unwrap();
+    assert_eq!(bindings.evaluate(value).unwrap(), "ORDER SO-482613");
+    let route = mapped.elements.iter().find(|el| el.id == "route").unwrap();
+    assert_eq!(
+        bindings
+            .evaluate(route.content.expression().unwrap())
+            .unwrap(),
+        "ROUTE NV12"
+    );
+    for (package, data, output) in [
+        ("valid.vpack", "original.json", "original.svg"),
+        ("mapped.vpack", "mapped.json", "mapped.svg"),
+    ] {
+        run(
+            dir,
+            &[
+                "compile", package, "--data", data, "--format", "svg", "-o", output,
+            ],
+            true,
+        );
+    }
+    assert_eq!(
+        fs::read(dir.join("original.svg")).unwrap(),
+        fs::read(dir.join("mapped.svg")).unwrap()
+    );
+    assert_eq!(fs::read(dir.join("valid.vpack")).unwrap(), original);
+}
+
 #[test]
-fn rejects_authority_unknown_bindings_missing_fonts_and_bundle_tampering() {
+fn shaped_form_survives_mapping_and_rejects_invalid_or_incomplete_bundles() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(dir.join("label.vellum"), CARTON).unwrap();
@@ -321,6 +399,7 @@ fn rejects_authority_unknown_bindings_missing_fonts_and_bundle_tampering() {
         true,
     );
     fs::remove_file(dir.join("latin.ttf")).unwrap();
+    check_shaped_swap(dir);
     let review = run(
         dir,
         &["review", "valid.vpack", "--against", "valid.vpack"],

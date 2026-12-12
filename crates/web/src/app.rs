@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use editor::{
-    SearchTarget,
+    LayerAlignment, LayerOrder, SearchTarget,
     studio::{InsertKind, Output, Property, Sample, Studio, VARIABLE_TYPES, stock_length},
 };
 use formats::{Diagnostic, Severity};
@@ -18,8 +18,10 @@ use crate::{
 type Status = RwSignal<Option<String>>;
 type State = RwSignal<Studio>;
 
+mod batch;
 mod presentation;
 mod sheet;
+mod stock;
 
 pub fn app() -> impl IntoView {
     match from_url() {
@@ -35,6 +37,8 @@ fn studio_view(studio: State) -> impl IntoView {
     let drawer = RwSignal::new(false);
     let new_label = RwSignal::new(false);
     let sheet = RwSignal::new(false);
+    let stock = RwSignal::new(false);
+    let batch = RwSignal::new(false);
     let digest = Memo::new(move |_| {
         studio.with(|state| {
             state
@@ -45,11 +49,17 @@ fn studio_view(studio: State) -> impl IntoView {
     });
     let keyboard = move |event: KeyboardEvent| {
         if event.key() == "Escape"
-            && (drawer.get_untracked() || new_label.get_untracked() || sheet.get_untracked())
+            && (drawer.get_untracked()
+                || new_label.get_untracked()
+                || sheet.get_untracked()
+                || stock.get_untracked()
+                || batch.get_untracked())
         {
             drawer.set(false);
             new_label.set(false);
             sheet.set(false);
+            stock.set(false);
+            batch.set(false);
             return;
         }
         if event
@@ -100,12 +110,34 @@ fn studio_view(studio: State) -> impl IntoView {
                         on:click=move |_| {
                             new_label.set(false);
                             sheet.set(false);
+                            stock.set(false);
+                            batch.set(false);
                             drawer.update(|open| *open = !*open);
                         }>"Import label"</button>
+                    <button aria-expanded=move || stock.get().to_string()
+                        on:click=move |_| {
+                            drawer.set(false);
+                            new_label.set(false);
+                            sheet.set(false);
+                            batch.set(false);
+                            status.set(None);
+                            stock.update(|open| *open = !*open);
+                        }>"Label stock"</button>
+                    <button aria-expanded=move || batch.get().to_string()
+                        on:click=move |_| {
+                            drawer.set(false);
+                            new_label.set(false);
+                            sheet.set(false);
+                            stock.set(false);
+                            status.set(None);
+                            batch.update(|open| *open = !*open);
+                        }>"Batch PDF"</button>
                     <button class="primary" aria-expanded=move || new_label.get().to_string()
                         on:click=move |_| {
                             drawer.set(false);
                             sheet.set(false);
+                            stock.set(false);
+                            batch.set(false);
                             status.set(None);
                             new_label.update(|open| *open = !*open);
                         }>"New label"</button>
@@ -134,6 +166,12 @@ fn studio_view(studio: State) -> impl IntoView {
             </Show>
             <Show when=move || sheet.get()>
                 {move || sheet::dialog(studio, status, sheet)}
+            </Show>
+            <Show when=move || stock.get()>
+                {move || stock::dialog(studio, status, stock)}
+            </Show>
+            <Show when=move || batch.get()>
+                {move || batch::dialog(studio, status, batch)}
             </Show>
         </main>
     }
@@ -300,8 +338,10 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                             SearchTarget::Element(id) => studio.with(|s| s.editor.selection().contains(id).to_string()),
                             _ => "false".into(),
                         }
-                        on:click=move |_| match &press {
-                            SearchTarget::Element(id) => mutate(studio, status, |s| Ok(s.editor.select([id.as_str()])?)),
+                        on:click=move |event| match &press {
+                            SearchTarget::Element(id) => mutate(studio, status, |s| {
+                                Ok(s.editor.choose_layer(Some(id), event.shift_key())?)
+                            }),
                             SearchTarget::Variable(name) => focus_dom(&format!("data-{name}")),
                             SearchTarget::Document => focus_dom("stock-caption"),
                         }>
@@ -346,6 +386,7 @@ fn focus_dom(id: &str) {
 }
 
 fn inspector(studio: State, status: Status) -> impl IntoView {
+    let guide_position = RwSignal::new(String::new());
     let variables = Memo::new(move |_| {
         studio.with(|s| {
             s.editor
@@ -356,21 +397,76 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
-    let props =
-        Memo::new(move |_| studio.with(|s| s.selected().map(|el| (el.id.clone(), s.properties()))));
+    let props = Memo::new(move |_| {
+        studio.with(|s| {
+            let count = s.editor.selection().len();
+            s.selected().map(|el| {
+                let group = s.editor.selected_group();
+                let title = match group {
+                    Some(name) => format!("{name} · {count} layers"),
+                    None if count > 1 => format!("{count} layers selected"),
+                    None => el.id.clone(),
+                };
+                (
+                    title,
+                    count,
+                    group.is_some(),
+                    s.editor.has_locked_selection(),
+                    s.properties(),
+                )
+            })
+        })
+    });
     view! {
         <section class="inspector">
             <div class="panel-head"><span class="eyebrow">"EDIT"</span><h2>"Inspector"</h2></div>
             <details open class="inspector-section">
                 <summary>"Layer properties"</summary>
                 {move || props.get().map_or_else(
-                    || view! { <p class="muted small">"Select a layer to edit position and geometry."</p> }.into_any(),
-                    |(id, fields)| view! {
-                        <p class="selected-name">{id}</p>
-                        <div class="property-grid">{fields.into_iter().map(|(key, value)| property(studio,status,key,value)).collect_view()}</div>
-                        <button class="remove-layer" on:click=move |_| mutate(studio, status, |s| Ok(s.editor.delete_selection()?))>"Remove layer"</button>
+                    || view! { <p class="muted small">"Select a layer to edit it. Shift-click to select several."</p> }.into_any(),
+                    |(title, count, group, locked, fields)| view! {
+                        <p class="selected-name">{title}</p>
+                        <div class="property-grid">{fields.into_iter().map(|(key, value)| property(studio,status,key,value,locked)).collect_view()}</div>
+                        {studio.with_untracked(Studio::style_slots).into_iter().map(|slot| view! {
+                            <div class="action-row">
+                                <span class="muted small">{slot.title()}</span>
+                                <button on:click=move |_| mutate(studio, status, |s| s.copy_style(slot))>"Copy"</button>
+                                <button disabled=move || studio.with(|s| locked || !s.has_copied_style())
+                                    on:click=move |_| mutate(studio, status, |s| s.apply_style(slot))>"Apply"</button>
+                            </div>
+                        }).collect_view()}
+                        <div class="action-row layer-actions">
+                            <button on:click=move |_| mutate(studio, status, |s| Ok(s.editor.set_selection_locked(!locked)?))>
+                                {if locked { "Unlock layers" } else { "Lock layers" }}
+                            </button>
+                            <button on:click=move |_| mutate(studio, status, |s| Ok(s.editor.duplicate_selection()?))>"Duplicate"</button>
+                            <button disabled=locked on:click=move |_| mutate(studio, status, |s| Ok(s.editor.stack_selection(LayerOrder::Back)?))>"Send to back"</button>
+                            <button disabled=locked on:click=move |_| mutate(studio, status, |s| Ok(s.editor.stack_selection(LayerOrder::Front)?))>"Bring to front"</button>
+                            <button disabled=locked on:click=move |_| mutate(studio, status, |s| Ok(s.editor.turn_selection()?))>"Rotate 90°"</button>
+                            {LayerAlignment::CONTROLS.into_iter().map(|(axis, mode, title)| view! {
+                                <button disabled={count < 2 || locked}
+                                    on:click=move |_| mutate(studio, status, |s| Ok(s.editor.align_layers(axis, mode)?))>{title}</button>
+                            }).collect_view()}
+                            <button disabled={count < 2 || group} on:click=move |_| mutate(studio, status, |s| Ok(s.editor.group_selection()?))>"Group"</button>
+                            <button disabled=!group on:click=move |_| mutate(studio, status, |s| Ok(s.editor.ungroup_selection()?))>"Ungroup"</button>
+                            <button disabled=locked on:click=move |_| mutate(studio, status, |s| Ok(s.editor.delete_selection()?))>"Remove layer"</button>
+                        </div>
                     }.into_any(),
                 )}
+            </details>
+            <details class="inspector-section">
+                <summary>"Canvas guides"</summary>
+                <label>"Position (mm) · not printed"
+                    <input placeholder="12.5" inputmode="decimal" on:input=move |e| guide_position.set(event_target_value(&e)) />
+                </label>
+                <div>
+                    <button on:click=move |_| mutate(studio, status, |s| s.add_guide(editor::Axis::X, &guide_position.get_untracked()))>"Add X"</button>
+                    <button on:click=move |_| mutate(studio, status, |s| s.add_guide(editor::Axis::Y, &guide_position.get_untracked()))>"Add Y"</button>
+                    <button on:click=move |_| mutate(studio, status, |s| {s.editor.clear_guides(); Ok(())})>"Clear guides"</button>
+                </div>
+                {move || studio.with(|s| s.editor.layout_guides().iter().map(|g| {
+                    view! { <div>{format!("{:?} · {} mm", g.axis, g.coordinate.mm())}</div> }
+                }).collect_view())}
             </details>
             <details open class="inspector-section">
                 <summary>"Variable data" <span class="count">{move || variables.with(Vec::len)}</span></summary>
@@ -391,12 +487,18 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
     }
 }
 
-fn property(studio: State, status: Status, key: Property, value: String) -> impl IntoView {
+fn property(
+    studio: State,
+    status: Status,
+    key: Property,
+    value: String,
+    locked: bool,
+) -> impl IntoView {
     if matches!(key, Property::RepeatCondition | Property::RepeatColumns) {
         return view! {
             <label class="wide">
                 <span>{key.title()}</span>
-                <textarea rows=3 prop:value=value on:change=move |e| {
+                <textarea readonly=locked rows=3 prop:value=value on:change=move |e| {
                     mutate(studio, status, |s| s.set_property(key, &event_target_value(&e)));
                 }></textarea>
             </label>
@@ -418,7 +520,7 @@ fn property(studio: State, status: Status, key: Property, value: String) -> impl
         return view! {
             <label class="wide">
                 <span>{key.title()}</span>
-                <select disabled=move || names.with(Vec::is_empty) on:change=move |e| {
+                <select disabled=move || locked || names.with(Vec::is_empty) on:change=move |e| {
                     mutate(studio, status, |s| s.set_property(key, &event_target_value(&e)));
                 }>
                     <option value="" selected=value.is_empty() disabled>
@@ -435,8 +537,8 @@ fn property(studio: State, status: Status, key: Property, value: String) -> impl
     }
     view! {
         <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue | Property::Expression)>
-            <span>{key.title()}</span>
-            <input prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
+            <span>{key.label()}</span>
+            <input readonly=locked prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
         </label>
     }.into_any()
 }
@@ -736,7 +838,29 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                     || fallback_loading.get() || mapping.blocked() || png.blocked()
                     on:click=submit>{move || if studio.with(|s| s.imported_source().is_some()) {
                         "Replace imported draft"
-                    } else { "Import into draft" }}</button>
+                     } else { "Import into draft" }}</button>
+                 <button disabled=move || pending_loading.get() || pending.with(|file| {
+                         !file.as_ref().is_some_and(|file| {
+                             std::path::Path::new(&file.name).extension().and_then(|ext| ext.to_str())
+                                 .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+                         })
+                     })
+                     on:click=move |_| {
+                         let result = pending.with_untracked(|file| file.as_ref().and_then(|file| {
+                             studio.try_update(|s| s.insert_artwork(&file.name, &file.bytes))
+                         }));
+                         match result {
+                             Some(Ok(diagnostics)) => {
+                                 open.set(false);
+                                 status.set(Some(diagnostics.first().map_or_else(
+                                     || "Inserted editable artwork.".into(),
+                                     |issue| format!("Inserted artwork · {} · {}", issue.location, issue.message),
+                                 )));
+                             }
+                             Some(Err(error)) => status.set(Some(error.to_string())),
+                             None => (),
+                         }
+                     }>"Insert SVG artwork into current label"</button>
                 <p class="muted small">"For a BarTender .btw file, select a Zebra ZPL printer and use Print to File. Import the resulting .prn or .zpl."</p>
                 <div class="import-results">
                     <h3>"Import diagnostics"</h3>

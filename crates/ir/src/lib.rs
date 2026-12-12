@@ -7,7 +7,7 @@ mod typography;
 mod units;
 mod values;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -56,6 +56,10 @@ pub enum Invalid {
     ElementId(String),
     #[error("invalid geometry for element {0}")]
     Geometry(String),
+    #[error("invalid group or group members: {0}")]
+    Group(String),
+    #[error("unknown locked layer: {0}")]
+    LockedLayer(String),
     #[error("template exceeds the total retained raster pixel limit")]
     RasterBudget,
     #[error("invalid variable declaration: {0}")]
@@ -107,6 +111,41 @@ impl Stock {
             Orientation::Landscape => (self.height, self.width),
         }
     }
+
+    /// Safe rectangle in the oriented page's millimetres.
+    pub fn safe_frame(self) -> [f64; 4] {
+        let (width, height) = self.page_size();
+        let x = self.margins.left.mm();
+        let y = self.margins.top.mm();
+        [
+            x,
+            y,
+            width.mm() - x - self.margins.right.mm(),
+            height.mm() - y - self.margins.bottom.mm(),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockFeed {
+    #[default]
+    Unspecified,
+    GapRoll,
+    ContinuousRoll,
+    BlackMarkRoll,
+    Fanfold,
+}
+
+/// Authoring information about the physical stock, independent of a printer's sensor configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StockProfile {
+    pub feed: StockFeed,
+    pub irregular: bool,
+    pub preprinted: bool,
+    pub origin: Point,
+    pub offset: Point,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,7 +411,16 @@ pub struct Template {
     pub fonts: std::collections::BTreeMap<Sha256Digest, EmbeddedFont>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_form: Option<OperatorForm>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: LayerGroups,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub locked_layers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_profile: Option<StockProfile>,
 }
+
+/// Named, flat authoring groups. They do not affect element paint order.
+pub type LayerGroups = BTreeMap<String, BTreeSet<String>>;
 
 impl Template {
     pub fn new(name: impl Into<String>, stock: Stock) -> Self {
@@ -385,7 +433,25 @@ impl Template {
             sheet: None,
             fonts: Default::default(),
             operator_form: None,
+            groups: LayerGroups::new(),
+            locked_layers: BTreeSet::new(),
+            stock_profile: None,
         }
+    }
+
+    /// Translate editable artwork coordinates into the oriented stock's coordinates.
+    pub fn placed_bounds(&self, mut bounds: Bounds) -> Result<Bounds, Invalid> {
+        if let Some(profile) = self.stock_profile {
+            bounds.x = Length::new(
+                bounds.x.mm() + profile.origin.x.mm() + profile.offset.x.mm(),
+                Unit::Mm,
+            )?;
+            bounds.y = Length::new(
+                bounds.y.mm() + profile.origin.y.mm() + profile.offset.y.mm(),
+                Unit::Mm,
+            )?;
+        }
+        Ok(bounds)
     }
 
     pub fn validate(&self) -> Result<(), Invalid> {
@@ -417,6 +483,12 @@ impl Template {
         if let Some(sheet) = self.sheet {
             sheet.validate(self.stock)?;
         }
+        if let Some(profile) = self.stock_profile
+            && (!(Length::ZERO..=width).contains(&profile.origin.x)
+                || !(Length::ZERO..=height).contains(&profile.origin.y))
+        {
+            return Err(Invalid::Stock);
+        }
         for (name, variable) in &self.variables {
             if name.trim().is_empty()
                 || variable.default.as_ref().is_some_and(|v| {
@@ -440,6 +512,8 @@ impl Template {
             {
                 return Err(Invalid::Geometry(element.id.clone()));
             }
+            self.placed_bounds(element.bounds)
+                .map_err(|_| Invalid::Geometry(element.id.clone()))?;
             if let Content::Raster { grayscale, .. } = &element.content {
                 retained_pixels += grayscale.len();
                 if retained_pixels > MAX_RETAINED_PIXELS {
@@ -472,6 +546,20 @@ impl Template {
                     });
                 }
             }
+        }
+        let mut grouped = BTreeSet::new();
+        for (name, members) in &self.groups {
+            if name.trim().is_empty()
+                || members.len() < 2
+                || members
+                    .iter()
+                    .any(|id| !ids.contains(id) || !grouped.insert(id))
+            {
+                return Err(Invalid::Group(name.clone()));
+            }
+        }
+        if let Some(id) = self.locked_layers.iter().find(|id| !ids.contains(*id)) {
+            return Err(Invalid::LockedLayer(id.clone()));
         }
         Ok(())
     }

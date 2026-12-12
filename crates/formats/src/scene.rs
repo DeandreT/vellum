@@ -16,18 +16,17 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    pub fn on_page(self, element: &Element) -> Self {
-        let b = element.bounds;
+    fn on_page(self, rotation: Rotation, bounds: Bounds) -> Self {
         let (x, y, w, h) = (self.x, self.y, self.w, self.h);
-        let (x, y, w, h) = match element.rotation {
+        let (x, y, w, h) = match rotation {
             Rotation::None => (x, y, w, h),
             Rotation::Degree90 => (-y - h, x, h, w),
             Rotation::Degree180 => (-x - w, -y - h, w, h),
             Rotation::Degree270 => (y, -x - w, h, w),
         };
         Self {
-            x: x + b.x.mm(),
-            y: y + b.y.mm(),
+            x: x + bounds.x.mm(),
+            y: y + bounds.y.mm(),
             w,
             h,
         }
@@ -58,6 +57,7 @@ pub(crate) enum Resolved {
 
 pub(crate) struct Item<'a> {
     pub element: &'a Element,
+    pub bounds: Bounds,
     pub resolved: Resolved,
 }
 
@@ -100,6 +100,7 @@ impl<'a> Scene<'a> {
             height: height.mm(),
         };
         for element in &template.elements {
+            let bounds = template.placed_bounds(element.bounds)?;
             charge(element.id.len().saturating_mul(2).saturating_add(256))?;
             let bind = |expression| {
                 bindings
@@ -148,7 +149,9 @@ impl<'a> Scene<'a> {
                 }
                 _ => Resolved::Other,
             };
-            let outside = outside_page(element, scene.width, scene.height);
+            let outside = local_bounds(element)
+                .on_page(element.rotation, bounds)
+                .crosses_page(scene.width, scene.height);
             if outside && matches!(element.content, Content::RepeatRows { .. }) {
                 return Err(FormatError::render(
                     &element.id,
@@ -179,7 +182,11 @@ impl<'a> Scene<'a> {
                     "text contains unsupported control characters",
                 ));
             }
-            scene.items.push(Item { element, resolved });
+            scene.items.push(Item {
+                element,
+                bounds,
+                resolved,
+            });
         }
         if template.stock.gap.mm() > 0.0 && matches!(format, OutputFormat::Zpl | OutputFormat::Cpcl)
         {
@@ -191,12 +198,6 @@ impl<'a> Scene<'a> {
         }
         Ok(scene)
     }
-}
-
-fn outside_page(element: &Element, width: f64, height: f64) -> bool {
-    local_bounds(element)
-        .on_page(element)
-        .crosses_page(width, height)
 }
 
 fn local_bounds(el: &Element) -> Rect {
@@ -213,7 +214,7 @@ pub(crate) fn paint_crosses_page(element: &Element, width: f64, height: f64) -> 
         Content::Text { text, style } => Some((text.as_str(), *style)),
         _ => None,
     };
-    paint_bounds(element, text).crosses_page(width, height)
+    paint_bounds(element, element.bounds, text).crosses_page(width, height)
 }
 
 pub(crate) struct BarcodeLayout<'a> {
@@ -223,12 +224,16 @@ pub(crate) struct BarcodeLayout<'a> {
 }
 
 impl Item<'_> {
+    pub fn on_page(&self, rect: Rect) -> Rect {
+        rect.on_page(self.element.rotation, self.bounds)
+    }
+
     pub fn paint_bounds(&self) -> Rect {
         let text = match &self.resolved {
             Resolved::Text(text, style) => Some((text.as_str(), *style)),
             _ => None,
         };
-        paint_bounds(self.element, text)
+        paint_bounds(self.element, self.bounds, text)
     }
 
     pub fn barcode(&self, dpi: Option<Dpi>) -> Result<BarcodeLayout<'_>, FormatError> {
@@ -245,7 +250,7 @@ impl Item<'_> {
     }
 }
 
-fn paint_bounds(el: &Element, text: Option<(&str, TextStyle)>) -> Rect {
+fn paint_bounds(el: &Element, bounds: Bounds, text: Option<(&str, TextStyle)>) -> Rect {
     let mut rect = local_bounds(el);
     let stroke = match &el.content {
         Content::Line { end, stroke } => {
@@ -272,7 +277,7 @@ fn paint_bounds(el: &Element, text: Option<(&str, TextStyle)>) -> Rect {
     rect.y -= stroke / 2.0;
     rect.w += stroke;
     rect.h += stroke;
-    rect.on_page(el)
+    rect.on_page(el.rotation, bounds)
 }
 
 pub(crate) fn layout_barcode<'a>(

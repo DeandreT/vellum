@@ -7,10 +7,10 @@ pub(super) const WORK_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 const LIMIT: &str =
-    "sheet PDF exceeds the export limit; export fewer records at a time or simplify the artwork";
+    "PDF exceeds the export limit; export fewer records at a time or simplify the artwork";
 
 pub(super) fn exceeded() -> FormatError {
-    FormatError::render("sheet PDF", LIMIT)
+    FormatError::render("PDF", LIMIT)
 }
 
 #[derive(Clone)]

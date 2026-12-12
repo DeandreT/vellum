@@ -9,6 +9,7 @@ use crate::{
     FormatError,
     raster::png_bytes,
     scene::{Rect, Resolved, Scene, estimate_width, text_lines},
+    typography::Curve,
 };
 
 pub(crate) use read::import;
@@ -66,6 +67,26 @@ pub(crate) fn export(scene: &Scene<'_>, html: bool) -> Result<Vec<u8>, FormatErr
             Resolved::Text(value, style) => {
                 for (line, x, y) in text_lines(value, *style, w) {
                     text(&mut output, &line, x, y, style.size.mm(), style.bold);
+                }
+            }
+            Resolved::ShapedText(outline) => {
+                for glyph in outline {
+                    output.push_str("<path d=\"");
+                    for curve in glyph {
+                        match *curve {
+                            Curve::Move(x, y) => {
+                                let _ = write!(output, "M{x} {y}");
+                            }
+                            Curve::Line(x, y) => {
+                                let _ = write!(output, "L{x} {y}");
+                            }
+                            Curve::Cubic([x1, y1, x2, y2, x, y]) => {
+                                let _ = write!(output, "C{x1} {y1} {x2} {y2} {x} {y}");
+                            }
+                            Curve::Close => output.push('Z'),
+                        }
+                    }
+                    output.push_str("\"/>");
                 }
             }
             Resolved::Barcode { .. } => {

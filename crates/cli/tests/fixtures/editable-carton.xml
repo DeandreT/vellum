@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Glabels-document>
+  <Template description="Synthetic carton migration">
+    <Label-rectangle id="0" width="288pt" height="6in">
+      <Markup-margin size="5mm"/>
+      <Layout nx="1" ny="1" x0="0" y0="0"/>
+    </Label-rectangle>
+  </Template>
+  <Objects id="0" rotate="False">
+    <Object-text id="caption" x="0.5in" y="20mm" w="198pt" h="12mm" justify="Left" valign="Top">
+      <Span font_size="15pt">Record: <Field name="carton"/></Span>
+    </Object-text>
+    <Object-barcode id="symbol" x="0.5in" y="48mm" w="78mm" h="21mm"
+                    style="Code39" text="True" checksum="False" module_width="0.5mm" field="carton"/>
+  </Objects>
+  <Merge src="never-open-this.csv"/>
+</Glabels-document>

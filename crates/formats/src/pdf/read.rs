@@ -13,6 +13,7 @@ use lopdf::{
 use crate::{
     FormatError, Imported, InputFormat, MAX_INPUT_BYTES,
     ingest::{Affine, Builder, bounds, mm, point, text_style, text_width},
+    migration::REQUIRED_ARTWORK,
 };
 
 use super::PT_PER_MM;
@@ -641,6 +642,7 @@ impl<'b> Reader<'_, 'b> {
     }
 
     fn image(&mut self, name: &[u8]) -> Result<(), FormatError> {
+        let location = format!("/{}", String::from_utf8_lossy(name));
         let Some(stream) = self
             .resource(b"XObject", name)
             .and_then(|v| v.as_stream().ok())
@@ -650,6 +652,14 @@ impl<'b> Reader<'_, 'b> {
         };
         let dict = &stream.dict;
         let prop = |key| dict.get(key).ok();
+        let subtype = dict
+            .get_deref(b"Subtype", self.doc)
+            .and_then(Object::as_name)
+            .ok();
+        if subtype != Some(b"Image") {
+            self.warn_once("Do image", "Non-image PDF external objects were omitted.");
+            return Ok(());
+        }
         let dimensions = prop(b"Width")
             .and_then(|v| v.as_i64().ok())
             .zip(prop(b"Height").and_then(|v| v.as_i64().ok()));
@@ -659,49 +669,78 @@ impl<'b> Reader<'_, 'b> {
             f: 1.0,
             ..Affine::IDENTITY
         });
-        let channels = match color {
-            Some(b"DeviceGray") => 1,
-            Some(b"DeviceRGB") => 3,
+        let depth = prop(b"BitsPerComponent").and_then(|v| v.as_i64().ok());
+        let packed_gray = color == Some(b"DeviceGray") && depth == Some(1);
+        let channels = match (color, depth) {
+            (Some(b"DeviceGray"), Some(1 | 8)) => 1,
+            (Some(b"DeviceRGB"), Some(8)) => 3,
             _ => 0,
         };
+        let decode = prop(b"Decode");
+        let polarity = decode.and_then(|v| nums::<2>(v.as_array().ok()?));
+        let invert = packed_gray && polarity == Some([1.0, 0.0]);
+        let standard_decode =
+            decode.is_none() || packed_gray && (invert || polarity == Some([0.0, 1.0]));
         let Some(((w, h), rotation)) = dimensions.zip(t.rotation()).filter(|((w, h), _)| {
             *w > 0
                 && *h > 0
                 && w.saturating_mul(*h) <= MAX_PIXELS as i64
                 && channels != 0
-                && prop(b"Subtype").and_then(|v| v.as_name().ok()) == Some(b"Image")
-                && prop(b"BitsPerComponent").and_then(|v| v.as_i64().ok()) == Some(8)
-                && ![b"Mask".as_slice(), b"SMask", b"Decode"]
+                && standard_decode
+                && prop(b"ImageMask").is_none_or(|v| v.as_bool().ok() == Some(false))
+                && ![b"Mask".as_slice(), b"SMask"]
                     .into_iter()
                     .any(|key| dict.has(key))
         }) else {
-            self.warn_once("Do image", "Only 8-bit gray or RGB images with orthogonal transforms are reconstructed; forms and masks are unsupported.");
+            self.builder.migration_blocker(
+                REQUIRED_ARTWORK,
+                location,
+                "Only unmasked 1-bit gray or 8-bit gray/RGB images with orthogonal transforms can be recovered.",
+            );
             return Ok(());
         };
-        self.builder
-            .reserve_raster((w * h) as u64, String::from_utf8_lossy(name))?;
-        let limit = (w * h) as usize * channels;
-        let grayscale = match stream_bytes(stream, limit) {
-            Ok(bytes) if bytes.len() == limit => {
-                if channels == 1 {
-                    bytes
-                } else {
-                    bytes
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .copied()
-                        .map(crate::raster::luminance)
-                        .collect()
-                }
-            }
+        self.builder.reserve_raster((w * h) as u64, &location)?;
+        let row_bytes = if packed_gray {
+            (w as usize).div_ceil(8)
+        } else {
+            w as usize * channels
+        };
+        let limit = row_bytes * h as usize;
+        let bytes = match stream_bytes(stream, limit) {
+            Ok(bytes) if bytes.len() == limit => bytes,
             _ => {
-                self.warn_once(
-                    "Do encoding",
+                self.builder.migration_blocker(
+                    REQUIRED_ARTWORK,
+                    location,
                     "Image compression or byte length was unsupported.",
                 );
                 return Ok(());
             }
+        };
+        let grayscale = if packed_gray {
+            let mut pixels = Vec::with_capacity((w * h) as usize);
+            for row in bytes.chunks_exact(row_bytes) {
+                for x in 0..w as usize {
+                    let one = row[x / 8] & (0x80 >> (x % 8)) != 0;
+                    pixels.push(if one ^ invert { 255 } else { 0 });
+                }
+            }
+            pixels
+        } else if channels == 1 {
+            bytes
+        } else {
+            self.builder.warn(
+                "pdf_image_color",
+                &location,
+                "RGB image converted to grayscale.",
+            );
+            bytes
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .copied()
+                .map(crate::raster::luminance)
+                .collect()
         };
         let el = self.builder.push(
             bounds(t.e, t.f, t.a.hypot(t.b), t.c.hypot(t.d))?,
@@ -711,6 +750,9 @@ impl<'b> Reader<'_, 'b> {
                 grayscale,
             },
         );
+        if packed_gray {
+            el.name = location;
+        }
         el.rotation = rotation;
         el.reverse = self.graphics.reverse;
         if el.reverse

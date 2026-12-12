@@ -24,8 +24,17 @@ case "$tool" in
     ;;
   cargo-about)
     release=EmbarkStudios/cargo-about/releases/download/0.9.3
-    asset=cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
-    digest=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+    case "$(uname -s)" in
+      MINGW*|MSYS*)
+        asset=cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz
+        digest=9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        tool=cargo-about.exe
+        ;;
+      *)
+        asset=cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
+        digest=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        ;;
+    esac
     member="${asset%.tar.gz}/$tool"
     ;;
   *) printf 'Unknown CI tool: %s\n' "$tool" >&2; exit 1 ;;

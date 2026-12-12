@@ -33,19 +33,55 @@ file or `.vpack` to keep a draft across sessions. Both studios retain edits to
 the bundled samples and the latest imported draft when you switch between them.
 
 On Linux, build the native studio with X11 or Wayland and Vulkan libraries.
-The desktop shell reads local paths in the import and export panels; bind a
-test printer by supplying its IP or hostname and optional port.
+On Windows x64, build with the Rust MSVC toolchain, Visual Studio C++ Build
+Tools and the Windows SDK. The Windows desktop uses Direct3D 11 and
+DirectWrite. For optimized Windows desktop builds, GPUI needs the SDK's
+`fxc.exe`; set `GPUI_FXC_PATH` to the full path if it is not found.
 
 ```sh
 cargo run -p desktop --bin vellum-desktop
 ```
 
-In both studios, start with a template or import a label. Search layers and
-bindings, select a layer, and use arrow keys to nudge it. Drag the web preview's
-handles (or enable **Move**) and drag the desktop elements directly. On desktop,
-press Enter in a property or DPI field to apply it. Variable edits are live:
-**draft defaults** change the template revision, while **preview only** values
-change compiled output without changing the package hash.
+The native studio accepts local paths in the import and export panels. To
+send a thermal job over raw TCP, enter the printer's IP address or hostname
+and optional port. See the [tested environments](PILOT.md#tested-release-environments)
+for the scope of Windows qualification.
+
+In either studio, choose **New label** and set its width and height in
+millimetres or inches. Use **Add layer** to insert text, a Code 128 barcode, a
+rectangle, or a line. Select a layer to edit its position and dimensions in
+millimetres. Drag the web preview's handles (or enable **Move**), drag the
+desktop elements directly, or use the arrow keys to nudge a selected layer.
+On desktop, press Enter to apply a property or DPI change.
+
+Under **Variable data**, use **Add variable** to define a field. Use the **Text**
+type for identifiers such as `000042`. In a text or Code 128 layer, set
+**Source field** to that variable to show the same record value in both
+objects. Enter the value under **Variable data**. **Draft defaults** change
+the template revision; **Preview only** values change the rendered label
+without changing the saved design. Rendered outputs use the current record.
+
+Choose **Canonical .vellum** or **Revision package** in **Output** to save
+an editable design with its saved defaults. Preview-only values are excluded.
+Use **Import label** to reopen it. The current blank
+draft, latest imported draft and sample drafts are kept separately while the
+studio is open. Save the blank draft before starting another one.
+
+### Partial label sheets
+
+Open **Sheet PDF** to set the sheet size, first cell's top-left origin, grid
+size, and pitch in millimetres. Pitch is the distance between neighboring cell
+origins. **Save preset** stores the grid with your editable design. Supply a
+JSON array of typed records and, optionally, a one-based `row,column` start
+cell and used cells such as `1,1; 2,2`. The export fills unused cells in row
+order and starts at the top-left on the next page. The used cells and start
+cell apply only to this export. Normal PDF output still renders one label.
+If the records file exceeds 4 MiB or the sheet export reaches its size limit,
+split the records into smaller batches or simplify the artwork.
+
+Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
+original design. To make a single-label copy for 1.0.0, explicitly **Remove
+preset** and save the resulting design under a different name.
 
 ## CLI
 
@@ -60,13 +96,83 @@ vellum package examples/carton-4x6.vellum --output carton.vpack
 vellum print carton.vpack --data examples/carton-data.json --dry-run
 ```
 
+In PowerShell, use `vellum.exe` and enter each command on one line.
+
 `compile` also supports `epl`, `tspl`, `cpcl`, `svg`, `html`, `pdf`, and `png`.
 `print --tcp HOST[:PORT]` submits a compiled thermal payload (port 9100 by
-default); the receipt confirms stream delivery. `print --dry-run` reports the
+default); its receipt confirms a local stream write. `print --dry-run` reports the
 payload's byte count and SHA-256 without sending it.
+For configured queues, durable local submission and connected site agents, see
+[Managed printing](PRINTING.md).
+For SSCC-96 cartons, use [`vellum rfid prepare` and `vellum agent reconcile-rfid`](examples/print-qualification/README.md#f08-rfid-sscc96)
+to prepare an EPC payload from a bound label and compare independently supplied
+item observations offline.
 `inspect` and `import` accept both thermal source and vendor layout files;
 `import --strict` refuses any import with unsupported-feature diagnostics.
 Output files are written atomically without overwriting existing files.
+
+Use `vellum inspect input --report` to see the recovered objects, their field
+references, and losses before converting. An editable layout can retain field
+bindings. A rendered capture can reconstruct objects or recover placed
+artwork, but has no live binding unless you supply an explicit token map.
+
+For SVG with linked images, pass `--asset-map assets.json` to `inspect`,
+`import`, or `import-batch`. Each key is the exact SVG image reference, and
+its value is a local PNG path relative to the map file. The drawing's
+references are never opened or fetched. Unmapped images block conversion.
+Mapped artwork is embedded as grayscale pixels, so the package renders
+without access to the SVG, map, or PNG. The report records the source PNG's
+digest; these objects have no recovered field bindings.
+
+For gLabels layouts with a named source font, pass `--font-map fonts.json`,
+for example `{"Legacy Label Sans":"monospace"}`. The report names each
+substitution. Vellum uses its built-in text style; it does not load the
+source font or preserve its metrics. Unmapped named fonts block conversion.
+
+Use `--stock-map stock.json` to change single-label stock without moving or
+scaling objects. The map's `from` value must match the normalized `stock`
+from `inspect`; its `to` value uses the same schema and millimetres. A
+replacement that puts any object bounds outside the stock is refused
+before output. The new
+stock and built-in text can reopen in a normal Vellum package; keep the
+source and conversion report for font and stock provenance.
+
+For an external merge with supported text and barcode fields, pass
+`--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every
+referenced merge field (use an identity mapping to keep its name), then pass
+typed record values to `compile` or `print`. The importer does not open the
+source data connection. Unresolved required merge fields, unsupported symbol
+settings, and continuing counters without live-state mapping block conversion
+even without `--strict`; a saved counter start value cannot replace live
+state.
+
+An operator with verified evidence of a live counter can prepare the service
+handoff without converting the label:
+
+```sh
+vellum counter-handoff live-observation.txt --source-name LOT-SEQ --verified-next 0043
+```
+
+The command emits the `source_name`, `source_sha256`, and `verified_next`
+fields for the service's `handoff` object. It hashes the evidence bytes as
+provided and preserves `0043` as text. Keep the evidence file so its digest
+can be checked. This command does not establish authorization, provision a
+counter, or clear an unresolved-counter import refusal.
+
+Batch migration takes distinct source paths and an existing output directory:
+
+```sh
+mkdir converted
+vellum import-batch --strict -o converted label.vpack capture.zpl > conversion.json
+```
+
+Each successful input produces `<input filename>.vellum`; the JSON report
+records the output digest, recovered objects, losses, and any per-input
+failure. A batch continues after an individual failure and exits nonzero if
+any file failed. Paths that cannot be represented as UTF-8 in the report
+are refused per input before writing. The migration report's `blocked` flag
+reflects the selected strict policy. The batch never changes the source
+files or replaces earlier output.
 
 Example templates also include a [pick-face bin label](examples/bin-location.vellum)
 and a [pallet SKU/lot label](examples/pallet-lot.vellum). The carton uses typed data

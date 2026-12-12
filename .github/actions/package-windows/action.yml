@@ -1,0 +1,31 @@
+name: Package Vellum on Windows
+description: Build and smoke-test the x64 MSVC release ZIP on Windows Server.
+inputs:
+  test-workspace:
+    description: Run the native Rust workspace tests as well as the extracted-ZIP smoke test.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Set up the MSVC toolchain and shader compiler
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+        rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rust-docs
+        $fxc = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
+        if (-not (Test-Path -LiteralPath $fxc -PathType Leaf)) {
+          throw "The Windows SDK shader compiler is missing: $fxc"
+        }
+        "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
+    - name: Install the release notice generator
+      shell: bash
+      run: bash scripts/ci-tool.sh cargo-about "$(cygpath -u "$RUNNER_TEMP")/vellum-bin"
+    - name: Build and verify the Windows package
+      shell: pwsh
+      env:
+        TEST_WORKSPACE: ${{ inputs.test-workspace }}
+      run: |
+        $env:Path = "$(Join-Path $env:RUNNER_TEMP 'vellum-bin');$env:Path"
+        ./scripts/package-windows.ps1 (Join-Path $env:RUNNER_TEMP 'vellum-windows-dist') `
+          -TestWorkspace:($env:TEST_WORKSPACE -eq 'true')

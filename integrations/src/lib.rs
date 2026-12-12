@@ -4,6 +4,7 @@ mod client;
 mod http_csv;
 mod mapping;
 mod production;
+mod snapshot;
 mod source;
 
 pub use client::{Client, ClientError, JobState, JobStatus, Submission, SubmitJob};
@@ -13,7 +14,8 @@ pub use production::{
     InstanceReceipt, Production, ProductionError, ProductionInput, ProductionJob, ProductionRecord,
     Publication,
 };
+pub use snapshot::{SnapshotError, fetch_sftp_snapshot, retain_file_snapshot};
 pub use source::{
-    BatchError, ItemReport, Outcome, submit_csv, submit_json_lines, submit_sqlite, submit_tsv,
-    submit_xml,
+    BatchError, ItemReport, Outcome, ReadCommand, submit_csv, submit_json, submit_json_lines,
+    submit_odbc, submit_oledb, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
 };

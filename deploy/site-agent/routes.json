@@ -1,0 +1,9 @@
+{
+  "site-capture": {
+    "format": "zpl",
+    "destination": {
+      "type": "capture_file",
+      "directory": "/var/lib/vellum-agent/captures"
+    }
+  }
+}

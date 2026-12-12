@@ -2,6 +2,7 @@ mod app;
 mod input;
 mod io;
 mod panels;
+mod sheet_panel;
 mod stage;
 
 use app::Desktop;

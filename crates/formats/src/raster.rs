@@ -10,6 +10,7 @@ use crate::{
     Diagnostic, FormatError,
     ingest::Builder,
     scene::{Item, Rect, Resolved, Scene, dot_scale, text_lines},
+    typography::Curve,
 };
 
 pub(crate) fn export(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Vec<u8>, FormatError> {
@@ -247,6 +248,29 @@ fn draw(
                 ));
             }
         }
+        Resolved::ShapedText(outline) => {
+            for glyph in outline {
+                let mut path = PathBuilder::new();
+                for curve in glyph {
+                    match *curve {
+                        Curve::Move(x, y) => path.move_to(x as f32, y as f32),
+                        Curve::Line(x, y) => path.line_to(x as f32, y as f32),
+                        Curve::Cubic(points) => {
+                            let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
+                            path.cubic_to(x1, y1, x2, y2, x, y);
+                        }
+                        Curve::Close => path.close(),
+                    }
+                }
+                pen.path(
+                    path.finish(),
+                    ShapeStyle {
+                        fill: true,
+                        stroke: ir::Length::ZERO,
+                    },
+                );
+            }
+        }
         Resolved::Barcode { .. } => {
             let layout = item.barcode(Some(dpi))?;
             pen.shade = 255;
@@ -392,6 +416,13 @@ pub(crate) fn read_png(
         .map_err(|e| error(&e.to_string()))?;
     let bytes = &data[..info.buffer_size()];
     use png::ColorType::*;
+    if info.color_type != Grayscale {
+        builder.warn(
+            "png_grayscale",
+            location,
+            "PNG color was converted to grayscale; any transparency was flattened onto white.",
+        );
+    }
     let grayscale = match info.color_type {
         Grayscale => bytes.to_vec(),
         GrayscaleAlpha => bytes

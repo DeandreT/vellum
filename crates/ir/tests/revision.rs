@@ -6,6 +6,10 @@ fn physical_units_and_revision_bytes_are_stable() {
         Template::from_json(include_bytes!("../../../examples/carton-4x6.vellum")).unwrap();
     let canonical = template.canonical_json().unwrap();
     assert_eq!(
+        ir::Sha256Digest::of(&canonical).as_str(),
+        "d18527990d306396028ac2df9ade083563d2ec6e037feac114ea18d2bf9ca2c2"
+    );
+    assert_eq!(
         Template::from_json(&canonical)
             .unwrap()
             .canonical_json()

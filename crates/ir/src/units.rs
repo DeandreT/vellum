@@ -78,6 +78,14 @@ impl Length {
     pub fn dots(self, dpi: Dpi) -> i32 {
         self.in_unit(Unit::Dots(dpi)).round() as i32
     }
+
+    pub(crate) fn advance(self, pitch: Self, steps: u16) -> Result<Self, Invalid> {
+        let offset = self.0 + pitch.0 * i64::from(steps);
+        if offset.unsigned_abs() > (MAX_MM * NM_PER_MM) as u64 {
+            return Err(Invalid::Length);
+        }
+        Ok(Self(offset))
+    }
 }
 
 impl Serialize for Length {

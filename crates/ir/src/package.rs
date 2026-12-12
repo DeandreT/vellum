@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use crate::{Invalid, Template};
 
 /// A lowercase hex SHA-256 over the exact retained bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Sha256Digest(String);
 

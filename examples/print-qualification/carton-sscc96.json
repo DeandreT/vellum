@@ -1,0 +1,28 @@
+{
+  "fixture": "F08-RFID-SSCC96",
+  "revision": 1,
+  "epc_scheme": "sscc-96",
+  "company_prefix": "0012345",
+  "partition": 5,
+  "filter": 2,
+  "scenarios": [
+    {
+      "case": "match",
+      "sscc": "000123456789012343",
+      "epc_hex": "315400C0E4287735F2000000",
+      "expectation": "read_back_target_and_match_print"
+    },
+    {
+      "case": "adjacent_control",
+      "sscc": "000123456789012350",
+      "epc_hex": "315400C0E4287735F3000000",
+      "expectation": "adjacent_tag_unchanged"
+    },
+    {
+      "case": "bad_or_interrupted_target",
+      "sscc": "000123456789012367",
+      "epc_hex": "315400C0E4287735F4000000",
+      "expectation": "quarantine_without_success"
+    }
+  ]
+}

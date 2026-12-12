@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "name": "F08 manufacturing asset Code 39",
+  "stock": {"width": 76.2, "height": 38.1, "gap": 2.5},
+  "variables": {"item_id": {"kind": "text"}},
+  "elements": [
+    {
+      "id": "heading",
+      "bounds": {"x": 5, "y": 2.5, "width": 65, "height": 5},
+      "content": {"kind": "text", "text": "ASSET FIXTURE", "style": {"size": 3}}
+    },
+    {
+      "id": "asset-number",
+      "bounds": {"x": 4, "y": 11, "width": 68, "height": 24},
+      "content": {
+        "kind": "barcode",
+        "value": {"kind": "concat", "value": [
+          {"kind": "literal", "value": "ASSET-"}, {"kind": "field", "value": "item_id"}
+        ]},
+        "style": {"symbology": "code39", "module": 0.254, "human_readable": true}
+      }
+    }
+  ]
+}

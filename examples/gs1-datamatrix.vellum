@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "GS1 DataMatrix trade item",
+  "stock": { "width": 90, "height": 28 },
+  "variables": {
+    "gtin": { "kind": "text" },
+    "lot": { "kind": "text" },
+    "serial": { "kind": "text" }
+  },
+  "elements": [
+    {
+      "id": "trade-item",
+      "bounds": { "x": 2, "y": 2, "width": 85, "height": 24 },
+      "content": {
+        "kind": "barcode",
+        "value": { "kind": "gs1", "value": [
+          { "ai": "01", "input": { "kind": "field", "value": "gtin" } },
+          { "ai": "10", "input": { "kind": "field", "value": "lot" } },
+          { "ai": "17", "input": { "kind": "literal", "value": "271231" } },
+          { "ai": "21", "input": { "kind": "field", "value": "serial" } }
+        ] },
+        "style": { "symbology": "gs1_data_matrix", "module": 0.48, "human_readable": true }
+      }
+    }
+  ]
+}

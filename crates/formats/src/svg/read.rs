@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ir::{Content, Ink, Length, PathOp, ShapeStyle};
+use ir::{Content, Ink, Length, PathOp, Sha256Digest, ShapeStyle};
 use roxmltree::{Document, Node};
 use svgtypes::{
     LengthUnit, SimplePathSegment, SimplifyingPathParser, TransformListParser, TransformListToken,
@@ -7,15 +7,16 @@ use svgtypes::{
 };
 
 use crate::{
-    FormatError, Imported, InputFormat,
+    FormatError, Imported, InputFormat, MAX_INPUT_BYTES, SvgAssetLookup,
     ingest::{Affine, Builder, bounds, mm, point, text_style, text_width},
+    migration::REQUIRED_ARTWORK,
     raster::read_png,
 };
 
 const SVG: &str = "http://www.w3.org/2000/svg";
 const MM_PER_PX: f64 = 25.4 / 96.0;
 
-pub(crate) fn import(bytes: &[u8]) -> Result<Imported, FormatError> {
+pub(crate) fn import(bytes: &[u8], lookup: &SvgAssetLookup<'_>) -> Result<Imported, FormatError> {
     let error = |message| FormatError::parse(InputFormat::Svg, "root", message);
     let text = std::str::from_utf8(bytes).map_err(|e| error(e.to_string()))?;
     let xml = Document::parse(text).map_err(|e| error(e.to_string()))?;
@@ -89,7 +90,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, FormatError> {
             ..Affine::IDENTITY
         }
     };
-    visit(&mut builder, root, transform, 0)?;
+    visit(&mut builder, root, transform, 0, lookup)?;
     Ok(builder.finish())
 }
 
@@ -169,6 +170,7 @@ fn visit(
     node: Node<'_, '_>,
     parent: Affine,
     depth: usize,
+    lookup: &SvgAssetLookup<'_>,
 ) -> Result<(), FormatError> {
     if depth > 128 {
         return Err(builder.error("SVG", "element nesting exceeds the supported limit"));
@@ -215,7 +217,7 @@ fn visit(
             builder.unsupported(location, "Group blending was not imported.");
         }
         for child in node.children().filter(Node::is_element) {
-            visit(builder, child, t, depth + 1)?;
+            visit(builder, child, t, depth + 1, lookup)?;
         }
         return Ok(());
     }
@@ -232,8 +234,12 @@ fn visit(
 
     // Parse geometry before mutably borrowing the document builder.
     let number = |key, default| {
-        node.attribute(key)
-            .map(length)
+        let raw = if tag == "image" {
+            property(node, key)
+        } else {
+            node.attribute(key)
+        };
+        raw.map(length)
             .unwrap_or(Ok(default))
             .map_err(|m| FormatError::parse(InputFormat::Svg, location, format!("{key}: {m}")))
     };
@@ -396,24 +402,6 @@ fn visit(
             el
         }
         "image" => {
-            let href = node
-                .attribute("href")
-                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")));
-            let Some(uri) = href.and_then(|href| href.strip_prefix("data:image/png;base64,"))
-            else {
-                builder.unsupported(
-                    location,
-                    "Only inline PNG images are imported; references are never fetched.",
-                );
-                return Ok(());
-            };
-            let Some(rotation) = rotation else {
-                builder.unsupported(location, "Non-orthogonal image transform.");
-                return Ok(());
-            };
-            let bytes = STANDARD
-                .decode(uri)
-                .map_err(|e| builder.error(location, e))?;
             let (mut x, mut y) = (number("x", 0.0)?, number("y", 0.0)?);
             let (mut w, mut h) = (number("width", 0.0)?, number("height", 0.0)?);
             if w <= 0.0 || h <= 0.0 {
@@ -424,7 +412,20 @@ fn visit(
                 );
                 return Ok(());
             }
-            let content = read_png(&bytes, builder, location)?;
+            let Some(rotation) = rotation else {
+                builder.migration_blocker(
+                    REQUIRED_ARTWORK,
+                    location,
+                    "Non-orthogonal image transform cannot be preserved.",
+                );
+                return Ok(());
+            };
+            let href = node
+                .attribute("href")
+                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")));
+            let Some(content) = image_asset(builder, href, location, lookup)? else {
+                return Ok(());
+            };
             let aspect = node
                 .attribute("preserveAspectRatio")
                 .unwrap_or("xMidYMid meet");
@@ -458,6 +459,56 @@ fn visit(
         element.ink = paint.1;
     }
     Ok(())
+}
+
+fn image_asset(
+    builder: &mut Builder,
+    href: Option<&str>,
+    location: &str,
+    lookup: &SvgAssetLookup<'_>,
+) -> Result<Option<Content>, FormatError> {
+    if let Some(data) = href.and_then(|href| href.strip_prefix("data:image/png;base64,")) {
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|e| builder.error(location, e))?;
+        return read_png(&bytes, builder, location).map(Some);
+    }
+    let Some(href) = href.filter(|href| !href.is_empty() && !href.starts_with("data:")) else {
+        builder.migration_blocker(
+            REQUIRED_ARTWORK,
+            location,
+            "Expected an inline or explicitly mapped PNG.",
+        );
+        return Ok(None);
+    };
+    let bytes = match lookup(href) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            builder.migration_blocker(
+                REQUIRED_ARTWORK,
+                location,
+                format!("No local PNG mapping for image reference {href:?}."),
+            );
+            return Ok(None);
+        }
+        Err(error) => {
+            builder.migration_blocker(REQUIRED_ARTWORK, location, error);
+            return Ok(None);
+        }
+    };
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(FormatError::InputTooLarge);
+    }
+    let content = read_png(&bytes, builder, location)?;
+    builder.warn(
+        "svg_embedded_asset",
+        location,
+        format!(
+            "Embedded mapped PNG {href:?}; original PNG SHA-256: {}.",
+            Sha256Digest::of(&bytes).as_str(),
+        ),
+    );
+    Ok(Some(content))
 }
 
 fn imported_paint(

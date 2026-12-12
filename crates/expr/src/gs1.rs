@@ -15,6 +15,8 @@ pub enum Gs1Error {
     Duplicate(String),
     #[error("invalid GS1 value for ({ai}): {reason}")]
     Invalid { ai: String, reason: &'static str },
+    #[error("GS1 DataMatrix requires a GTIN in (01)")]
+    MissingDataMatrixGtin,
 }
 
 #[derive(Clone, Copy)]
@@ -170,6 +172,27 @@ impl Gs1Data {
             hri = tail;
         }
         Self::new(fields)
+    }
+
+    /// Vellum's GS1 DataMatrix trade-item profile: a GTIN and its optional attributes.
+    pub fn validate_datamatrix(&self) -> Result<(), Gs1Error> {
+        let mut has_gtin = false;
+        for (ai, _) in &self.fields {
+            match ai.as_str() {
+                "01" => has_gtin = true,
+                "10" | "11" | "13" | "15" | "17" | "21" => (),
+                _ => {
+                    return Err(Gs1Error::Invalid {
+                        ai: ai.clone(),
+                        reason: "not supported by the GS1 DataMatrix trade-item profile",
+                    });
+                }
+            }
+        }
+        if !has_gtin {
+            return Err(Gs1Error::MissingDataMatrixGtin);
+        }
+        Ok(())
     }
 
     /// Reads scanner/printer wire data with group separators and no leading FNC1.

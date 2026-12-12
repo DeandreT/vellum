@@ -1,6 +1,8 @@
 //! Deterministic module matrices, kept independent of any renderer or device.
 
+mod digital_link;
 mod linear;
+mod pdf417;
 
 use datamatrix::DataMatrixBuilder;
 use expr::gs1::{Gs1Data, Gs1Error};
@@ -76,8 +78,9 @@ impl Modules {
 /// Top, right, bottom and left quiet zones, independent of the payload.
 pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
     match symbology {
-        Symbology::Qr => [4; 4],
-        Symbology::DataMatrix => [1; 4],
+        Symbology::Qr | Symbology::Gs1DigitalLinkQr => [4; 4],
+        Symbology::DataMatrix | Symbology::Gs1DataMatrix => [1; 4],
+        Symbology::Pdf417 => [2; 4],
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
         Symbology::Upca => [0, 9, 0, 9],
@@ -91,7 +94,12 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
         return Err(invalid("empty payload or capacity exceeded"));
     }
     let (width, height, bits, hri) = match symbology {
-        Symbology::Qr => {
+        Symbology::Qr | Symbology::Gs1DigitalLinkQr => {
+            let hri = if symbology == Symbology::Gs1DigitalLinkQr {
+                digital_link::parse(data)?.hri()
+            } else {
+                data.to_owned()
+            };
             let code = if data.is_ascii() {
                 QrCode::encode_text(data, QrCodeEcc::Medium)
             } else {
@@ -107,13 +115,19 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
             for y in 0..size {
                 bits.extend((0..size).map(|x| code.get_module(x, y)));
             }
-            (size as usize, size as usize, bits, data.to_owned())
+            (size as usize, size as usize, bits, hri)
         }
-        Symbology::DataMatrix => {
-            let matrix = DataMatrixBuilder::new()
-                .with_macros(false)
-                .encode_str(data)
-                .map_err(|_| invalid("unencodable text or capacity exceeded"))?;
+        Symbology::DataMatrix | Symbology::Gs1DataMatrix => {
+            let builder = DataMatrixBuilder::new().with_macros(false);
+            let matrix = if symbology == Symbology::Gs1DataMatrix {
+                let gs1 = Gs1Data::parse_hri(data)?;
+                gs1.validate_datamatrix()?;
+                // The leading FNC1 marks GS1; ASCII GS delimits non-predefined fields.
+                builder.with_fnc1_start(true).encode(gs1.wire().as_bytes())
+            } else {
+                builder.encode_str(data)
+            }
+            .map_err(|_| invalid("unencodable text or capacity exceeded"))?;
             let image = matrix.bitmap();
             (
                 image.width(),
@@ -121,6 +135,10 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
                 image.bits().to_vec(),
                 data.to_owned(),
             )
+        }
+        Symbology::Pdf417 => {
+            let (width, height, bits) = pdf417::encode(data)?;
+            (width, height, bits, data.to_owned())
         }
         _ => {
             let (data, hri) = linear::encode(symbology, data)?;

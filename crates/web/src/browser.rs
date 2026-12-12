@@ -105,6 +105,10 @@ pub fn read_file(
 }
 
 pub fn download(artifact: &Artifact, output: Output) -> Result<(), String> {
+    download_as(artifact, output, &output.filename())
+}
+
+pub fn download_as(artifact: &Artifact, output: Output, filename: &str) -> Result<(), String> {
     let window = web_sys::window().ok_or("No browser window")?;
     let document = window.document().ok_or("No browser document")?;
     let body = document.body().ok_or("No browser body")?;
@@ -120,7 +124,7 @@ pub fn download(artifact: &Artifact, output: Output) -> Result<(), String> {
         .dyn_into::<HtmlAnchorElement>()
         .map_err(|_| "Could not create download link")?;
     let url = Url::create_object_url_with_blob(&blob).map_err(|e| js_error("Download", &e))?;
-    anchor.set_download(&output.filename());
+    anchor.set_download(filename);
     anchor.set_href(&url);
     anchor.set_hidden(true);
     if let Err(error) = body.append_child(&anchor) {

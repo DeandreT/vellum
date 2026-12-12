@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "f08-carton-sscc96-offline",
+  "epc_scheme": "sscc-96",
+  "device": "gen2_epc_payload",
+  "label_dpi": 203,
+  "barcode_element": "sscc-barcode",
+  "company_prefix": "0012345",
+  "partition": 5,
+  "filter": 2
+}

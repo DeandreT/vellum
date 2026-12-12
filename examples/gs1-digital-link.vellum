@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "GS1 Digital Link trade item",
+  "stock": { "width": 98, "height": 34 },
+  "variables": {
+    "link": { "kind": "text" }
+  },
+  "elements": [
+    {
+      "id": "trade-item-link",
+      "bounds": { "x": 2, "y": 2, "width": 94, "height": 30 },
+      "content": {
+        "kind": "barcode",
+        "value": { "kind": "field", "value": "link" },
+        "style": { "symbology": "gs1_digital_link_qr", "module": 0.48, "human_readable": true }
+      }
+    }
+  ]
+}

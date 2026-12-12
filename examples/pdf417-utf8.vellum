@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "PDF417 UTF-8 parcel identifier",
+  "stock": { "width": 70, "height": 28 },
+  "variables": {
+    "payload": { "kind": "text" }
+  },
+  "elements": [
+    {
+      "id": "parcel",
+      "bounds": { "x": 2, "y": 2, "width": 65, "height": 24 },
+      "content": {
+        "kind": "barcode",
+        "value": { "kind": "field", "value": "payload" },
+        "style": { "symbology": "pdf417", "module": 0.36 }
+      }
+    }
+  ]
+}

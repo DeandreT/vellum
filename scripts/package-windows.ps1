@@ -45,7 +45,7 @@ try {
         throw 'Packaging the OLE DB bridge requires the x64 .NET Framework compiler and 4.8 reference assemblies.'
     }
     & $csc /nologo /warnaserror /platform:x64 "/lib:$framework" `
-        /r:System.Data.dll /r:System.Web.Extensions.dll "/out:$bridge" integrations/windows-bridge/OleDbBridge.cs
+        /r:System.Data.dll /r:System.Web.Extensions.dll "/out:$bridge" (Get-Item -LiteralPath 'integrations\windows-bridge\OleDbBridge.cs').FullName
 
     $binaries = 'vellum.exe', 'vellum-desktop.exe', 'vellum-integrations.exe' |
         ForEach-Object { Join-Path "target\$target\release" $_ }

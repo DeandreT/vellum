@@ -205,7 +205,7 @@ qualification requires a dedicated SQL Server test environment.
 
 Use only a named, authorized x64 Windows engineering station with Python 3.10+,
 .NET Framework 4.8, x64 `MSOLEDBSQL19`, and an already extracted, verified
-Windows package. Point the runner at the directory containing both
+Windows package. Point the runner at the extracted package root containing both
 `vellum-integrations.exe` and `Vellum.OleDbBridge.exe`. Keep the pair together;
 the production `submit-oledb` command locates its own adjacent bridge.
 
@@ -222,7 +222,7 @@ no credentials, SQL, server or Jobs endpoint and performs no provisioning.
 From the matching source checkout on that station:
 
 ```powershell
-py -3 integrations/tests/oledb_f04.py --windows-package 'C:\F04\extracted\bin'
+py -3 integrations/tests/oledb_f04.py --windows-package 'C:\F04\extracted'
 ```
 
 Each call has a 65-second deadline. The fixture checks an invalid view,

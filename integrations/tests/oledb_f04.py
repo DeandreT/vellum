@@ -140,7 +140,7 @@ def exercise(binary, work, jobs, native):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--windows-package", type=Path, help="authorized local F04 station; extracted bin directory")
+    mode.add_argument("--windows-package", type=Path, help="authorized local F04 station; extracted package root")
     mode.add_argument("--linux-rehearsal", type=Path, help="Linux integration CLI; no provider proof")
     args = parser.parse_args()
     if args.windows_package:

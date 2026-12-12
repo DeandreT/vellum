@@ -107,6 +107,15 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   Three two-module CC-A rows carry eight data codewords and four parity
   codewords. The shared renderer uses the exact stacked geometry, a one-module
   white margin on every side, and both fields in the optional caption.
+- `usps_intelligent_mail` takes a 20-digit tracking string and an optional
+  hyphen followed by 0, 5, 9 or 11 routing digits. Bind both fields as text
+  to preserve leading zeros; the barcode identifier's second digit is 0–4.
+  The encoder derives the 11-bit frame check sequence from the data. The
+  renderer uses 65 four-state bars at 22 bars/inch, 3.683 mm full height and
+  1.27 mm tracker height with the selected bar width. It keeps physical white
+  space around the symbol and rounds each bar's position individually for
+  raster/thermal output. This validates symbol data and geometry; it does not
+  validate USPS assignments, mailpiece placement or mailing eligibility.
 
 ## Revision and print contracts
 

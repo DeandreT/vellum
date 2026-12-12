@@ -297,6 +297,7 @@ pub(super) fn emit_native(
                         | Symbology::Gs1DataBarLimited
                         | Symbology::Gs1DataBarExpanded
                         | Symbology::Gs1DataBarOmniCompositeA
+                        | Symbology::UspsIntelligentMail
                 )
             {
                 return Ok(None);

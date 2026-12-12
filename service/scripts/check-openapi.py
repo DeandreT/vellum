@@ -207,6 +207,19 @@ def controls(doc, sources, samples):
         require(not validator(doc, doc["components"]["schemas"][name]).is_valid(bad),
                 f"{name}: invalid control accepted: {bad}")
     published = samples["publishRevision"]
+    require(published["request:table"]["manifest"]["template_schema_version"] == 1,
+            "lookup declarations alone must not require a newer template")
+    tagged = samples["submitJob"]["request:table"]["data"]["destination"]
+    table = tagged["value"]
+    check = validator(doc, doc["components"]["schemas"]["Value"])
+    require(check.is_valid({**tagged, "value": {**table, "rows": []}}), "empty table rejected")
+    for change in ({"columns": {}}, {"columns": {"code": "lookup_table"}},
+                   {"columns": {str(i): "text" for i in range(65)}},
+                   {"rows": [{**table["rows"][0], "facility": tagged}]},
+                   {"rows": [{"code": "000042"}]}):
+        require(not check.is_valid({**tagged, "value": {**table, **change}}),
+                f"invalid lookup structure accepted: {change.keys()}")
+    print("OPENAPI_TABLE_OK external lookup, scalar cells and typed binding negatives")
     package = published["request:v2"]
     manifest = package["manifest"]
     require([published["request"]["manifest"]["package_version"], manifest["package_version"]] == [1, 2],

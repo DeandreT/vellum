@@ -245,6 +245,36 @@
         "properties": {"revision_id": {"$ref": "#/components/schemas/Id"}, "sha256": {"$ref": "#/components/schemas/Digest"}}
       },
       "Value": {
+        "description": "Supply the exact type declared by the template variable. Tables are external record inputs, never saved defaults, editable scalar values or nested cells. An operator form may reference a table by name for presentation only.",
+        "oneOf": [
+          {"$ref": "#/components/schemas/ScalarValue"},
+          {
+            "type": "object", "additionalProperties": false, "required": ["type", "value"],
+            "properties": {"type": {"const": "lookup_table"}, "value": {"$ref": "#/components/schemas/LookupTable"}}
+          }
+        ]
+      },
+      "LookupTable": {
+        "type": "object", "additionalProperties": false, "required": ["key", "columns", "rows"],
+        "description": "An ordered snapshot. key names a declared text column. Each row must contain exactly the declared columns with matching scalar types. Key values are nonempty unique strings; preserve leading zeros. Duplicate column or cell members are rejected during decoding. Binding validates cross-field constraints the schema cannot express. The complete request still has a 2 MiB limit.",
+        "properties": {
+          "key": {"type": "string", "pattern": "\\S"},
+          "columns": {
+            "type": "object", "minProperties": 1, "maxProperties": 64,
+            "propertyNames": {"pattern": "\\S"},
+            "additionalProperties": {"enum": ["text", "integer", "decimal", "boolean", "date"]}
+          },
+          "rows": {
+            "type": "array", "maxItems": 10000,
+            "items": {
+              "type": "object", "minProperties": 1, "maxProperties": 64,
+              "propertyNames": {"pattern": "\\S"},
+              "additionalProperties": {"$ref": "#/components/schemas/ScalarValue"}
+            }
+          }
+        }
+      },
+      "ScalarValue": {
         "type": "object", "required": ["type", "value"], "additionalProperties": false,
         "properties": {"type": {"type": "string"}, "value": {}},
         "oneOf": [

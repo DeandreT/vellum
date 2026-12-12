@@ -74,3 +74,37 @@ are `NotoSans-Regular.ttf` and `NotoSansArabic-Regular.ttf` from Arch's
 OpenType layout tables and copyright/license records, removes hints, and
 gives the subsets distinct family and PostScript names. Use fontTools 4.69.1
 to reproduce the retained bytes.
+
+## Repeating order lines
+
+Open [order-lines.vellum](order-lines.vellum) in Studio and load the separate
+[typed preview record](order-lines.json). Both CLI and Studio render `000042`
+followed by `000107`. The `print_on_label` boolean hides source row 3, `000213`;
+Studio reports the hidden row. Reference bars are fixed outside the detail
+region, at x = 4 and 68 mm.
+
+Select **Order lines** to edit the source table, row height, boolean condition,
+or column definitions. For a new table, select an existing OpenType text
+layer and enter a declared lookup-table variable in **Repeat from table**.
+This opts the label into schema 3 and uses the selected layer as the first
+column. Columns use the existing typed binding syntax. For example, to bind
+the row identifier without dropping its leading zeros:
+
+```json
+{"kind":"row_field","value":{"column":"order_id","column_type":"text"}}
+```
+
+**Show row when** accepts a typed boolean expression. Clear it to show all
+rows. Visible rows occupy consecutive slots at the configured pitch in
+source order. A table with too many visible rows blocks export; cell text
+uses its individual shrink or error policy. The table renders through the
+same outline path as the typography fixture.
+
+Preview records stay external. Save and reopen the `.vellum` or `.vpack`,
+then load the same record again to reproduce the output. The editable design
+keeps its intentional heading default, `ORDER DETAIL`, even after a
+preview-only heading edit. To export the approved record from the CLI:
+
+```sh
+vellum compile order-lines.vellum --data order-lines.json --format pdf -o order-lines.pdf
+```

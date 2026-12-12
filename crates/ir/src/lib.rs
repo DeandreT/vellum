@@ -1,6 +1,7 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
 mod package;
+mod rows;
 mod sheet;
 mod typography;
 mod units;
@@ -14,6 +15,7 @@ use thiserror::Error;
 pub use package::{
     FormField, OperatorForm, RevisionPackage, Sha256Digest, TemplatePackageManifest,
 };
+pub use rows::{REPEATING_ROWS_SCHEMA_VERSION, RowColumn, RowsLayout};
 pub use sheet::{SheetCell, SheetPreset};
 pub use typography::{
     EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TypographyStyle,
@@ -39,6 +41,11 @@ pub enum Invalid {
     SchemaVersion(u16),
     #[error("embedded fonts and shaped text require template schema version 2")]
     TypographySchema,
+    #[error("invalid repeating rows in {element}: {reason}")]
+    RepeatingRows {
+        element: String,
+        reason: &'static str,
+    },
     #[error("invalid embedded font: {0}")]
     Font(&'static str),
     #[error("invalid stock dimensions or margins")]
@@ -236,6 +243,9 @@ pub enum Content {
         value: Expr,
         style: TypographyStyle,
     },
+    RepeatRows {
+        layout: RowsLayout,
+    },
     Barcode {
         value: Expr,
         style: BarcodeStyle,
@@ -308,6 +318,7 @@ impl Content {
         match self {
             Self::Text { style, .. } | Self::Field { style, .. } => style.size > Length::ZERO,
             Self::ShapedText { style, .. } => style.valid(),
+            Self::RepeatRows { .. } => true,
             Self::Barcode { style, .. } => style.module > Length::ZERO,
             Self::Rectangle { style } | Self::Ellipse { style } => shape(style),
             Self::Line { end, stroke } => *end != Point::default() && *stroke > Length::ZERO,
@@ -378,6 +389,12 @@ impl Template {
     }
 
     pub fn validate(&self) -> Result<(), Invalid> {
+        if !matches!(
+            self.schema_version,
+            SCHEMA_VERSION | TYPOGRAPHY_SCHEMA_VERSION | REPEATING_ROWS_SCHEMA_VERSION
+        ) {
+            return Err(Invalid::SchemaVersion(self.schema_version));
+        }
         self.validate_typography()?;
         if let Some(form) = &self.operator_form {
             form.validate(&self.variables)?;
@@ -429,7 +446,19 @@ impl Template {
                     return Err(Invalid::RasterBudget);
                 }
             }
-            if let Some(expression) = element.content.expression() {
+            let rows = match &element.content {
+                Content::RepeatRows { layout } => {
+                    layout.validate(self, element)?;
+                    Some(layout)
+                }
+                _ => None,
+            };
+            for expression in element
+                .content
+                .expression()
+                .into_iter()
+                .chain(rows.into_iter().flat_map(RowsLayout::expressions))
+            {
                 let mut unknown = None;
                 expression.visit_fields(&mut |field| {
                     if unknown.is_none() && !self.variables.contains_key(field) {

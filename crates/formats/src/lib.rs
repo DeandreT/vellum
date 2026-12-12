@@ -4,6 +4,7 @@ mod ingest;
 mod migration;
 mod pdf;
 mod raster;
+mod rows;
 mod scene;
 mod sheet;
 mod svg;

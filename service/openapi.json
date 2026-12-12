@@ -360,7 +360,10 @@
             "required": ["package_version", "template_schema_version", "template_sha256", "template_bytes"],
             "properties": {
               "package_version": {"type": "integer", "enum": [1, 2]},
-              "template_schema_version": {"type": "integer", "enum": [1, 2]},
+              "template_schema_version": {
+                "type": "integer", "enum": [1, 2, 3],
+                "description": "repeat_rows requires template schema 3, not package version 3. Table declarations alone do not require schema 3. A repeating region binds an external table in source order, with 1–16 styled columns and at most 256 visible rows that must fit. Form-bearing packages must embed the full font chain for each row column too."
+              },
               "template_sha256": {"$ref": "#/components/schemas/Digest"},
               "template_bytes": {"$ref": "#/components/schemas/Length"}
             }

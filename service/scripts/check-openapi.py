@@ -243,6 +243,15 @@ def controls(doc, sources, ops, samples):
     schema = doc["components"]["schemas"]["RevisionPackage"]
     require(not validator(doc, schema).is_valid(unknown), "unknown package version accepted")
     print("OPENAPI_PACKAGES_OK verified v1/v2 requests, version/form mismatches and unknown version")
+    for key, version in (("request:rows", 1), ("request:rows_form", 2)):
+        rows = published[key]
+        meta = rows["manifest"]
+        require((meta["package_version"], meta["template_schema_version"]) == (version, 3),
+                "repeat_rows template and package versions must be independent")
+        for field, unsupported in (("template_schema_version", 4), ("package_version", 3)):
+            bad = {**rows, "manifest": {**meta, field: unsupported}}
+            require(not validator(doc, schema).is_valid(bad), f"accepted unsupported {field}")
+    print("OPENAPI_ROWS_OK schema 3, packages 1 and 2, typed rows and ZPL")
 
 
 def main():

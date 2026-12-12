@@ -98,7 +98,7 @@ impl Typography {
             font,
             fallback,
         };
-        template.schema_version = TYPOGRAPHY_SCHEMA_VERSION;
+        template.schema_version = template.schema_version.max(TYPOGRAPHY_SCHEMA_VERSION);
         template.elements[index].content = Content::ShapedText {
             value,
             style: style.clone(),

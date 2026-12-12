@@ -351,7 +351,14 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
         let fields = view.properties.iter().map(|(property, input)| {
             div()
                 .w(px(
-                    if matches!(property, Property::Binding | Property::Expression) {
+                    if matches!(
+                        property,
+                        Property::Binding
+                            | Property::Expression
+                            | Property::RepeatTable
+                            | Property::RepeatCondition
+                            | Property::RepeatColumns
+                    ) {
                         300.0
                     } else {
                         148.0

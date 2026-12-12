@@ -1,5 +1,6 @@
 //! Toolkit-independent studio actions, output choices and draft preview state.
 
+mod rows;
 mod typography;
 
 use std::{collections::BTreeMap, path::Path};
@@ -181,6 +182,10 @@ pub enum Property {
     ShapedAlignment,
     Module,
     Expression,
+    RepeatTable,
+    RepeatHeight,
+    RepeatCondition,
+    RepeatColumns,
 }
 
 impl Property {
@@ -205,6 +210,10 @@ impl Property {
             Self::ShapedAlignment => "Alignment (left, center, right)",
             Self::Module => "Module (mm)",
             Self::Expression => "Binding expression (JSON)",
+            Self::RepeatTable => "Repeat from table",
+            Self::RepeatHeight => "Row height (mm)",
+            Self::RepeatCondition => "Show row when (JSON)",
+            Self::RepeatColumns => "Text columns (JSON)",
         }
     }
 }
@@ -585,7 +594,17 @@ impl Studio {
         match &el.content {
             Content::ShapedText { value, style } => {
                 typography::properties(self.editor.template(), &mut properties, value, style);
+                if self
+                    .editor
+                    .template()
+                    .variables
+                    .values()
+                    .any(|variable| variable.kind == ValueType::LookupTable)
+                {
+                    properties.push((Property::RepeatTable, String::new()));
+                }
             }
+            Content::RepeatRows { layout } => rows::properties(&mut properties, layout),
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
                 properties.push((Property::TextSize, style.size.mm().to_string()));
@@ -669,6 +688,10 @@ impl Studio {
                 property,
                 text,
             )?,
+            Property::RepeatTable
+            | Property::RepeatHeight
+            | Property::RepeatCondition
+            | Property::RepeatColumns => rows::edit(&mut selected, property, text)?,
             Property::Text => match &mut selected.content {
                 Content::Text { text: content, .. } => *content = text.into(),
                 _ => return Err(invalid("a literal text element")),
@@ -828,7 +851,12 @@ impl Studio {
             let template = draft.as_ref().unwrap_or_else(|| self.editor.template());
             match formats::compile(template, self.editor.preview_record(), format, options) {
                 Ok(output) => {
-                    for code in ["font_unavailable", "text_shrunk", "font_substitution"] {
+                    for code in [
+                        "row_hidden",
+                        "font_unavailable",
+                        "text_shrunk",
+                        "font_substitution",
+                    ] {
                         issues.extend(
                             output
                                 .diagnostics

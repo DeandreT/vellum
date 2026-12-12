@@ -65,6 +65,7 @@ enum Mutation {
     Remove(String),
     Replace(Box<Element>),
     Sheet(Option<SheetPreset>),
+    SchemaVersion(u16),
     Variable {
         name: String,
         definition: Option<Variable>,
@@ -258,10 +259,13 @@ impl Editor {
     }
 
     pub fn replace(&mut self, element: Element) -> Result<(), EditError> {
-        self.commit(
-            vec![Mutation::Replace(Box::new(element))],
-            self.selection.clone(),
-        )
+        let needs_version = matches!(element.content, Content::RepeatRows { .. })
+            && self.template.schema_version < ir::REPEATING_ROWS_SCHEMA_VERSION;
+        let mut changes = vec![Mutation::Replace(Box::new(element))];
+        if needs_version {
+            changes.push(Mutation::SchemaVersion(ir::REPEATING_ROWS_SCHEMA_VERSION));
+        }
+        self.commit(changes, self.selection.clone())
     }
 
     pub fn set_sheet_preset(&mut self, preset: Option<SheetPreset>) -> Result<(), EditError> {
@@ -467,6 +471,9 @@ fn apply(
             Mutation::Replace(Box::new(previous))
         }
         Mutation::Sheet(preset) => Mutation::Sheet(std::mem::replace(&mut template.sheet, preset)),
+        Mutation::SchemaVersion(version) => {
+            Mutation::SchemaVersion(std::mem::replace(&mut template.schema_version, version))
+        }
         Mutation::Variable {
             name,
             definition,

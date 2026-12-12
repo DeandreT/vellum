@@ -280,6 +280,18 @@ impl Imported {
             {
                 rename_fields(value, names);
             }
+            if let Content::RepeatRows { layout } = &mut element.content {
+                if let Some(target) = names.get(&layout.table) {
+                    layout.table.clone_from(target);
+                }
+                for expression in layout
+                    .show_when
+                    .iter_mut()
+                    .chain(layout.columns.iter_mut().map(|column| &mut column.value))
+                {
+                    rename_fields(expression, names);
+                }
+            }
         }
         if external
             && !required.is_empty()
@@ -332,6 +344,18 @@ impl Imported {
 
 fn fields(content: &Content) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
+    if let Content::RepeatRows { layout } = content {
+        names.insert(layout.table.clone());
+        for expression in layout
+            .show_when
+            .iter()
+            .chain(layout.columns.iter().map(|column| &column.value))
+        {
+            expression.visit_fields(&mut |name| {
+                names.insert(name.to_owned());
+            });
+        }
+    }
     if let Some(expression) = content.expression() {
         expression.visit_fields(&mut |name| {
             names.insert(name.to_owned());
@@ -342,7 +366,7 @@ fn fields(content: &Content) -> BTreeSet<String> {
 
 fn rename_fields(expression: &mut Expr, names: &BTreeMap<String, String>) {
     match expression {
-        Expr::Literal(_) | Expr::Integer(_) => {}
+        Expr::Literal(_) | Expr::Integer(_) | Expr::RowField { .. } => {}
         Expr::Field(name) => {
             if let Some(target) = names.get(name) {
                 name.clone_from(target);

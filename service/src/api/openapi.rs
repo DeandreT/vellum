@@ -2,6 +2,47 @@
 use super::*;
 use serde_json::{Value, json};
 
+fn repeating_rows(samples: &mut Value, carton: &ir::Template) {
+    let mut template = ir::Template::from_json(include_bytes!(
+        "../../../qualification/f03/order-lines.vellum"
+    ))
+    .unwrap();
+    // Use the actual service dimensions, retaining the row fixture's margins.
+    template.stock.width = carton.stock.width;
+    template.stock.height = carton.stock.height;
+    let plain = checked_package(&template, 1);
+    template.operator_form = Some(ir::OperatorForm {
+        title: "Order detail".into(),
+        fields: vec![ir::FormField {
+            variable: "order_lines".into(),
+            label: "Order lines".into(),
+        }],
+    });
+    let portable = checked_package(&template, 2);
+    assert!(serde_json::to_vec(&portable).unwrap().len() <= MAX_CONTENT);
+    samples["publishRevision"]["request:rows"] = json!(plain);
+    samples["publishRevision"]["request:rows_form"] = json!(portable);
+    let mut input = samples["submitJob"]["request"].clone();
+    let data: Record =
+        serde_json::from_str(include_str!("../../../qualification/f03/order-lines.json")).unwrap();
+    input["data"] = json!(data);
+    let request: Submit = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(json!(request), input);
+    let label = compile(
+        &portable.verify().unwrap(),
+        &data,
+        OutputFormat::Zpl,
+        CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(!label.bytes.is_empty() && label.bytes.len() <= MAX_CONTENT);
+    samples["submitJob"]["request:rows"] = input;
+    template.schema_version = 2;
+    assert!(RevisionPackage::new(&template).is_err());
+    template.schema_version = 4;
+    assert!(RevisionPackage::new(&template).is_err());
+}
+
 fn checked_package(template: &ir::Template, version: u16) -> RevisionPackage {
     let package = RevisionPackage::new(template).unwrap();
     let bytes = serde_json::to_vec(&package).unwrap();
@@ -119,6 +160,7 @@ async fn wire_samples() {
         samples["submitJob"][case] = body;
     }
     samples["publishRevision"]["request:table"] = json!(lookup_package);
+    repeating_rows(&mut samples, &template);
     if let Some(path) = std::env::var_os("VELLUM_OPENAPI_SAMPLES") {
         std::fs::write(path, serde_json::to_vec(&samples).unwrap()).unwrap();
     }

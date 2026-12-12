@@ -2,7 +2,9 @@
 
 pub mod gs1;
 
-use ir::{ArithmeticOp, DateMask, Expr, Filter, Record, Schema, TableError, Value, ValueType};
+use ir::{
+    ArithmeticOp, DateMask, Expr, Filter, LookupTable, Record, Schema, TableError, Value, ValueType,
+};
 use thiserror::Error;
 
 use gs1::{Gs1Data, Gs1Error, check_digit};
@@ -41,6 +43,10 @@ pub enum BindingError {
     },
     #[error("a lookup table must be used through a lookup expression")]
     ScalarRequired,
+    #[error("a row field is only available inside a repeating row")]
+    RowScope,
+    #[error("the row visibility condition must return a boolean")]
+    RowCondition,
     #[error("integer arithmetic requires two integer operands")]
     ArithmeticType,
     #[error("integer arithmetic overflow")]
@@ -56,6 +62,7 @@ pub enum BindingError {
 pub struct Bindings<'a> {
     schema: &'a Schema,
     record: &'a Record,
+    row: Option<&'a Record>,
 }
 
 impl<'a> Bindings<'a> {
@@ -82,7 +89,11 @@ impl<'a> Bindings<'a> {
                 _ => (),
             }
         }
-        Ok(Self { schema, record })
+        Ok(Self {
+            schema,
+            record,
+            row: None,
+        })
     }
 
     pub fn evaluate(&self, expression: &Expr) -> Result<String, BindingError> {
@@ -90,7 +101,29 @@ impl<'a> Bindings<'a> {
         display(&self.eval(expression, 0, &mut operations)?)
     }
 
-    fn input(&self, name: &str) -> Result<&Value, BindingError> {
+    pub fn evaluate_boolean(&self, expression: &Expr) -> Result<bool, BindingError> {
+        let mut operations = 4096;
+        match self.eval(expression, 0, &mut operations)? {
+            Value::Boolean(value) => Ok(value),
+            _ => Err(BindingError::RowCondition),
+        }
+    }
+
+    pub fn table(&self, name: &str) -> Result<&'a LookupTable, BindingError> {
+        match self.input(name)? {
+            Value::LookupTable(table) => Ok(table),
+            _ => Err(BindingError::LookupType(name.to_owned())),
+        }
+    }
+
+    pub fn in_row(&self, row: &'a Record) -> Self {
+        Self {
+            row: Some(row),
+            ..*self
+        }
+    }
+
+    fn input(&self, name: &str) -> Result<&'a Value, BindingError> {
         let definition = self
             .schema
             .get(name)
@@ -118,6 +151,23 @@ impl<'a> Bindings<'a> {
                 let value = self.input(name)?;
                 if matches!(value, Value::LookupTable(_)) {
                     return Err(BindingError::ScalarRequired);
+                }
+                value.clone()
+            }
+            Expr::RowField {
+                column,
+                column_type,
+            } => {
+                let row = self.row.ok_or(BindingError::RowScope)?;
+                let value = row
+                    .get(column)
+                    .ok_or_else(|| BindingError::Missing(column.clone()))?;
+                if value.kind() != *column_type {
+                    return Err(BindingError::Type {
+                        field: column.clone(),
+                        expected: *column_type,
+                        actual: value.kind(),
+                    });
                 }
                 value.clone()
             }
@@ -176,7 +226,8 @@ impl<'a> Bindings<'a> {
         column: &str,
         expected: ValueType,
     ) -> Result<Value, BindingError> {
-        let (Value::LookupTable(table), Value::Text(key)) = (self.input(name)?, key) else {
+        let table = self.table(name)?;
+        let Value::Text(key) = key else {
             return Err(BindingError::LookupType(name.to_owned()));
         };
         let invalid_column = || BindingError::LookupColumn {

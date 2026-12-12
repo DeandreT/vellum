@@ -114,13 +114,23 @@ impl RevisionPackage {
         if template.operator_form.is_none() {
             return Ok(1);
         }
+        let check = |style: &crate::TypographyStyle| {
+            for digest in std::iter::once(&style.font).chain(&style.fallback) {
+                if !template.fonts.contains_key(digest) {
+                    return Err(Invalid::Font("release package is missing a declared font"));
+                }
+            }
+            Ok(())
+        };
         for element in &template.elements {
-            if let Content::ShapedText { style, .. } = &element.content {
-                for digest in std::iter::once(&style.font).chain(&style.fallback) {
-                    if !template.fonts.contains_key(digest) {
-                        return Err(Invalid::Font("release package is missing a declared font"));
+            match &element.content {
+                Content::ShapedText { style, .. } => check(style)?,
+                Content::RepeatRows { layout } => {
+                    for column in &layout.columns {
+                        check(&column.style)?;
                     }
                 }
+                _ => {}
             }
         }
         Ok(2)

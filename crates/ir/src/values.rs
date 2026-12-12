@@ -180,6 +180,10 @@ pub enum Expr {
     Literal(String),
     Integer(i64),
     Field(String),
+    RowField {
+        column: String,
+        column_type: ValueType,
+    },
     Concat(Vec<Expr>),
     Format {
         input: Box<Expr>,
@@ -202,7 +206,7 @@ pub enum Expr {
 impl Expr {
     pub fn visit_fields(&self, visit: &mut impl FnMut(&str)) {
         match self {
-            Self::Literal(_) | Self::Integer(_) => (),
+            Self::Literal(_) | Self::Integer(_) | Self::RowField { .. } => (),
             Self::Field(name) => visit(name),
             Self::Concat(parts) => {
                 for part in parts {

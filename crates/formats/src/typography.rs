@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ir::{
-    Align, Element, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TypographyStyle,
-};
+use ir::{Align, Bounds, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TypographyStyle};
 use rustybuzz::{
     BufferFlags, Direction, Face, GlyphBuffer, UnicodeBuffer, shape,
     ttf_parser::{GlyphId, OutlineBuilder},
@@ -14,7 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{Diagnostic, FormatError};
 
 const MAX_TEXT_BYTES: usize = 16 * 1024;
-const MAX_OUTLINE_OPS: usize = 200_000;
+pub(crate) const MAX_OUTLINE_OPS: usize = 200_000;
 
 pub(crate) type Outline = Vec<Vec<Curve>>;
 
@@ -24,6 +22,24 @@ pub(crate) enum Curve {
     Line(f64, f64),
     Cubic([f64; 6]),
     Close,
+}
+
+impl Curve {
+    pub(crate) fn translate(&mut self, dx: f64, dy: f64) {
+        match self {
+            Self::Move(x, y) | Self::Line(x, y) => {
+                *x += dx;
+                *y += dy;
+            }
+            Self::Cubic(points) => {
+                for [x, y] in points.as_chunks_mut().0 {
+                    *x += dx;
+                    *y += dy;
+                }
+            }
+            Self::Close => (),
+        }
+    }
 }
 
 fn outline_face(bytes: &[u8]) -> Option<Face<'_>> {
@@ -106,13 +122,13 @@ impl<'a> Line<'a> {
 
 pub(crate) fn layout(
     text: &str,
-    element: &Element,
+    id: &str,
+    bounds: Bounds,
     style: &TypographyStyle,
     assets: &BTreeMap<Sha256Digest, EmbeddedFont>,
     diagnostics: &mut Vec<Diagnostic>,
     charge: impl Fn(usize) -> Result<(), FormatError>,
 ) -> Result<Outline, FormatError> {
-    let id = &element.id;
     if text.len() > MAX_TEXT_BYTES {
         return Err(FormatError::render(id, "shaped text exceeds 16 KiB"));
     }
@@ -179,7 +195,7 @@ pub(crate) fn layout(
         }
     }
 
-    let (width, height) = (element.bounds.width.mm(), element.bounds.height.mm());
+    let (width, height) = (bounds.width.mm(), bounds.height.mm());
     let requested = style.size.mm();
     let line_height = |line: &Line<'_>| {
         if line.height() > 0.0 {

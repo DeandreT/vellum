@@ -3,10 +3,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{
-    Align, Content, Invalid, Length, SCHEMA_VERSION, Sha256Digest, TYPOGRAPHY_SCHEMA_VERSION,
-    Template,
-};
+use crate::{Align, Content, Invalid, Length, SCHEMA_VERSION, Sha256Digest, Template};
 
 pub const MAX_EMBEDDED_FONT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FONT_CHAIN: usize = 8;
@@ -141,10 +138,8 @@ impl Template {
     }
 
     pub(crate) fn validate_typography(&self) -> Result<(), Invalid> {
-        match self.schema_version {
-            SCHEMA_VERSION if self.has_typography() => return Err(Invalid::TypographySchema),
-            SCHEMA_VERSION | TYPOGRAPHY_SCHEMA_VERSION => {}
-            version => return Err(Invalid::SchemaVersion(version)),
+        if self.schema_version == SCHEMA_VERSION && self.has_typography() {
+            return Err(Invalid::TypographySchema);
         }
         let mut bytes = 0;
         for (digest, font) in &self.fonts {

@@ -5,7 +5,7 @@ use ir::{
     TextStyle,
 };
 
-use crate::{Diagnostic, FormatError, OutputFormat, typography};
+use crate::{Diagnostic, FormatError, OutputFormat, rows, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rect {
@@ -121,9 +121,18 @@ impl<'a> Scene<'a> {
                 }
                 Content::ShapedText { value, style } => Resolved::ShapedText(typography::layout(
                     &bind(value)?,
-                    element,
+                    &element.id,
+                    element.bounds,
                     style,
                     &template.fonts,
+                    &mut scene.diagnostics,
+                    &charge,
+                )?),
+                Content::RepeatRows { layout } => Resolved::ShapedText(rows::layout(
+                    element,
+                    layout,
+                    template,
+                    &bindings,
                     &mut scene.diagnostics,
                     &charge,
                 )?),
@@ -140,6 +149,12 @@ impl<'a> Scene<'a> {
                 _ => Resolved::Other,
             };
             let outside = outside_page(element, scene.width, scene.height);
+            if outside && matches!(element.content, Content::RepeatRows { .. }) {
+                return Err(FormatError::render(
+                    &element.id,
+                    "repeating row region crosses the stock edge",
+                ));
+            }
             if outside {
                 scene.diagnostics.push(Diagnostic::warning(
                     "outside_stock",

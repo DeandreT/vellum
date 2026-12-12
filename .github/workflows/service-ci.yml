@@ -4,7 +4,7 @@ on:
   pull_request: {}
   push:
     branches: [main]
-    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', '.github/workflows/service-ci.yml']
+    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', 'qualification/f03/order-lines.*', '.github/workflows/service-ci.yml']
 
 permissions:
   contents: read

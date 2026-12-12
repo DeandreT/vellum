@@ -324,6 +324,7 @@ fn content_name(content: &ir::Content) -> &'static str {
             ..
         } => "OpenType text",
         ShapedText { .. } => "Bound OpenType text",
+        RepeatRows { .. } => "Repeating rows",
         Barcode { .. } => "Barcode",
         Rectangle { .. } => "Rectangle",
         Line { .. } => "Line",
@@ -389,6 +390,17 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
 }
 
 fn property(studio: State, status: Status, key: Property, value: String) -> impl IntoView {
+    if matches!(key, Property::RepeatCondition | Property::RepeatColumns) {
+        return view! {
+            <label class="wide">
+                <span>{key.title()}</span>
+                <textarea rows=3 prop:value=value on:change=move |e| {
+                    mutate(studio, status, |s| s.set_property(key, &event_target_value(&e)));
+                }></textarea>
+            </label>
+        }
+        .into_any();
+    }
     if key == Property::Binding {
         let names = Memo::new(move |_| {
             studio.with(|s| {

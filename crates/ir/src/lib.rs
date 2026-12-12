@@ -160,6 +160,7 @@ pub enum Symbology {
     Gs1DataBarOmnidirectional,
     Gs1DataBarLimited,
     Gs1DataBarExpanded,
+    Gs1DataBarOmniCompositeA,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

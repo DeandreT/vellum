@@ -1,13 +1,16 @@
+mod cca;
+mod linked;
+
 use anyd::{codes::databar::DataBarEncoder, output::Encoding, traits::Encode};
 use expr::gs1::Gs1Data;
 use ir::Symbology;
 
-use crate::BarcodeError;
+use crate::{BarcodeError, Modules, quiet_zones};
 
-pub(super) fn encode(
-    symbology: Symbology,
-    data: &str,
-) -> Result<(Vec<bool>, String), BarcodeError> {
+pub(super) fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError> {
+    if symbology == Symbology::Gs1DataBarOmniCompositeA {
+        return cca::encode(data);
+    }
     let invalid = |reason| BarcodeError::Invalid { symbology, reason };
     let gs1 = Gs1Data::parse_hri(data)?;
     let wire = gs1.wire();
@@ -34,7 +37,13 @@ pub(super) fn encode(
         }
     };
     match encoder.encode(&symbol) {
-        Ok(Encoding::Linear(pattern)) => Ok((pattern.modules, gs1.hri())),
+        Ok(Encoding::Linear(pattern)) => Ok(Modules {
+            width: pattern.modules.len(),
+            height: 1,
+            bits: pattern.modules,
+            quiet: quiet_zones(symbology),
+            hri: gs1.hri(),
+        }),
         _ => Err(invalid("could not encode the validated DataBar payload")),
     }
 }

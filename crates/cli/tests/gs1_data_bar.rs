@@ -8,7 +8,8 @@ const LABEL: &[u8] = include_bytes!("../../../examples/gs1-data-bar.vellum");
 const DATA: &[u8] = include_bytes!("../../../examples/gs1-data-bar-data.json");
 const GTIN: &str = "(01)00012345600012";
 const EXPANDED: &str = "(01)00012345600012(10)L0042(17)271231(21)000042";
-const PROFILES: [(&str, &str, &str, &str); 3] = [
+const COMPOSITE: &str = "(01)00012345600012(17)271231";
+const PROFILES: [(&str, &str, &str, &str); 4] = [
     (
         "gs1_data_bar_omnidirectional",
         "DataBar Omni",
@@ -27,18 +28,27 @@ const PROFILES: [(&str, &str, &str, &str); 3] = [
         EXPANDED,
         "010001234560001210L0042\u{1d}1727123121000042",
     ),
+    (
+        "gs1_data_bar_omni_composite_a",
+        "DataBar Omni",
+        COMPOSITE,
+        "0100012345600012",
+    ),
 ];
 
 fn label_bytes(profile: &str) -> Vec<u8> {
     let mut fixture: Value = serde_json::from_slice(LABEL).unwrap();
-    let content = &mut fixture["elements"][0]["content"];
-    if profile != "gs1_data_bar_expanded" {
-        content["value"]["value"]
-            .as_array_mut()
-            .unwrap()
-            .truncate(1);
+    let element = &mut fixture["elements"][0];
+    let ais = element["content"]["value"]["value"].as_array_mut().unwrap();
+    match profile {
+        "gs1_data_bar_expanded" => {}
+        "gs1_data_bar_omni_composite_a" => {
+            ais.retain(|field| matches!(field["ai"].as_str(), Some("01" | "17")));
+            element["bounds"]["height"] = json!(21);
+        }
+        _ => ais.truncate(1),
     }
-    content["style"]["symbology"] = json!(profile);
+    element["content"]["style"]["symbology"] = json!(profile);
     serde_json::to_vec(&fixture).unwrap()
 }
 

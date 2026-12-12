@@ -296,6 +296,7 @@ pub(super) fn emit_native(
                         | Symbology::Gs1DataBarOmnidirectional
                         | Symbology::Gs1DataBarLimited
                         | Symbology::Gs1DataBarExpanded
+                        | Symbology::Gs1DataBarOmniCompositeA
                 )
             {
                 return Ok(None);

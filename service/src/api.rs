@@ -19,6 +19,9 @@ use crate::{
     storage::{MAX_CONTENT, Storage},
 };
 
+#[cfg(test)]
+mod openapi;
+
 #[derive(Clone)]
 pub struct App {
     pub db: PgPool,

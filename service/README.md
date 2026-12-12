@@ -32,6 +32,21 @@ standalone worker runs during the hook, so it can exercise the complete job path
 
 ## HTTP API v1
 
+Import [openapi.json](openapi.json) (OpenAPI 3.1.1) into an API client.
+Replace the example API and agent origins with their respective listeners.
+The `submitJob` example uses the carton data below; substitute a published
+revision and authorized route and persist a fresh key before submitting.
+
+Update the document in the same change as a route or wire type. From the
+repository root, run `python3 service/scripts/check-openapi.py` with Python
+3.12+, `jsonschema==4.26.0` and the service Rust toolchain. It fetches the
+[dated OAI schema](https://spec.openapis.org/oas/3.1/schema/2025-09-15)
+and checks its SHA-256; use `--standard PATH` for a local copy. It compares
+literal Axum routes (including merged routers), required parameters and
+security, then validates samples from the service's Rust types and error
+responses without a running service or database. Extend the checker for new
+router syntax and add representative samples for new operations.
+
 Send `Authorization: Bearer <access_token>` on all `/v1` endpoints. Human
 endpoints require the stated Entra delegated scope and a corresponding Vellum
 membership. Operators can access jobs only for their assigned sites. A cross-tenant

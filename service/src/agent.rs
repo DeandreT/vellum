@@ -15,6 +15,21 @@ use crate::{
     storage::Storage,
 };
 
+#[cfg(test)]
+pub(crate) fn openapi_claim(receipt: serde_json::Value) -> serde_json::Value {
+    let receipt: Receipt = serde_json::from_value(receipt).unwrap();
+    assert!(matches!(receipt.outcome, Outcome::Uncertain));
+    serde_json::to_value(Claim {
+        job_id: Uuid::from_u128(1),
+        attempt_id: Uuid::from_u128(2),
+        printer_id: "carton-capture".into(),
+        content_format: "zpl".into(),
+        content_sha256: Sha256Digest::of(b"sample").as_str().into(),
+        content_length: 6,
+    })
+    .unwrap()
+}
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/v1/agent/claims", post(claim))

@@ -26,4 +26,9 @@ jobs:
       - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
       - run: cargo fmt --all --manifest-path service/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path service/Cargo.toml --all-targets -- -D warnings
+      - name: Validate OpenAPI and compare Axum routes and wire samples
+        run: |
+          python3 -m venv "$RUNNER_TEMP/openapi"
+          "$RUNNER_TEMP/openapi/bin/python" -m pip install jsonschema==4.26.0
+          "$RUNNER_TEMP/openapi/bin/python" service/scripts/check-openapi.py
       - run: bash service/scripts/test-local.sh

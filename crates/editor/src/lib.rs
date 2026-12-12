@@ -85,6 +85,19 @@ enum Mutation {
     },
 }
 
+impl Mutation {
+    fn retain_after_preview_load(&mut self) -> bool {
+        match self {
+            Self::PreviewValue { .. } => false,
+            Self::Variable { preview_value, .. } => {
+                *preview_value = None;
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
 impl Editor {
     pub fn new(template: Template) -> Result<Self, EditError> {
         template.validate()?;
@@ -137,6 +150,18 @@ impl Editor {
     pub fn set_preview_record(&mut self, record: Record) -> Result<(), EditError> {
         Bindings::new(&self.template.variables, &record)?;
         self.preview = record;
+        // Previous preview edits refer to the replaced snapshot. Preserve
+        // document history without letting undo mix rows from the two inputs.
+        for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            entry
+                .forward
+                .retain_mut(Mutation::retain_after_preview_load);
+            entry
+                .inverse
+                .retain_mut(Mutation::retain_after_preview_load);
+        }
+        self.undo.retain(|entry| !entry.forward.is_empty());
+        self.redo.retain(|entry| !entry.forward.is_empty());
         Ok(())
     }
 
@@ -342,9 +367,10 @@ impl Editor {
         let Some(entry) = self.undo.back() else {
             return Ok(false);
         };
-        try_apply(&mut self.template, &mut self.preview, &entry.inverse)?;
-        if let Some(entry) = self.undo.pop_back() {
+        let forward = try_apply(&mut self.template, &mut self.preview, &entry.inverse)?;
+        if let Some(mut entry) = self.undo.pop_back() {
             self.selection = entry.selection_before.clone();
+            entry.forward = forward;
             self.redo.push(entry);
         }
         Ok(true)
@@ -354,9 +380,10 @@ impl Editor {
         let Some(entry) = self.redo.last() else {
             return Ok(false);
         };
-        try_apply(&mut self.template, &mut self.preview, &entry.forward)?;
-        if let Some(entry) = self.redo.pop() {
+        let inverse = try_apply(&mut self.template, &mut self.preview, &entry.forward)?;
+        if let Some(mut entry) = self.redo.pop() {
             self.selection = entry.selection_after.clone();
+            entry.inverse = inverse;
             self.undo.push_back(entry);
         }
         Ok(true)

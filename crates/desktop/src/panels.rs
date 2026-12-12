@@ -350,11 +350,13 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
     } else {
         let fields = view.properties.iter().map(|(property, input)| {
             div()
-                .w(px(if *property == Property::Binding {
-                    300.0
-                } else {
-                    148.0
-                }))
+                .w(px(
+                    if matches!(property, Property::Binding | Property::Expression) {
+                        300.0
+                    } else {
+                        148.0
+                    },
+                ))
                 .min_w(px(0.0))
                 .child(label(property.title(), input.clone()))
         });
@@ -442,7 +444,32 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                         .children(view.variables.iter().map(|(name, input)| {
                             div().w(px(148.0)).child(label(name.clone(), input.clone()))
                         })),
-                ),
+                )
+                .children(
+                    view.studio
+                        .editor
+                        .template()
+                        .variables
+                        .iter()
+                        .filter(|(_, variable)| variable.kind == ir::ValueType::LookupTable)
+                        .map(|(name, _)| {
+                            let rows = view.studio.variable_text(name);
+                            div().text_color(rgb(MUTED)).child(if rows.is_empty() {
+                                format!("{name} · Lookup table · Load a preview record")
+                            } else {
+                                format!("{name} · Lookup table · {rows} · Preview only")
+                            })
+                        }),
+                )
+                .when(!view.studio.editor.preview_record().is_empty(), |panel| {
+                    panel.child(
+                        button("clear-preview", "Clear preview data", false).on_click(cx.listener(
+                            |view, _, _, cx| {
+                                view.edit(cx, |studio| studio.load_preview_data(b"{}"));
+                            },
+                        )),
+                    )
+                }),
         )
         .child(outputs(view, cx))
 }
@@ -458,7 +485,7 @@ fn add_variable(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
             VARIABLE_TYPES.into_iter().enumerate().map(|(index, kind)| {
                 button(
                     ("field-type", index),
-                    format!("{kind:?}"),
+                    editor::studio::variable_type_title(kind),
                     view.variable_kind == kind,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -606,7 +633,7 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
             "ZPL, EPL2, TSPL, CPCL, SVG, PDF, DYMO, P-touch, gLabels, NiceLabel and Zebra print captures."
         ))
-        .child(label("Label file path",view.input.clone()))
+        .child(label("Label or preview record path",view.input.clone()))
         .child(label("Source / output DPI",view.dpi_field.clone()))
         .child(label("Capture token mapping",view.tokens.clone()))
         .child(label("NiceLabel fallback capture",view.fallback.clone()))
@@ -615,6 +642,9 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(label("Replacement PNG · optional local file",view.png_path.clone()))
         .child(primary("import-run",if view.studio.imported_source().is_some() { "Replace imported draft" } else { "Import into draft" }).when(view.busy,|button| button.opacity(0.45))
             .on_click(cx.listener(|view,_,_,cx| view.import(cx))))
+        .child(button("load-preview", "Load typed JSON as preview data", false)
+            .when(view.busy, |button| button.opacity(0.45))
+            .on_click(cx.listener(|view, _, _, cx| view.load_preview_data(cx))))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
             "BarTender .btw: use a Zebra ZPL driver and Print to File, then import the resulting .prn or .zpl."
         ))

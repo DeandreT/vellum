@@ -52,6 +52,7 @@ async fn wire_samples() {
         }],
     });
     let with_form = checked_package(&template, 2);
+    let (lookup_package, lookup_request) = lookup_table(&template, body);
     let published = Published {
         revision_id: request.revision_id,
         sha256: Sha256Digest::of(&serde_json::to_vec(&package).unwrap()),
@@ -73,7 +74,7 @@ async fn wire_samples() {
     };
     let mut samples = json!({
         "publishRevision": {"request": package, "request:v2": with_form, "201": published, "200": published},
-        "submitJob": {"request": request, "201": submitted, "200": submitted},
+        "submitJob": {"request": request, "request:table": lookup_request, "201": submitted, "200": submitted},
         "jobStatus": {"200": status},
         "claimAttempt": {"200": claim},
         "unresolvedAttempts": {"200": [claim]},
@@ -98,7 +99,68 @@ async fn wire_samples() {
             .unwrap();
         samples["submitJob"][status.as_str()] = serde_json::from_slice(&bytes).unwrap();
     }
+    samples["publishRevision"]["request:table"] = json!(lookup_package);
     if let Some(path) = std::env::var_os("VELLUM_OPENAPI_SAMPLES") {
         std::fs::write(path, serde_json::to_vec(&samples).unwrap()).unwrap();
     }
+}
+
+fn lookup_table(carton: &ir::Template, body: &Value) -> (RevisionPackage, Submit) {
+    let mut template = carton.clone();
+    template.variables.get_mut("destination").unwrap().kind = ir::ValueType::LookupTable;
+    template
+        .operator_form
+        .as_mut()
+        .unwrap()
+        .fields
+        .push(ir::FormField {
+            variable: "destination".into(),
+            label: "Facilities".into(),
+        });
+    let field = template
+        .elements
+        .iter_mut()
+        .find(|e| e.id == "destination")
+        .unwrap();
+    let ir::Content::Field { value, .. } = &mut field.content else {
+        panic!("expected carton destination field")
+    };
+    *value = ir::Expr::Lookup {
+        table: "destination".into(),
+        key: Box::new(ir::Expr::Literal("000042".into())),
+        column: "facility".into(),
+        column_type: ir::ValueType::Text,
+    };
+    let package = checked_package(&template, 2);
+    let mut input = body.clone();
+    input["data"]["destination"] = json!({
+        "type": "lookup_table",
+        "value": {
+            "key": "code", "columns": {"code": "text", "facility": "text"},
+            "rows": [{"code": {"type": "text", "value": "000042"}, "facility": body["data"]["destination"]}]
+        }
+    });
+    let request: Submit = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(json!(request), input);
+    let mut data: Record = serde_json::from_value(input["data"].clone()).unwrap();
+    let render = |record: &Record| {
+        compile(
+            &template,
+            record,
+            OutputFormat::Zpl,
+            CompileOptions::default(),
+        )
+    };
+    assert!(!render(&data).unwrap().bytes.is_empty());
+    assert!(compile(carton, &data, OutputFormat::Zpl, CompileOptions::default()).is_err());
+    let ir::Value::LookupTable(table) = data.get_mut("destination").unwrap() else {
+        panic!("expected external table")
+    };
+    table.rows.push(table.rows[0].clone());
+    assert!(render(&data).is_err());
+    let duplicate = r#"{"type":"lookup_table","value":{"key":"k","columns":{"k":"text","k":"text"},"rows":[]}}"#;
+    assert!(serde_json::from_str::<ir::Value>(duplicate).is_err());
+    let duplicate_cell = r#"{"type":"lookup_table","value":{"key":"k","columns":{"k":"text"},"rows":[{"k":{"type":"text","value":"a"},"k":{"type":"text","value":"b"}}]}}"#;
+    assert!(serde_json::from_str::<ir::Value>(duplicate_cell).is_err());
+    (package, request)
 }

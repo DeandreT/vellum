@@ -342,7 +342,7 @@ fn fields(content: &Content) -> BTreeSet<String> {
 
 fn rename_fields(expression: &mut Expr, names: &BTreeMap<String, String>) {
     match expression {
-        Expr::Literal(_) => {}
+        Expr::Literal(_) | Expr::Integer(_) => {}
         Expr::Field(name) => {
             if let Some(target) = names.get(name) {
                 name.clone_from(target);
@@ -358,6 +358,16 @@ fn rename_fields(expression: &mut Expr, names: &BTreeMap<String, String>) {
             for part in parts {
                 rename_fields(&mut part.input, names);
             }
+        }
+        Expr::Lookup { table, key, .. } => {
+            if let Some(target) = names.get(table) {
+                table.clone_from(target);
+            }
+            rename_fields(key, names);
+        }
+        Expr::Arithmetic { left, right, .. } => {
+            rename_fields(left, names);
+            rename_fields(right, names);
         }
     }
 }

@@ -1,6 +1,6 @@
 use editor::studio::{InsertKind, Output, Property, Sample, Studio, element_frame, token_map};
 use formats::OutputFormat;
-use ir::{Dpi, Unit, ValueType};
+use ir::{Dpi, Unit, Value, ValueType};
 
 #[test]
 fn draft_defaults_drive_preview_outputs_and_revision_and_are_undoable() {
@@ -34,6 +34,79 @@ fn draft_defaults_drive_preview_outputs_and_revision_and_are_undoable() {
     assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
     studio.history(true).unwrap();
     assert_eq!(studio.variable_text("destination"), "DEN DOCK-11");
+}
+
+#[test]
+fn preview_edit_mode_stays_with_the_draft_that_loaded_the_record() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    let revision = studio.revision().unwrap();
+    let editable_outputs = [Output::Template, Output::Package];
+    let original = editable_outputs.map(|output| {
+        studio.output = output;
+        studio.artifact().unwrap()
+    });
+    studio
+        .load_preview_data(br#"{"destination":{"type":"text","value":"PREVIEW DOCK"}}"#)
+        .unwrap();
+    studio.open_sample(Sample::Bin).unwrap();
+    assert!(studio.save_defaults);
+    studio.save_defaults = false;
+    studio.open_sample(Sample::Carton).unwrap();
+    assert_eq!(studio.variable_text("destination"), "PREVIEW DOCK");
+    studio.open_sample(Sample::Bin).unwrap();
+    assert!(!studio.save_defaults);
+    studio.save_defaults = true;
+
+    studio.open_sample(Sample::Carton).unwrap();
+    assert!(!studio.save_defaults);
+    studio
+        .set_variable("destination", "EDITED PREVIEW")
+        .unwrap();
+    assert_eq!(
+        studio.editor.preview_record()["destination"],
+        Value::Text("EDITED PREVIEW".into())
+    );
+    assert_eq!(studio.revision().unwrap().manifest(), revision.manifest());
+    for (output, saved) in editable_outputs.into_iter().zip(original) {
+        studio.output = output;
+        assert_eq!(studio.artifact().unwrap(), saved);
+    }
+    studio.open_sample(Sample::Bin).unwrap();
+    assert!(studio.save_defaults);
+}
+
+#[test]
+fn schema_undo_and_redo_only_restore_values_from_the_current_preview_record() {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    studio
+        .create_blank("Item label", "4", "2", Unit::In)
+        .unwrap();
+    studio.add_variable("batch", ValueType::Text).unwrap();
+    studio.add_variable("item_id", ValueType::Text).unwrap();
+    studio
+        .load_preview_data(
+            br#"{"batch":{"type":"text","value":"batch-A"},"item_id":{"type":"text","value":"000042"}}"#,
+        )
+        .unwrap();
+    let original_preview = studio.editor.preview_record().clone();
+
+    for _ in 0..2 {
+        studio.history(false).unwrap();
+        assert!(!studio.editor.template().variables.contains_key("item_id"));
+        assert!(!studio.editor.preview_record().contains_key("item_id"));
+        studio.history(true).unwrap();
+        assert_eq!(studio.editor.preview_record(), &original_preview);
+        assert_eq!(studio.editor.template().variables["item_id"].default, None);
+    }
+
+    studio.history(false).unwrap();
+    studio
+        .load_preview_data(br#"{"batch":{"type":"text","value":"batch-B"}}"#)
+        .unwrap();
+    studio.history(true).unwrap();
+    assert!(studio.editor.template().variables.contains_key("item_id"));
+    assert!(!studio.editor.preview_record().contains_key("item_id"));
+    assert_eq!(studio.variable_text("batch"), "batch-B");
 }
 
 #[test]

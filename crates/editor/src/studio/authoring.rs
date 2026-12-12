@@ -5,13 +5,25 @@ use ir::{
 
 use super::{Studio, StudioError};
 
-pub const VARIABLE_TYPES: [ValueType; 5] = [
+pub const VARIABLE_TYPES: [ValueType; 6] = [
     ValueType::Text,
     ValueType::Integer,
     ValueType::Decimal,
     ValueType::Boolean,
     ValueType::Date,
+    ValueType::LookupTable,
 ];
+
+pub const fn variable_type_title(kind: ValueType) -> &'static str {
+    match kind {
+        ValueType::Text => "Text",
+        ValueType::Integer => "Integer",
+        ValueType::Decimal => "Decimal",
+        ValueType::Boolean => "Boolean",
+        ValueType::Date => "Date",
+        ValueType::LookupTable => "Lookup table",
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertKind {
@@ -160,6 +172,18 @@ impl Studio {
         } else {
             raw.trim()
         };
+        if self
+            .editor
+            .template()
+            .variables
+            .get(name)
+            .is_some_and(|field| field.kind == ValueType::LookupTable)
+        {
+            return Err(StudioError::Input {
+                field: "Source field".into(),
+                expected: "a scalar variable; select a column in Binding expression for a lookup",
+            });
+        }
         let value = Expr::Field(name.into());
         selected.content = match selected.content {
             Content::Text { style, .. }

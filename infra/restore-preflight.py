@@ -25,6 +25,13 @@ def canonical_uuid(value):
     return str(UUID(value)) == value and UUID(value).int != 0
 
 
+def unique_members(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate inventory member")
+    return result
+
+
 def digest(path):
     with path.open("rb") as data:
         return hashlib.file_digest(data, "sha256").hexdigest()
@@ -64,7 +71,7 @@ def verify_journal(agent, source, copy, gateway, job):
 
 
 def preflight(args):
-    evidence = json.loads(args.evidence.read_text())
+    evidence = json.loads(args.evidence.read_text(), object_pairs_hook=unique_members)
     target = {field: evidence[field] for field in (
         "instance", "restoredHost", "sourceEpoch", "closedEpoch", "job", "payloadSha256", "payloadBytes",
     )}

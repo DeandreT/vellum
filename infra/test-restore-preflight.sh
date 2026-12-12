@@ -81,6 +81,24 @@ jq -cn --arg id "$other_job" '
   {unix_ms:4,event:"finished",job_id:$id,outcome:{status:"submitted",evidence:{kind:"capture_file",path:"unused"}}},
   {unix_ms:5,event:"acknowledged",job_id:$id}
 ' >> "$temp/resolved"
+# Gateway A witnessed this job; B completed an unrelated job. Construct raw
+# duplicate members without passing the ambiguous object through jq.
+jq -c 'if .event=="initialized" then .scope.agent_id="gateway-b" else . end' \
+  "$temp/resolved" > "$temp/gateway-b.jsonl"
+gateway_b=$(jq -cn --arg endpoint "$endpoint" \
+  --arg digest "$(sha256sum < "$temp/gateway-b.jsonl" | cut -d ' ' -f1)" \
+  '{id:"gateway-b",endpoint:$endpoint,sha256:$digest}')
+inventory_a=$(cat "$temp/evidence.json")
+printf '%s,"gateways":[%s]}\n' "${inventory_a%\}}" "$gateway_b" > "$temp/evidence.json"
+deny_preflight 'missing, unreadable or malformed'
+jq -c --argjson b "$gateway_b" '.gateways += [$b]' <<< "$inventory_a" > "$temp/evidence.json"
+deny_preflight 'witnesses a possible handoff'
+jq -c --argjson b "$gateway_b" '.gateways = [$b]' <<< "$inventory_a" > "$temp/clean"
+sed 's/"id":"gateway-b"/"id":"gateway-a","id":"gateway-b"/' "$temp/clean" > "$temp/evidence.json"
+deny_preflight 'missing, unreadable or malformed'
+mv -- "$temp/clean" "$temp/evidence.json"
+preflight | jq -e '.disposition == "reviewed_no_handoff_candidate"' >/dev/null
+printf 'Duplicate gateways and nested ID refused; witnessed A plus clean B refused; B alone produced a candidate.\n'
 mv -- "$temp/resolved" "$temp/gateway-a.jsonl"
 inventory
 jq '.completeJournalCoverage=false' "$temp/evidence.json" > "$temp/incomplete.json"
@@ -92,6 +110,7 @@ mv -- "$temp/wrong-scope.json" "$temp/evidence.json"
 deny_preflight 'scope does not match'
 inventory
 candidate=$(preflight)
+if [[ ${2:-} == --preflight-only ]]; then exit 0; fi
 export JOURNAL_REF RECOVERY_JOB_APPROVAL
 JOURNAL_REF=$(jq -er '.journalRef' <<< "$candidate")
 RECOVERY_JOB_APPROVAL=$(jq -c '.approved=true' <<< "$candidate")

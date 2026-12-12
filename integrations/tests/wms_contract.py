@@ -265,7 +265,7 @@ class CliTest(unittest.TestCase):
             env=self.env,
             check=False,
             capture_output=True,
-            text=True,
+            text=not isinstance(stdin, bytes),
             input=stdin,
             timeout=12,
         )
@@ -715,9 +715,13 @@ class Contract(CliTest):
         writer.writerow({**TYPED_CARTON, "lot": "different-lot"})
         writer.writerow({**TYPED_CARTON, "carton_id": "CARTON-0043", "due": "2026-02-30"})
         writer.writerow({**TYPED_CARTON, "carton_id": "CARTON-0044"})
-        reports = self.run_cli(
-            "submit-tsv", "--mapping", LOOKUP_MAPPING, "-", stdin=output.getvalue(), code=2,
-        )
+        # excel-tab already emits CRLF. Windows text-mode stdin would turn it into CRCRLF.
+        payload = output.getvalue().encode("utf-8")
+        command = ("submit-tsv", "--mapping", LOOKUP_MAPPING, "-")
+        bad_header = payload.replace(b"\r\n", b"\r\r\n", 1)
+        self.assertEqual(self.run_cli(*command, stdin=bad_header, code=1), [])
+        self.assertEqual(self.fixture.requests, [])
+        reports = self.run_cli(*command, stdin=payload, code=2)
         self.assertEqual(
             [row["status"] for row in reports],
             ["submitted", "invalid_record", "rejected", "invalid_record", "submitted"],

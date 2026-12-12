@@ -12,8 +12,9 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot, submit_csv,
-    submit_json, submit_json_lines, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
+    Client, Mapping, ReadCommand, fetch_csv_snapshot, fetch_sftp_snapshot, retain_file_snapshot,
+    submit_csv, submit_json, submit_json_lines, submit_odbc, submit_oledb, submit_sqlite,
+    submit_tsv, submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -75,6 +76,22 @@ enum Command {
         parameters: Vec<(String, String)>,
         database: PathBuf,
     },
+    /// Submit a fixed lookup against an approved view through a Linux ODBC DSN
+    SubmitOdbc {
+        #[command(flatten)]
+        lookup: Lookup,
+        #[arg(long, env = "VELLUM_ODBC_DSN", hide_env_values = true)]
+        dsn: String,
+    },
+    /// Submit a fixed lookup through the native Windows SQL Server OLE DB bridge
+    SubmitOledb {
+        #[command(flatten)]
+        lookup: Lookup,
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        catalog: String,
+    },
     /// Download an HTTP CSV export, retain it, and submit its records
     SubmitHttp {
         #[arg(long)]
@@ -113,6 +130,26 @@ enum Command {
         tenant: Uuid,
         job_id: Uuid,
     },
+}
+
+#[derive(clap::Args)]
+struct Lookup {
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long)]
+    view: String,
+    #[arg(long)]
+    key_column: String,
+    #[arg(long)]
+    key: String,
+}
+
+impl Lookup {
+    fn read(self) -> Result<(Mapping, ReadCommand), Box<dyn Error>> {
+        let command = ReadCommand::new(&self.view, &self.key_column, &self.key)?;
+        let mapping = Mapping::from_reader(File::open(self.mapping)?)?;
+        Ok((mapping, command))
+    }
 }
 
 fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -176,6 +213,18 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 }
             }
             submit_sqlite(&client, &mapping, &database, &sql, &values, report)?
+        }
+        Command::SubmitOdbc { lookup, dsn } => {
+            let (mapping, command) = lookup.read()?;
+            submit_odbc(&client, &mapping, &dsn, &command, report)?
+        }
+        Command::SubmitOledb {
+            lookup,
+            server,
+            catalog,
+        } => {
+            let (mapping, command) = lookup.read()?;
+            submit_oledb(&client, &mapping, &server, &catalog, &command, report)?
         }
         Command::SubmitHttp {
             mapping,

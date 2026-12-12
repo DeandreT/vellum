@@ -5,7 +5,7 @@ use ir::{
     TextStyle,
 };
 
-use crate::{Diagnostic, FormatError, OutputFormat};
+use crate::{Diagnostic, FormatError, OutputFormat, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rect {
@@ -51,6 +51,7 @@ impl Rect {
 
 pub(crate) enum Resolved {
     Text(String, TextStyle),
+    ShapedText(typography::Outline),
     Barcode { value: String, modules: Modules },
     Other,
 }
@@ -75,6 +76,16 @@ impl<'a> Scene<'a> {
         format: OutputFormat,
     ) -> Result<Self, FormatError> {
         template.validate()?;
+        Self::from_validated(template, record, format, |_| Ok(()))
+    }
+
+    /// Build a scene from a template already validated by the caller.
+    pub(crate) fn from_validated(
+        template: &'a Template,
+        record: &Record,
+        format: OutputFormat,
+        charge: impl Fn(usize) -> Result<(), FormatError>,
+    ) -> Result<Self, FormatError> {
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
@@ -89,6 +100,7 @@ impl<'a> Scene<'a> {
             height: height.mm(),
         };
         for element in &template.elements {
+            charge(element.id.len().saturating_mul(2).saturating_add(256))?;
             let bind = |expression| {
                 bindings
                     .evaluate(expression)
@@ -98,10 +110,26 @@ impl<'a> Scene<'a> {
                     })
             };
             let resolved = match &element.content {
-                Content::Text { text, style } => Resolved::Text(text.clone(), *style),
-                Content::Field { value, style } => Resolved::Text(bind(value)?, *style),
+                Content::Text { text, style } => {
+                    charge(text.len())?;
+                    Resolved::Text(text.clone(), *style)
+                }
+                Content::Field { value, style } => {
+                    let text = bind(value)?;
+                    charge(text.len())?;
+                    Resolved::Text(text, *style)
+                }
+                Content::ShapedText { value, style } => Resolved::ShapedText(typography::layout(
+                    &bind(value)?,
+                    element,
+                    style,
+                    &template.fonts,
+                    &mut scene.diagnostics,
+                    &charge,
+                )?),
                 Content::Barcode { value, style } => {
                     let value = bind(value)?;
+                    charge(value.len().saturating_mul(32))?;
                     let modules =
                         encode(style.symbology, &value).map_err(|source| FormatError::Barcode {
                             element: element.id.clone(),
@@ -266,6 +294,12 @@ pub(crate) fn layout_barcode<'a>(
     } else {
         module
     };
+    let min_bar_height = match style.symbology {
+        Symbology::Gs1DataBarOmnidirectional => 33.0 * module,
+        Symbology::Gs1DataBarLimited => 10.0 * module,
+        Symbology::Gs1DataBarExpanded => 34.0 * module,
+        _ => 0.0,
+    };
     let height = if linear {
         bounds.height.mm()
     } else {
@@ -275,7 +309,10 @@ pub(crate) fn layout_barcode<'a>(
     // Account for up to half a nanometre per module plus the bound itself.
     let longest_axis = (modules.width() + ql + qr).max(modules.height() + qt + qb);
     let slack = (longest_axis as f64 + 1.0) * 0.000_000_5 + f64::EPSILON;
-    if width > bounds.width.mm() + slack || height > bounds.height.mm() + slack || bar_height <= 0.0
+    if width > bounds.width.mm() + slack
+        || height > bounds.height.mm() + slack
+        || bar_height <= 0.0
+        || bar_height + slack < min_bar_height
     {
         return Err(FormatError::render(
             location,

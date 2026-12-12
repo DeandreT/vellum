@@ -1,0 +1,46 @@
+[Unit]
+Description=Vellum outbound site print agent
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=vellum-agent
+Group=vellum-agent
+EnvironmentFile=/etc/vellum-agent/agent.env
+Environment=HOME=/var/lib/vellum-agent
+StateDirectory=vellum-agent
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/vellum-agent
+UMask=0077
+ExecStart=/usr/local/bin/vellum agent run \
+    --journal /var/lib/vellum-agent/journal.jsonl \
+    --routes /etc/vellum-agent/routes.json \
+    --endpoint ${VELLUM_AGENT_ENDPOINT} --agent-id ${VELLUM_AGENT_ID} \
+    --curl-path /usr/bin/curl \
+    --token-file /etc/vellum-agent/credentials/bearer \
+    --cert /etc/vellum-agent/credentials/client.pem \
+    --key /etc/vellum-agent/credentials/client.key
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+KillMode=control-group
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

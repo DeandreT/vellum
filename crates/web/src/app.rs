@@ -18,6 +18,8 @@ use crate::{
 type Status = RwSignal<Option<String>>;
 type State = RwSignal<Studio>;
 
+mod sheet;
+
 pub fn app() -> impl IntoView {
     match from_url() {
         Ok(studio) => studio_view(RwSignal::new(studio)).into_any(),
@@ -31,6 +33,7 @@ fn studio_view(studio: State) -> impl IntoView {
     let status = RwSignal::new(None::<String>);
     let drawer = RwSignal::new(false);
     let new_label = RwSignal::new(false);
+    let sheet = RwSignal::new(false);
     let digest = Memo::new(move |_| {
         studio.with(|state| {
             state
@@ -40,9 +43,12 @@ fn studio_view(studio: State) -> impl IntoView {
         })
     });
     let keyboard = move |event: KeyboardEvent| {
-        if event.key() == "Escape" && (drawer.get_untracked() || new_label.get_untracked()) {
+        if event.key() == "Escape"
+            && (drawer.get_untracked() || new_label.get_untracked() || sheet.get_untracked())
+        {
             drawer.set(false);
             new_label.set(false);
+            sheet.set(false);
             return;
         }
         if event
@@ -92,11 +98,13 @@ fn studio_view(studio: State) -> impl IntoView {
                     <button aria-expanded=move || drawer.get().to_string()
                         on:click=move |_| {
                             new_label.set(false);
+                            sheet.set(false);
                             drawer.update(|open| *open = !*open);
                         }>"Import label"</button>
                     <button class="primary" aria-expanded=move || new_label.get().to_string()
                         on:click=move |_| {
                             drawer.set(false);
+                            sheet.set(false);
                             status.set(None);
                             new_label.update(|open| *open = !*open);
                         }>"New label"</button>
@@ -107,7 +115,7 @@ fn studio_view(studio: State) -> impl IntoView {
                 {canvas(studio, status)}
                 <aside class="right" aria-label="Inspector">
                     {inspector(studio, status)}
-                    {outputs(studio, status)}
+                    {outputs(studio, status, sheet)}
                 </aside>
             </div>
             <footer class="statusbar">
@@ -122,6 +130,9 @@ fn studio_view(studio: State) -> impl IntoView {
             {import_drawer(studio, status, drawer)}
             <Show when=move || new_label.get()>
                 {move || new_label_form(studio, status, new_label)}
+            </Show>
+            <Show when=move || sheet.get()>
+                {move || sheet::dialog(studio, status, sheet)}
             </Show>
         </main>
     }
@@ -308,6 +319,11 @@ fn content_name(content: &ir::Content) -> &'static str {
     match content {
         Text { .. } => "Text",
         Field { .. } => "Bound text",
+        ShapedText {
+            value: ir::Expr::Literal(_),
+            ..
+        } => "OpenType text",
+        ShapedText { .. } => "Bound OpenType text",
         Barcode { .. } => "Barcode",
         Rectangle { .. } => "Rectangle",
         Line { .. } => "Line",
@@ -458,7 +474,7 @@ fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> i
     }
 }
 
-fn outputs(studio: State, status: Status) -> impl IntoView {
+fn outputs(studio: State, status: Status, sheet: RwSignal<bool>) -> impl IntoView {
     let artifact = Memo::new(move |_| {
         studio.with(|s| {
             s.artifact()
@@ -515,6 +531,10 @@ fn outputs(studio: State, status: Status) -> impl IntoView {
             <div class="action-row">
                 <button class="primary" disabled=move || artifact.with(Result::is_err) on:click=save>"Download"</button>
                 <button disabled=move || artifact.with(|a| a.as_ref().ok().and_then(|a| a.text(format())).is_none()) on:click=copy>"Copy text"</button>
+                <button aria-expanded=move || sheet.get().to_string() on:click=move |_| {
+                    status.set(None);
+                    sheet.set(true);
+                }>"Sheet PDF"</button>
             </div>
         </section>
     }
@@ -689,7 +709,7 @@ fn diagnostic_list(items: Vec<Diagnostic>) -> impl IntoView {
     view! {
         <ul class="diagnostics">
             {items.into_iter().map(|item| {
-                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported" };
+                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported", Severity::Info => "Info" };
                 view! { <li><strong>{name}</strong><code>{item.location}</code><span>{item.message}</span></li> }
             }).collect_view()}
         </ul>

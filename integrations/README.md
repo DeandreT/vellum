@@ -150,6 +150,106 @@ errors. For retried runs, retain the exact input snapshot and query in addition
 to the mapping. The test database is an actual SQLite database; the three
 upstream systems and the deployed label revision are represented by fixtures.
 
+### Look up an approved view through ODBC or SQL Server OLE DB
+
+On Linux, `submit-odbc` uses the installed unixODBC manager (`libodbc.so.2`)
+and a deployment-owned, Unicode-capable named DSN. Give that DSN a
+read-only, SELECT-only database principal. Store connection settings and
+authentication with the DSN; the client accepts a name, without a connection
+string or password. Enable the driver's read-only DSN setting as well; the
+client requires the connected data source to report read-only access.
+
+```sh
+vellum-integrations submit-odbc --dsn ApprovedCartonView \
+  --mapping carton-lookup.v1.json --view fulfillment.carton_lookup \
+  --key-column carton_id --key CARTON-0042 > carton-results.jsonl
+```
+
+Define the authorized joins, formulas and validation rules in the view. The
+client issues a fixed `SELECT … FROM view WHERE key_column = ?` and
+binds the key as Unicode text. It compares each selected lookup key again
+as exact text before admission. The command only accepts simple, unquoted
+ASCII identifiers, with an optional schema qualifier for the view. The
+result must name the mapping columns exactly; unused columns are ignored.
+Define identifiers as character columns and numeric and Boolean columns
+using native SQL types. Native SQL `DATE` is accepted only by a date
+binding; ISO `YYYY-MM-DD` text also works with a date binding.
+
+One lookup reads at most 1024 rows, 128 columns and 16 MiB of text in a read
+transaction before beginning job submission. A missing key, unavailable
+driver, connection failure or incomplete result is a command failure (exit
+`1`); no jobs are posted for that lookup. Invalid rows, including duplicate
+external item IDs in the same lookup, retain individual reports (exit `2`).
+The row number is the ordinal in the returned result; the job key is derived
+from the exact external item ID. After restoring the driver or database
+connection, retry the same key, view, mapping and service actor. Already
+admitted records replay under their original job IDs.
+
+On native x64 Windows, the declared OLE DB profile is Microsoft OLE DB Driver
+19 for SQL Server (`MSOLEDBSQL19`). An administrator provisions the provider
+separately. Use Windows integrated authentication with a SELECT-only login,
+a certificate-validated SQL Server TLS connection and an approved view.
+Build the bridge in a Windows .NET Framework 4.8 developer shell, placing the
+result next to `vellum-integrations.exe`:
+
+```powershell
+csc.exe /nologo /warnaserror /platform:x64 /r:System.Data.dll /r:System.Web.Extensions.dll /out:Vellum.OleDbBridge.exe integrations/windows-bridge/OleDbBridge.cs
+vellum-integrations.exe submit-oledb --server tcp:sql.example.test,1433 --catalog Warehouse --mapping carton-lookup.v1.json --view fulfillment.carton_lookup --key-column carton_id --key CARTON-0042
+```
+
+The OLE DB bridge pins the provider and refuses privileged or write-enabled
+access on the selected view. Native Windows provider and failover
+qualification requires a dedicated SQL Server test environment.
+
+### Packaged Windows OLE DB F04 station
+
+Use only a named, authorized x64 Windows engineering station with Python 3.10+,
+.NET Framework 4.8, x64 `MSOLEDBSQL19`, and an already extracted, verified
+Windows package. Point the runner at the extracted package root containing both
+`vellum-integrations.exe` and `Vellum.OleDbBridge.exe`. Keep the pair together;
+the production `submit-oledb` command locates its own adjacent bridge.
+
+The station must already have a disposable SQL Server listening locally on
+`tcp:localhost,1433` (no alias or redirection), with a trusted certificate
+valid for `localhost`. The dedicated `VellumF04` catalog must expose
+`f04.carton_lookup` as a view matching the UTF-8 SELECT in
+[`fixtures/oledb-f04.sql`](fixtures/oledb-f04.sql). The view uses only
+synthetic constants. Use an unprivileged Windows integrated identity with
+SELECT on this view, no object or column writes and no owner, writer or
+sysadmin membership. If prerequisites are missing, stop. The runner accepts
+no credentials, SQL, server or Jobs endpoint and performs no provisioning.
+
+From the matching source checkout on that station:
+
+```powershell
+py -3 integrations/tests/oledb_f04.py --windows-package 'C:\F04\extracted'
+```
+
+Each call has a 65-second deadline. The fixture checks an invalid view,
+absent key, native date bound incorrectly as text, duplicate source rows,
+typed carton submission and replay, and a mixed shift with missing ERP data,
+quantities 0 and 11, and a valid Unicode carton. The latter replays under
+its carton key. Four synthetic loopback Jobs requests must produce two
+logical jobs. Save the output and exit status with the station name,
+Windows, SQL Server and provider versions, and package identity. Only exit
+0 with the packaged-provider success message counts for this client case.
+This does not test failover, service admission or printing.
+
+For Linux rehearsal only, run `python3 integrations/tests/oledb_f04.py
+--linux-rehearsal /path/to/vellum-integrations`. SQLite runs the same
+constant joins with text date/boolean bindings. This exercises the Jobs
+assertions and Windows-only refusal, not the bridge or provider.
+
+To run the opt-in PostgreSQL F04 contract, provide a task-owned scratch
+directory and a local, authorized PostgreSQL Unicode ODBC driver library.
+The runner creates a private Unix-socket-only PostgreSQL database and a
+loopback jobs API fixture without altering host DSN registrations:
+
+```sh
+python3 integrations/tests/odbc_f04.py integrations/target/debug/vellum-integrations \
+  --driver /path/to/psqlodbcw.so --scratch /path/to/private-fixtures
+```
+
 ## Submit a scheduled HTTP export
 
 Give the scheduler a complete CSV export endpoint and a private directory for

@@ -266,9 +266,17 @@ impl Imported {
             let target = names.get(&source).cloned().unwrap_or(source);
             self.template.variables.insert(target, variable);
         }
+        if let Some(form) = &mut self.template.operator_form {
+            for field in &mut form.fields {
+                if let Some(target) = names.get(&field.variable) {
+                    field.variable.clone_from(target);
+                }
+            }
+        }
         for element in &mut self.template.elements {
-            if let Content::Field { value, .. } | Content::Barcode { value, .. } =
-                &mut element.content
+            if let Content::Field { value, .. }
+            | Content::ShapedText { value, .. }
+            | Content::Barcode { value, .. } = &mut element.content
             {
                 rename_fields(value, names);
             }

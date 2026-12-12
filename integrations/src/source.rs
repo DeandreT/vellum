@@ -10,11 +10,13 @@ use uuid::Uuid;
 
 use crate::{Client, Mapping, MappingError, SourceValue};
 
+mod database;
 mod json;
 mod sqlite;
 mod xlsx;
 mod xml;
 
+pub use database::{ReadCommand, submit_odbc, submit_oledb};
 pub use json::{submit_json, submit_json_lines};
 pub use sqlite::submit_sqlite;
 pub use xlsx::submit_xlsx;
@@ -52,6 +54,8 @@ pub enum BatchError {
     WorkbookXml(#[from] quick_xml::Error),
     #[error("invalid workbook intake: {0}")]
     WorkbookShape(&'static str),
+    #[error("database lookup failed: {0}")]
+    DatabaseLookup(String),
 }
 
 #[derive(Debug, Serialize)]

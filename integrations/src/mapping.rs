@@ -243,7 +243,7 @@ impl Mapping {
         Ok(())
     }
 
-    fn columns(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn columns(&self) -> impl Iterator<Item = &str> {
         [self.item_key_column(), self.copies_column()]
             .into_iter()
             .chain(self.fields.values().map(|field| field.column.as_str()))

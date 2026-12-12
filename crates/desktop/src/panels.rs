@@ -32,7 +32,7 @@ fn button_base(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Stat
         .child(title.into())
 }
 
-fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
+pub(crate) fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
     button_base(id, title)
         .bg(rgb(ACCENT))
         .border_color(rgb(ACCENT))
@@ -49,7 +49,7 @@ pub fn eyebrow(text: &'static str) -> Div {
         .child(text)
 }
 
-fn heading(kicker: &'static str, title: &'static str) -> Div {
+pub(crate) fn heading(kicker: &'static str, title: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -140,6 +140,10 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         view.notice.clear();
                         cx.notify();
                     })),
+                )
+                .child(
+                    button("sheet-open", "Sheet PDF", view.panel == SidePanel::Sheet)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_sheet(cx))),
                 )
                 .child(primary("new-label-open", "New label").on_click(cx.listener(
                     |view, _, _, cx| {
@@ -672,6 +676,7 @@ fn diagnostic(item: &Diagnostic) -> Div {
     let tone = match item.severity {
         Severity::Warning => "WARNING",
         Severity::Unsupported => "UNSUPPORTED",
+        Severity::Info => "INFO",
     };
     div()
         .p(px(6.0))
@@ -688,7 +693,10 @@ fn diagnostic(item: &Diagnostic) -> Div {
         .child(item.message.clone())
 }
 
-fn label(title: impl Into<SharedString>, control: gpui::Entity<crate::input::InputLine>) -> Div {
+pub(crate) fn label(
+    title: impl Into<SharedString>,
+    control: gpui::Entity<crate::input::InputLine>,
+) -> Div {
     div()
         .flex()
         .flex_col()

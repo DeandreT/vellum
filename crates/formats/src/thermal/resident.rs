@@ -22,9 +22,9 @@ struct Assets<'a> {
     inventory: ResidentInventory,
 }
 
-struct Graphic {
-    row_bytes: usize,
-    data: Vec<u8>,
+pub(super) struct Graphic {
+    pub row_bytes: usize,
+    pub data: Vec<u8>,
 }
 
 pub(super) fn provision(
@@ -97,19 +97,7 @@ pub(super) fn recall(
     inventory: Option<&ResidentInventory>,
 ) -> Result<Vec<u8>, FormatError> {
     let assets = prepare(scene.template, profile, dpi)?;
-    for (name, expected) in assets.inventory.assets {
-        let actual = inventory.and_then(|inventory| inventory.assets.get(&name));
-        match actual {
-            Some(digest) if digest == &expected => {}
-            Some(_) => {
-                return Err(FormatError::render(
-                    &name,
-                    "resident asset SHA-256 differs from the required version",
-                ));
-            }
-            None => return Err(missing(&name)),
-        }
-    }
+    require_inventory(&assets.inventory, inventory)?;
     let mut bytes = format!("^XA\n^CI28\n^XF{}^FS\n", profile.form);
     for (index, item) in fields(scene).enumerate() {
         let Resolved::Text(value, _) = &item.resolved else {
@@ -123,6 +111,26 @@ pub(super) fn recall(
     }
     bytes.push_str("^XZ\n");
     Ok(bytes.into_bytes())
+}
+
+pub(super) fn require_inventory(
+    expected: &ResidentInventory,
+    inventory: Option<&ResidentInventory>,
+) -> Result<(), FormatError> {
+    for (name, expected) in &expected.assets {
+        let actual = inventory.and_then(|inventory| inventory.assets.get(name));
+        match actual {
+            Some(digest) if digest == expected => {}
+            Some(_) => {
+                return Err(FormatError::render(
+                    name,
+                    "resident asset SHA-256 differs from the required version",
+                ));
+            }
+            None => return Err(missing(name)),
+        }
+    }
+    Ok(())
 }
 
 fn prepare<'a>(
@@ -245,7 +253,9 @@ fn prepare<'a>(
     })
 }
 
-fn fields<'a, 'b>(scene: &'a Scene<'b>) -> impl Iterator<Item = &'a crate::scene::Item<'b>> {
+pub(super) fn fields<'a, 'b>(
+    scene: &'a Scene<'b>,
+) -> impl Iterator<Item = &'a crate::scene::Item<'b>> {
     scene
         .items
         .iter()
@@ -262,7 +272,7 @@ fn validate_field(id: &str, value: &str) -> Result<(), FormatError> {
     Ok(())
 }
 
-fn graphic(
+pub(super) fn graphic(
     element: &ir::Element,
     width: u32,
     height: u32,
@@ -322,6 +332,6 @@ fn check_name(name: &str, extension: &str) -> Result<(), FormatError> {
     }
 }
 
-fn missing(name: &str) -> FormatError {
+pub(super) fn missing(name: &str) -> FormatError {
     FormatError::render(name, "required resident asset is missing")
 }

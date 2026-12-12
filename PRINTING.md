@@ -89,6 +89,8 @@ action.
 
 ## Run a connected site agent
 
+For a persistent Linux service, see the [systemd site-agent profile](deploy/site-agent/README.md).
+
 Start one agent journal per service enrollment on a local filesystem. Retain
 it across reinstall, restart and credential rotation. The agent connects
 outbound only using `curl`. On Linux it defaults to the trusted `PATH`;
@@ -142,6 +144,43 @@ vellum agent reconcile --journal site-a.jsonl --job-id <job-uuid> \
 `confirmed-no-output` and `unresolved` are also available. Recording a local
 finding preserves the original outcome and does not change the cloud receipt
 or authorize a reprint.
+
+### Prepared diagnostic storage
+
+The prepared profile uses an existing journal and an existing append-only
+capture ledger. The preparation command pairs these files by an identifier.
+Prepare only newly allocated empty files in a private directory; retain both
+files together. Start commands never create or replace a prepared history.
+Managed Windows output remains disabled while native durability is qualified.
+
+```sh
+store=$(mktemp -d)
+: > "$store/journal.jsonl"
+: > "$store/capture.bin"
+vellum agent prepare-local --journal "$store/journal.jsonl" --ledger "$store/capture.bin"
+```
+
+Use `--prepared --journal "$store/journal.jsonl"` with local `print --route`.
+To prepare a site journal instead, use `agent init` with the established
+connection arguments and `--prepared-ledger /absolute/path/to/capture.bin`.
+Point the fixture printer at `{"format":"zpl","destination":{"type":"capture_ledger"}}`.
+The original `capture_file` route keeps its per-job files and is available
+with the ordinary journal profile.
+
+The agent syncs the journal's attempt before it appends a marker for that job.
+For a capture it appends the exact payload with the marker, then syncs the
+ledger before recording the result. The resulting offset, length and digest
+must resolve to that specific journal and attempt before replaying a capture
+receipt or exporting the stored bytes:
+
+```sh
+vellum agent export-capture --journal "$store/journal.jsonl" --job-id <job-id> > carton.zpl
+```
+
+A surviving append without its terminal result is held uncertain, even if its
+bytes match a prior capture. Retain orphaned bytes for recovery evidence;
+they are not a receipt. An absent, mismatched or truncated pair blocks further
+output. Read-only inspection does not repair or rewrite either file.
 
 ## Device profile qualification
 
@@ -216,11 +255,49 @@ mismatched versions fail before output. The expected font digest hashes the
 TTF bytes, the graphic digest hashes the four-byte big-endian row stride
 followed by packed rows, and the form digest hashes the generated `^DF` block.
 The CLI compares the supplied inventory; it cannot read the station or detect
-an unreported reset. Stored forms with variable barcodes, and asset download
-or form recall for EPL, TSPL and CPCL, are outside this profile.
+an unreported reset. Stored forms with variable barcodes are outside this
+profile.
+
+### Non-ZPL resident forms
+
+Use the same `thermal-provision`, `compile` and managed `print` commands with
+`output.mode: resident_recall` and an explicit `output.dialect`:
+
+| Declared dialect | Offline download | Recall |
+| --- | --- | --- |
+| `tspl2_basic` (`--format tspl`) | `DOWNLOAD`/`EOP` BASIC in DRAM and optional monochrome BMP via a counted download. | Replace the dedicated same-stem `.DAT` in DRAM and `RUN` the BASIC form. `FREAD$` reads fixed byte widths without numeric conversion. |
+| `epl2_page_mode` (`--format epl`) | `FS`/`FE` page-mode form with ordered `V` fields; optional 1-bit PCX via `GM`. | Set page dimensions, `FR` the form, supply `?` data lines, then `P1`. |
+| `cpcl_format_file` (`--format cpcl`) | `! DF` text format with variable placeholders; 203-dpi layout with the CPCL `200 200` command header. | `! UF` with ordered CRLF data lines. This profile does not provision CPCL graphics or fonts. |
+
+Declare one field width per bound text element ID (1–32 bytes; at most 12
+fields). EPL2 requires a gap of 16–240 dots at 203 dpi or 18–240 dots at
+300 dpi. Specify zero only for continuous media.
+Values must match exactly and use ASCII letters, digits, spaces, `.`,
+`-` or `_`, without outer spaces. The layout determines field order. Only
+built-in fonts are supported in these profiles; barcodes and unsupported
+elements fail rather than switching to raster. TSPL2 and EPL2 may map
+dot-matched raster elements to distinct, named monochrome assets. Use uppercase
+alphanumeric names of 1–8 characters (with `.BAS`, `.BMP` or `.FMT` when required).
+
+For this software sample, see the [resident form inputs](examples/print-qualification/README.md#resident-thermal-fixtures).
+Inventory hashes pin the exact generated form block and each graphic file. Use
+fresh, dedicated object names when preparing another version; EPL `FS` does
+not replace an existing form, and provisioning a graphic clears only its exact
+name with `GK` before `GM`. TSPL2 requires BASIC `RUN`, file I/O and `PUTBMP`
+support and a serially processed raw stream dedicated to this form so two
+recalls cannot share the `.DAT` slot concurrently. Its assets are volatile.
+Verify those capabilities and the object inventory on the named firmware
+before release; these bytes are not a device receipt.
+
+Command references: the [TSC TSPL/TSPL2 manual](https://fs.tscprinters.com/system/files/31-0000001-00_tspl_tspl2_programming_3_0.pdf)
+(DOWNLOAD, EOP, KILL, RUN, FREAD$, PUTBMP), the
+[Zebra EPL guide](https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/software/epl2-pm-en.pdf)
+(FS, FE, V, FR, ?, GM, GG), and the
+[Zebra CPCL manual](https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/software/cpcl-pm-en.pdf)
+(Define Format and Use Format).
 
 Run `scripts/check-thermal-profiles.py` against a built CLI and an approved test
-TTF to retain four-language payloads and the ZPL download and recall fixtures.
+TTF to retain four-language payloads, provisioning files and recall captures.
 Use [F08](qualification/FIXTURES.md#f08--hardware-station-and-physical-evidence)
 to confirm the commands, object readback, media and physical output on each
 supported firmware.

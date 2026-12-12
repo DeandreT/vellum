@@ -1,6 +1,8 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
 mod package;
+mod sheet;
+mod typography;
 mod units;
 mod values;
 
@@ -9,13 +11,20 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
+pub use package::{
+    FormField, OperatorForm, RevisionPackage, Sha256Digest, TemplatePackageManifest,
+};
+pub use sheet::{SheetCell, SheetPreset};
+pub use typography::{
+    EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TypographyStyle,
+};
 pub use units::{Dpi, Length, Unit};
 pub use values::{
     AiField, Expr, Filter, Record, Schema, Value, ValueType, Variable, days_in_month,
 };
 
 pub const SCHEMA_VERSION: u16 = 1;
+pub const TYPOGRAPHY_SCHEMA_VERSION: u16 = 2;
 pub const MAX_PIXELS: usize = 16_000_000;
 pub const MAX_RETAINED_PIXELS: usize = MAX_PIXELS;
 
@@ -27,8 +36,14 @@ pub enum Invalid {
     Length,
     #[error("unsupported template schema version {0}")]
     SchemaVersion(u16),
+    #[error("embedded fonts and shaped text require template schema version 2")]
+    TypographySchema,
+    #[error("invalid embedded font: {0}")]
+    Font(&'static str),
     #[error("invalid stock dimensions or margins")]
     Stock,
+    #[error("invalid sheet size, grid, pitch or origin for the label stock")]
+    Sheet,
     #[error("invalid or duplicate element ID: {0}")]
     ElementId(String),
     #[error("invalid geometry for element {0}")]
@@ -41,6 +56,8 @@ pub enum Invalid {
     UnknownField { element: String, field: String },
     #[error("invalid or non-canonical revision package")]
     Revision,
+    #[error("invalid operator form: {0}")]
+    Form(&'static str),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -140,7 +157,14 @@ pub enum Symbology {
     Ean8,
     Upca,
     Qr,
+    Gs1DigitalLinkQr,
     DataMatrix,
+    Gs1DataMatrix,
+    Pdf417,
+    Gs1DataBarOmnidirectional,
+    Gs1DataBarLimited,
+    Gs1DataBarExpanded,
+    Gs1DataBarOmniCompositeA,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +230,10 @@ pub enum Content {
         value: Expr,
         style: TextStyle,
     },
+    ShapedText {
+        value: Expr,
+        style: TypographyStyle,
+    },
     Barcode {
         value: Expr,
         style: BarcodeStyle,
@@ -234,7 +262,9 @@ pub enum Content {
 impl Content {
     pub fn expression(&self) -> Option<&Expr> {
         match self {
-            Self::Field { value, .. } | Self::Barcode { value, .. } => Some(value),
+            Self::Field { value, .. }
+            | Self::ShapedText { value, .. }
+            | Self::Barcode { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -275,6 +305,7 @@ impl Content {
         };
         match self {
             Self::Text { style, .. } | Self::Field { style, .. } => style.size > Length::ZERO,
+            Self::ShapedText { style, .. } => style.valid(),
             Self::Barcode { style, .. } => style.module > Length::ZERO,
             Self::Rectangle { style } | Self::Ellipse { style } => shape(style),
             Self::Line { end, stroke } => *end != Point::default() && *stroke > Length::ZERO,
@@ -322,6 +353,12 @@ pub struct Template {
     #[serde(default)]
     pub variables: Schema,
     pub elements: Vec<Element>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<SheetPreset>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fonts: std::collections::BTreeMap<Sha256Digest, EmbeddedFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_form: Option<OperatorForm>,
 }
 
 impl Template {
@@ -332,12 +369,16 @@ impl Template {
             stock,
             variables: Schema::new(),
             elements: Vec::new(),
+            sheet: None,
+            fonts: Default::default(),
+            operator_form: None,
         }
     }
 
     pub fn validate(&self) -> Result<(), Invalid> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err(Invalid::SchemaVersion(self.schema_version));
+        self.validate_typography()?;
+        if let Some(form) = &self.operator_form {
+            form.validate(&self.variables)?;
         }
         let (width, height) = self.stock.page_size();
         let Margins {
@@ -353,6 +394,9 @@ impl Template {
             || height.mm() <= top.mm() + bottom.mm()
         {
             return Err(Invalid::Stock);
+        }
+        if let Some(sheet) = self.sheet {
+            sheet.validate(self.stock)?;
         }
         for (name, variable) in &self.variables {
             if name.trim().is_empty()

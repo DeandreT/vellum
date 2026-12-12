@@ -42,13 +42,7 @@ pub fn submit_json(
     input: impl Read,
     report: impl FnMut(ItemReport) -> io::Result<()>,
 ) -> Result<bool, BatchError> {
-    let mut text = String::new();
-    input
-        .take((MAX_DOCUMENT_BYTES + 1) as u64)
-        .read_to_string(&mut text)?;
-    if text.len() > MAX_DOCUMENT_BYTES {
-        return Err(BatchError::JsonShape("document exceeds 16 MiB"));
-    }
+    let text = read_document(input)?;
     // Keep raw slices so a valid JSON number outside the mapped numeric
     // range is a row error, without rounding it or rejecting the document.
     let JsonRecords(records) = serde_json::from_str(&text)?;
@@ -62,6 +56,17 @@ pub fn submit_json(
         }
     }
     Ok(batch.all_admitted())
+}
+
+pub(super) fn read_document(input: impl Read) -> Result<String, BatchError> {
+    let mut text = String::new();
+    input
+        .take((MAX_DOCUMENT_BYTES + 1) as u64)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_DOCUMENT_BYTES {
+        return Err(BatchError::JsonShape("document exceeds 16 MiB"));
+    }
+    Ok(text)
 }
 
 /// Submit a file or stream containing one JSON object per line.
@@ -112,7 +117,7 @@ fn submit_item(
     }
 }
 
-struct JsonRecords<'a>(Vec<&'a RawValue>);
+pub(super) struct JsonRecords<'a>(pub(super) Vec<&'a RawValue>);
 
 impl<'de> Deserialize<'de> for JsonRecords<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

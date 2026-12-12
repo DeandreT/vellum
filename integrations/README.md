@@ -65,6 +65,90 @@ new intake by selecting an earlier version. For outstanding work, always retain
 the mapping used to submit it. Changing the mapping version does not change
 the source idempotency key or make an admitted job eligible to print again.
 
+## Prepare and submit a routed workflow
+
+A workflow is a UTF-8 JSON document with two arrays: `routes` contains
+`{"name":"carton","mapping":{…}}` entries whose `mapping` objects use the
+same schema as `submit-csv`; `items` contains ordered
+`{"route":"carton","record":{…}}` entries with flat JSON source fields.
+Set the exact approved revision, site and printer in each mapping. All
+routes in a workflow share its tenant, source ID and item key column. A
+route only takes effect when explicitly selected, so an unknown route
+gets an item error. Reusing an admitted item key with a different route
+or data conflicts at the service under the same actor.
+
+```sh
+vellum-integrations prepare-workflow --snapshot retained/request.json workflow.json > prepared.jsonl
+```
+
+`prepare-workflow` runs without a service connection and reports the
+exact mapped `data` (including its types), route and key for each valid
+item. In a private directory, extract the `data` for the intended item
+into a JSON file, and use the verified package for that exact revision:
+
+```sh
+jq -c 'select(.row == 1 and .status == "prepared") | .data' prepared.jsonl > carton.json
+vellum print approved.vpack --dry-run --format zpl --data carton.json
+vellum compile approved.vpack --format zpl --data carton.json --output proof.zpl
+```
+
+Preparation does not grant print permission. Submit through the scoped jobs
+API for an approved route, then use `status` to compare the service's render
+length and digest with the proof. The service and its authorized site agent
+own dispatch; this workflow does not open a printer connection or retrieve an
+agent payload.
+
+After reviewing the proof, submit the exact snapshot produced by
+`prepare-workflow`. Keep the snapshot private and immutable; the producer's
+file may change while proof is being reviewed. Replay the same retained
+snapshot as the same service actor.
+
+```sh
+vellum-integrations submit-workflow --retained \
+  --reports retained/outcomes.jsonl retained/request.json
+vellum-integrations submit-workflow --retained \
+  --reports retained/replay.jsonl retained/request.json
+```
+
+The CLI writes and syncs each outcome to a fresh JSON Lines file in input
+order before delivering the report stream on standard output. If a
+downstream report reader fails, it can
+read or forward the retained reports without submitting again. Keep
+snapshots, proof and reports in a private directory. SDK callers can use
+`Workflow::from_reader`, `Workflow::proof` and `Workflow::submit`, passing a
+per-item report callback, or `Workflow::submit_to_receipts`, which syncs
+all outcomes before handing them back for delivery. The SDK example
+(`examples/workflow_sdk.rs`) takes the retained request and a fresh receipts
+path and uses the same delivery order as the CLI.
+
+### Route joined cartons by quantity
+
+From the repository root, pass two approved mappings shaped like
+`integrations/fixtures/carton-lookup.mapping.json` and a UTF-8 JSON array of
+flat joined records with the columns in `integrations/fixtures/carton-lookup.sql`.
+Use integer `units`, `total_grams` and `copies` (one copy per job). The example
+selects the first mapping for one unit and the second for 2–10. Missing,
+non-integer and out-of-range quantities select the unconfigured `invalid_units`
+route so the row stays visible as `invalid_record`. Input rows cannot supply
+destinations. Keep the generated files in a private directory.
+
+```sh
+python3 integrations/examples/route_cartons.py single.json multi.json cartons.json > workflow.json
+vellum-integrations prepare-workflow --snapshot retained/cartons.json workflow.json > proof.jsonl
+# After reviewing the proof:
+vellum-integrations submit-workflow --retained --reports retained/results.jsonl retained/cartons.json
+```
+
+Exit 2 means some rows failed; reconcile each one-based `row` against the
+retained items, including invalid rows without keys. Never automatically
+resubmit `rejected` or `invalid_record` rows. After at most three attempts,
+or earlier for a long delay, an `unconfirmed` row may already have a job.
+Honor `retry_after_seconds` before retrying. For a bounded recovery pass,
+copy the retained routes and only the due items unchanged into a fresh
+workflow, keeping their original row numbers separately. Use the same actor
+and fresh report paths; match recovery by source and idempotency key, not
+the renumbered row. Keep unresolved items for review.
+
 ## Ingest tab-delimited and XML exports
 
 Run `submit-tsv --mapping mapping.json orders.tsv` for tab-separated fields,

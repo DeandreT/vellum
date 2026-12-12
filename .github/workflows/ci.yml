@@ -42,8 +42,30 @@ jobs:
         run: |
           cargo fmt --manifest-path integrations/Cargo.toml --check
           cargo clippy --locked --manifest-path integrations/Cargo.toml --all-targets -- -D warnings
-          cargo build --locked --manifest-path integrations/Cargo.toml
-          python3 integrations/tests/wms_contract.py integrations/target/debug/vellum-integrations
+          cargo build --locked --manifest-path integrations/Cargo.toml --bin vellum-integrations --example workflow_sdk
+          set -eo pipefail
+          unset VELLUM_FIXTURE_PUBLICATION VELLUM_WORKFLOW_EVIDENCE_DIR PYTHONOPTIMIZE
+          client="$PWD/integrations/target/debug/vellum-integrations"
+          export VELLUM_WORKFLOW_VELLUM_BIN="$PWD/target/debug/vellum"
+          export VELLUM_WORKFLOW_SDK_BIN="$PWD/integrations/target/debug/examples/workflow_sdk"
+          for binary in "$client" "$VELLUM_WORKFLOW_VELLUM_BIN" "$VELLUM_WORKFLOW_SDK_BIN"; do
+            [[ -f "$binary" && -x "$binary" ]]
+          done
+          python3 integrations/tests/wms_contract.py "$client"
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          python3 integrations/tests/workflow_contract.py "$client" 2>&1 | tee "$log"
+          for case_name in test_ordered_routes_exact_proof_and_callback_replay \
+              test_workflow_cannot_coerce_scalar_or_nested_input_to_a_table \
+              test_malformed_or_cross_tenant_plan_starts_no_admission \
+              test_lost_stdout_callback_leaves_the_durable_outcomes; do
+            grep -Eq "^$case_name \\(.*WorkflowContract\\.$case_name\\) \\.\\.\\. ok$" "$log"
+          done
+          grep -Fxq OK "$log"
+          python3 -B integrations/tests/conditional_cartons.py "$client" "$VELLUM_WORKFLOW_SDK_BIN" 2>&1 | tee "$log"
+          case_name=test_conditional_routes_exhaustion_and_same_key_recovery
+          grep -Eq "^$case_name \\(.*ConditionalCartons\\.$case_name\\) \\.\\.\\. ok$" "$log"
+          grep -Fxq OK "$log"
 
   packages:
     name: Package and smoke test

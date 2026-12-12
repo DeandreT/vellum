@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, JetStreamInput, Mapping, Outcome, ReadCommand, SoapResponse, SoapVersion,
+    Client, JetStreamInput, Mapping, Outcome, ReadCommand, SoapResponse, SoapVersion, Workflow,
     fetch_csv_snapshot, fetch_sftp_snapshot, fetch_soap_snapshot, retain_file_snapshot, submit_csv,
     submit_jetstream_one, submit_json, submit_json_event, submit_json_lines, submit_odbc,
     submit_oledb, submit_soap_xml, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
@@ -22,13 +22,21 @@ use vellum_integrations::{
 #[command(about = "Submit production input through Vellum's jobs API")]
 struct Options {
     #[arg(long, env = "VELLUM_URL", hide_env_values = true)]
-    url: String,
+    url: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Retain or reopen the exact input and emit typed proof data without contacting the service
+    PrepareWorkflow(RetainedWorkflow),
+    #[command(flatten)]
+    Jobs(JobsCommand),
+}
+
+#[derive(Subcommand)]
+enum JobsCommand {
     /// Map a complete CSV file and emit one JSON report per source row
     SubmitCsv {
         #[arg(long)]
@@ -189,12 +197,40 @@ enum Command {
         report: PathBuf,
         archive: PathBuf,
     },
+    /// Admit a routed workflow and durably report each outcome in order
+    SubmitWorkflow {
+        #[command(flatten)]
+        workflow: RetainedWorkflow,
+        #[arg(long)]
+        reports: PathBuf,
+    },
     /// Get an admitted job's state from the service
     Status {
         #[arg(long)]
         tenant: Uuid,
         job_id: Uuid,
     },
+}
+
+#[derive(Args)]
+struct RetainedWorkflow {
+    /// Publish the producer input at this fresh snapshot path
+    #[arg(long, required_unless_present = "retained")]
+    snapshot: Option<PathBuf>,
+    /// Treat the input path as the already-retained workflow
+    #[arg(long, conflicts_with = "snapshot")]
+    retained: bool,
+    input: PathBuf,
+}
+
+impl RetainedWorkflow {
+    fn read(&self) -> Result<Workflow, Box<dyn Error>> {
+        let file = match &self.snapshot {
+            Some(path) => retain_file_snapshot(&self.input, path)?,
+            None => File::open(&self.input)?,
+        };
+        Ok(Workflow::from_reader(file)?)
+    }
 }
 
 #[derive(clap::Args)]
@@ -262,24 +298,38 @@ fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Resul
 }
 
 fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
+    match options.command {
+        Command::PrepareWorkflow(input) => {
+            let workflow = input.read()?;
+            let mut output = io::stdout().lock();
+            Ok(item_exit(
+                workflow.proof(|item| write_json_line(&mut output, &item))?,
+            ))
+        }
+        Command::Jobs(command) => run_jobs(options.url.as_deref(), command),
+    }
+}
+
+fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn Error>> {
+    let url = url.ok_or("set --url or VELLUM_URL for a jobs operation")?;
     let token = env::var("VELLUM_TOKEN").map_err(|_| "VELLUM_TOKEN must contain a bearer token")?;
-    let client = Client::new(&options.url, &token)?;
+    let client = Client::new(url, &token)?;
     let mut output = io::stdout().lock();
     let report = |report| write_json_line(&mut output, &report);
-    let admitted = match options.command {
-        Command::SubmitCsv { mapping, input } => {
+    let admitted = match command {
+        JobsCommand::SubmitCsv { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_csv(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitTsv { mapping, input } => {
+        JobsCommand::SubmitTsv { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_tsv(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitXml { mapping, input } => {
+        JobsCommand::SubmitXml { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xml(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitXlsx {
+        JobsCommand::SubmitXlsx {
             mapping,
             sheet,
             input,
@@ -287,19 +337,19 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xlsx(&client, &mapping, open_input(&input)?, &sheet, report)?
         }
-        Command::SubmitJson { mapping, input } => {
+        JobsCommand::SubmitJson { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitJsonLines { mapping, input } => {
+        JobsCommand::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json_lines(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitEvent { mapping, input } => {
+        JobsCommand::SubmitEvent { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json_event(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitJetstream {
+        JobsCommand::SubmitJetstream {
             mapping,
             broker,
             stream,
@@ -331,7 +381,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             write_json_line(&mut output, &event)?;
             matches!(event.item.outcome, Outcome::Submitted { .. })
         }
-        Command::SubmitSqlite {
+        JobsCommand::SubmitSqlite {
             mapping,
             query,
             parameters,
@@ -353,11 +403,11 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             }
             submit_sqlite(&client, &mapping, &database, &sql, &values, report)?
         }
-        Command::SubmitOdbc { lookup, dsn } => {
+        JobsCommand::SubmitOdbc { lookup, dsn } => {
             let (mapping, command) = lookup.read()?;
             submit_odbc(&client, &mapping, &dsn, &command, report)?
         }
-        Command::SubmitOledb {
+        JobsCommand::SubmitOledb {
             lookup,
             server,
             catalog,
@@ -365,7 +415,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let (mapping, command) = lookup.read()?;
             submit_oledb(&client, &mapping, &server, &catalog, &command, report)?
         }
-        Command::SubmitHttp {
+        JobsCommand::SubmitHttp {
             mapping,
             snapshot,
             source,
@@ -374,7 +424,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let input = fetch_csv_snapshot(&source, source_token()?.as_deref(), &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        Command::SubmitFile {
+        JobsCommand::SubmitFile {
             mapping,
             snapshot,
             source,
@@ -383,7 +433,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let input = retain_file_snapshot(&source, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        Command::SubmitSftp {
+        JobsCommand::SubmitSftp {
             mapping,
             snapshot,
             user,
@@ -395,7 +445,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        Command::SubmitSoap {
+        JobsCommand::SubmitSoap {
             response,
             action,
             request,
@@ -413,7 +463,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             )?;
             submit_soap_xml(&client, &mapping, input, response.profile(), report)?
         }
-        Command::SubmitSoapSnapshot { response, snapshot } => {
+        JobsCommand::SubmitSoapSnapshot { response, snapshot } => {
             let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
             submit_soap_xml(
                 &client,
@@ -423,7 +473,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 report,
             )?
         }
-        Command::SubmitMesMqtt {
+        JobsCommand::SubmitMesMqtt {
             broker,
             client_id,
             topic,
@@ -459,7 +509,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 vellum_integrations::Outcome::Submitted { .. }
             )
         }
-        Command::ReplayMesEvent { report, archive } => {
+        JobsCommand::ReplayMesEvent { report, archive } => {
             let receipt = vellum_integrations::replay_mes_event(&client, &archive, &report)?;
             write_json_line(&mut output, &receipt)?;
             matches!(
@@ -467,16 +517,27 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
                 vellum_integrations::Outcome::Submitted { .. }
             )
         }
-        Command::Status { tenant, job_id } => {
+        JobsCommand::SubmitWorkflow { workflow, reports } => {
+            let (admitted, mut receipts) =
+                workflow.read()?.submit_to_receipts(&client, &reports)?;
+            io::copy(&mut receipts, &mut output)?;
+            output.flush()?;
+            admitted
+        }
+        JobsCommand::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;
             return Ok(ExitCode::SUCCESS);
         }
     };
-    Ok(if admitted {
+    Ok(item_exit(admitted))
+}
+
+fn item_exit(all_succeeded: bool) -> ExitCode {
+    if all_succeeded {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
-    })
+    }
 }
 
 fn open_input(path: &Path) -> io::Result<Box<dyn Read>> {

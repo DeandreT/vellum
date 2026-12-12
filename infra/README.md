@@ -42,6 +42,32 @@ Create environments explicitly and allow only protected `main` deployments. Requ
 
 Register required Azure resource providers through the approved subscription administrator. Review capabilities for the approved location, network address ranges (`10.24.0.0/22` in `modules/network.bicep`), region/SKU availability, ACA ACR ARM-audience tokens, private DNS, monitor routing, and RBAC propagation in the real target. Use an approved tag name rather than a generic cross-tenant search. If environment protection or scoped roles are unavailable, stop before deploying.
 
+## Production pilot and expansion
+
+`release-print` checks two protected records before dispatching the fence job.
+In `VELLUM_PRINT_APPROVAL` name the current `cohort` and its exact `sites`
+array (`id`, `hardware`, `printerGroup`). The fence is instance-wide: reviewers
+must verify actual enrollment and isolation separately before approving it.
+
+In `VELLUM_STAGE_APPROVAL`, bind `instance`, `region`, `image`, `operations`,
+`source`, `epoch`, `qualifiedIn: staging`, UTC `expiresOn`, HTTPS `evidence`
+and `canaryObserved: true`. Require successful `checks` for `identityTls`,
+`backup`, `rollback`, `workerDrain`, `agentCompatibility`, `restore`, `telemetry`
+and `budget`. Repeat the same instance, region and artifact pins in `pilot`,
+each ordered `cohorts` entry and its `acceptance`. The approved `pilot` has
+`cohortCount: 1`, HTTPS evidence and one `site`. Start with exactly that site.
+Each approved cohort has a unique `id`, new `sites`, and a `supportOwner`.
+Its `acceptance` records `accepted`, `rollback`, HTTPS evidence, `cohort`,
+`sites` and `measuredIn`: staging for the first site's scope, then production
+measurements of the immediately preceding cohort before each expansion.
+
+Set protected `targets` for `rpoSeconds`, `rtoSeconds`, `budget` (maximum),
+`load`, `retentionDays` (minimum), `service`, `support` and any additional
+approved metrics. Each has `unit`, `direction` (`min` or `max`) and numeric
+`target`. Supply matching `measurements` with `unit` and numeric `observed`
+in each acceptance. No defaults apply. See `test-cohort-gate.sh` for the
+synthetic record shape; these examples do not qualify a site or set policy.
+
 ## Signed rollout and rollback
 
 1. Dispatch **Azure service image** from protected `main` after service and studio code are present. Record both `vellum-service` and `vellum-operations` digest references and the source commit. The workflow records SLSA GitHub provenance and a separate keyless Cosign signature for each exact registry digest. Deploy verifies both against the workflow path, protected `main`, source SHA and GitHub OIDC issuer. No placeholder revision or mutable tag is used by ACA. The `what-if` deploy operation runs ARM validation and what-if with the verified service digest without mutating the target.

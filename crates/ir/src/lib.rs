@@ -165,6 +165,7 @@ pub enum Symbology {
     Gs1DataBarLimited,
     Gs1DataBarExpanded,
     Gs1DataBarOmniCompositeA,
+    UspsIntelligentMail,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

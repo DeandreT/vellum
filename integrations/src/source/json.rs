@@ -14,6 +14,26 @@ use super::{Batch, MAX_ROW_BYTES};
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOCUMENT_RECORDS: usize = 100_000;
 
+/// Submit one JSON object from one event delivery, including pretty-printed objects.
+pub fn submit_json_event(
+    client: &Client,
+    mapping: &Mapping,
+    input: impl Read,
+    report: impl FnMut(ItemReport) -> io::Result<()>,
+) -> Result<bool, BatchError> {
+    let mut bytes = Vec::new();
+    input
+        .take((MAX_ROW_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let mut batch = Batch::new(client, mapping, report);
+    if bytes.len() > MAX_ROW_BYTES {
+        batch.item(1, |_| None, Some("JSON event exceeds 64 KiB"))?;
+    } else {
+        submit_item(&mut batch, 1, &bytes)?;
+    }
+    Ok(batch.all_admitted())
+}
+
 /// Submit a complete UTF-8 JSON array, preserving item order. A document
 /// syntax or framing error prevents all submissions, including earlier items.
 pub fn submit_json(
@@ -83,11 +103,7 @@ fn submit_item(
     item: &[u8],
 ) -> Result<(), BatchError> {
     match serde_json::from_slice::<JsonRecord>(item) {
-        Ok(JsonRecord(fields)) => batch.item(
-            ordinal,
-            |name| fields.get(name).map(JsonScalar::as_source_value),
-            None,
-        ),
+        Ok(record) => batch.item(ordinal, |name| record.get(name), None),
         Err(_) => batch.item(
             ordinal,
             |_| None,
@@ -162,7 +178,13 @@ impl JsonScalar {
     }
 }
 
-struct JsonRecord(BTreeMap<String, JsonScalar>);
+pub(super) struct JsonRecord(BTreeMap<String, JsonScalar>);
+
+impl JsonRecord {
+    pub(super) fn get(&self, name: &str) -> Option<SourceValue<'_>> {
+        self.0.get(name).map(JsonScalar::as_source_value)
+    }
+}
 
 impl<'de> Deserialize<'de> for JsonRecord {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

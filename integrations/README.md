@@ -120,6 +120,32 @@ stopping later lines. Archive delivered events before reading them from
 standard input if the upstream sender cannot replay them. The command
 does not subscribe to or settle deliveries with a message broker.
 
+## Consume a JetStream event
+
+Configure a durable pull consumer on the operator's JetStream stream with
+explicit acknowledgements, `AckWait` of at least 45 seconds, finite
+`MaxDeliver` of at least two, and no custom backoff. A delivery contains one
+flat UTF-8 JSON record of up to 64 KiB. The mapping's `item_key_column`
+identifies the immutable upstream event; broker sequence numbers identify
+delivery evidence, not print jobs.
+
+```sh
+vellum-integrations submit-jetstream --mapping mapping.json \
+  --broker tls://broker.example:4222 --stream WMS --consumer vellum --archive retained/events
+```
+
+Inject `VELLUM_EVENT_TOKEN` for the broker and `VELLUM_TOKEN` for the job
+service. Plain `nats://` is only available on loopback for the local
+contract fixture. The archive must be a private directory. Each invocation
+pulls at most one delivery; an empty pull exits successfully with no report.
+It retains a source snapshot before submitting and writes the per-item
+report before acknowledging a terminal result. Review `invalid_record`
+and `rejected` reports. For `unconfirmed`, the broker retries the same event
+after the reported delay (five seconds if absent) until its delivery limit.
+Keep the archived outcome and monitor the consumer's exhaustion advisories.
+A retry does not depend on a separate job ledger. Use `submit-event` to
+replay a retained event without connecting to JetStream.
+
 ## Join database records
 
 Use `submit-sqlite` with a read-only SQLite database or a consistent,
@@ -300,6 +326,83 @@ The input is capped at 64 MiB. Use the existing `submit-csv` command with
 the retained mapping, actor and snapshot to retry without contacting the
 source. A scheduler should retain reports from exit code `2` for per-record
 handling and retry `unconfirmed` items according to the recorded retry delay.
+
+## Submit a SOAP export
+
+Use a configured document/literal SOAP operation that exports a complete
+batch. Supply the request envelope and the expected namespace and name of
+the response operation. This profile supports SOAP 1.1 and 1.2 with one
+operation in the Body, no SOAP Header, and one unqualified `<records>`
+payload inside the response operation. Records use the same flat,
+unqualified fields as `submit-xml`.
+
+```sh
+vellum-integrations submit-soap --mapping mapping.json --soap-version 1.2 \
+  --action urn:example:export --request request.xml --snapshot retained/response.xml \
+  --response-namespace urn:example:wms --response-element ExportResponse \
+  https://source.example/soap
+vellum-integrations submit-soap-snapshot --mapping mapping.json --soap-version 1.2 \
+  --response-namespace urn:example:wms --response-element ExportResponse retained/response.xml
+```
+
+The fetch uses the same HTTPS, separate source bearer token and complete
+response framing as `submit-http`, with a POST instead of a GET. Each run
+sends the export request once. The raw response is retained at a fresh path,
+and a fault, unexpected operation or malformed envelope stops all admission.
+Only use a read-only export operation. Replay a retained envelope with
+`submit-soap-snapshot`, the same mapping and the same service actor; the
+source is not contacted again.
+
+## Consume an MQTT work-order release
+
+The manufacturing cell profile uses MQTT 3.1.1, a literal topic per cell
+(for example `mes/cell-07/work-order-released`) and non-retained QoS 1
+messages. Use an exclusive, persistent client ID per topic and mapping.
+Enroll the consumer with one invocation before the publisher starts; the
+broker must queue QoS 1 traffic for its disconnected session. Do not run two
+invocations for the same client ID, reuse it for another topic, or use retained
+publishes on this topic. The broker should cap packets at 72 KiB.
+
+Each delivery is one flat UTF-8 JSON object up to 64 KiB. It carries
+`work_order_id` (ASCII letters, digits, hyphens or underscores),
+`sequence` (a positive JSON integer within signed 64-bit range, assigned by
+the MES per work order), and `event_id` equal to `<work_order_id>:<sequence>`.
+For example, the first release of work order `WO-0107` uses event ID
+`WO-0107:1`. Keep that identity and payload identical on delivery retry.
+Other fields are bound through the usual typed mapping. Set `item_key_column`
+to `event_id`, keep the cell's `source_id` stable, and use the site's approved
+revision and printer in the mapping. Sequences identify releases; the client
+does not allocate, reorder or require gapless sequences.
+
+```sh
+vellum-integrations submit-mes-mqtt --broker mqtts://broker.example:8883 \
+  --ca mes-ca.pem --client-id vellum-cell-07 --topic mes/cell-07/work-order-released \
+  --mapping cell-07.v1.json --archive retained/mes --wait-seconds 5
+```
+
+Use the broker's trusted PEM CA, and if it requires a username, supply
+`--user` and inject `VELLUM_MQTT_PASSWORD` separately from the jobs bearer.
+Cleartext `mqtt://` is restricted to loopback IPs. Each invocation waits at
+most the specified delivery window (1–30 seconds) after connection and
+subscription, then submits at most one item. An idle receive exits `0` with no
+output. The private archive must exist. The client syncs the exact event,
+mapping and delivery metadata before submission. It retains the item report
+before acknowledging an admission, a terminal service rejection or an invalid
+item. `unconfirmed` is left unacknowledged and returns `2`; the scheduler
+should respect the reported retry delay and retry with the same actor, mapping
+and persistent MQTT session. Setup, broker, archive and report I/O failures
+return `1`. Use bounded scheduler retries and surface any outstanding
+deliveries to the operator.
+
+To replay a retained delivery without contacting the broker, use
+`replay-mes-event --report retained/replay.json retained/mes/mes-…`.
+It reuses the archived mapping and refuses to overwrite the original or replay
+report path. The job service owns idempotency and dispatch.
+
+The loopback Mosquitto contract uses synthetic manufacturing orders and a
+stand-in jobs API. It exercises MQTT delivery, durable per-item outcomes and
+the client wire contract; it does not qualify a plant broker or actual jobs
+service/print output.
 
 ## Run the local contract fixture
 

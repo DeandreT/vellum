@@ -35,4 +35,22 @@ GRANT SELECT, INSERT, DELETE ON restore_job_holds TO vellum_recovery;
 GRANT UPDATE (epoch, journal_ref, journal_operator_id, journal_recorded_at) ON restore_job_holds TO vellum_recovery;
 GRANT UPDATE (ready_at) ON jobs TO vellum_recovery;
 GRANT INSERT ON restore_recoveries, audit TO vellum_recovery;
+GRANT SELECT (id, controlled_releases) ON tenants TO vellum_api;
+GRANT SELECT ON release_labels, release_roles, release_versions, retained_publications TO vellum_api;
+GRANT SELECT ON operator_orders, operator_lookups TO vellum_api;
+GRANT INSERT ON operator_lookups TO vellum_api;
+GRANT UPDATE (generation, candidate_number, candidate_stage, reviewer_id, publisher_id, published_number, published_activation)
+    ON release_labels TO vellum_api;
+GRANT INSERT ON release_versions, retained_publications, release_events TO vellum_api;
+GRANT SELECT (tenant_id, id, published_number, published_activation) ON release_labels TO vellum_agent;
+GRANT SELECT (tenant_id, label_id, number, revision_id) ON release_versions TO vellum_agent;
+GRANT SELECT (tenant_id, id, sha256) ON revisions TO vellum_agent;
+GRANT INSERT ON release_schedules TO vellum_api;
+GRANT SELECT (id, controlled_releases) ON tenants TO vellum_worker;
+GRANT SELECT ON release_labels, release_versions, release_roles, release_schedules, retained_publications TO vellum_worker;
+GRANT SELECT (tenant_id, id, sha256) ON revisions TO vellum_worker;
+GRANT UPDATE (generation, candidate_number, candidate_stage, reviewer_id, publisher_id, published_number, published_activation)
+    ON release_labels TO vellum_worker;
+GRANT UPDATE (completed_at, result) ON release_schedules TO vellum_worker;
+GRANT INSERT ON retained_publications, release_events TO vellum_worker;
 COMMIT;

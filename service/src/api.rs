@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     agent,
     auth::{Auth, Principal, Scope},
+    release,
     storage::{MAX_CONTENT, Storage},
 };
 
@@ -43,7 +44,8 @@ pub fn router(app: App, surface: Surface, studio: Option<PathBuf>) -> Router {
         router = router
             .route("/v1/tenants/{tenant}/revisions", post(publish))
             .route("/v1/tenants/{tenant}/jobs", post(submit))
-            .route("/v1/tenants/{tenant}/jobs/{job}", get(job_status));
+            .route("/v1/tenants/{tenant}/jobs/{job}", get(job_status))
+            .merge(release::routes());
     }
     if matches!(surface, Surface::Local | Surface::Agent) {
         router = router.merge(agent::routes());
@@ -71,6 +73,9 @@ pub enum ApiError {
     Forbidden,
     NotFound,
     Conflict,
+    StalePublication,
+    LookupExpired,
+    IdempotencyConflict,
     Invalid,
     Unavailable,
 }
@@ -82,6 +87,9 @@ impl IntoResponse for ApiError {
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
+            Self::StalePublication => (StatusCode::CONFLICT, "stale_publication"),
+            Self::LookupExpired => (StatusCode::GONE, "lookup_expired"),
+            Self::IdempotencyConflict => (StatusCode::CONFLICT, "idempotency_conflict"),
             Self::Invalid => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         };
@@ -144,7 +152,7 @@ pub async fn audit(
     Ok(())
 }
 
-async fn human(
+pub(crate) async fn human(
     app: &App,
     headers: &HeaderMap,
     tenant: Uuid,
@@ -190,50 +198,25 @@ async fn publish(
     Json(package): Json<RevisionPackage>,
 ) -> Result<(StatusCode, Json<Published>), ApiError> {
     let subject = human(&app, &headers, tenant, Scope::Publish).await?;
-    package.verify().map_err(|_| ApiError::Invalid)?;
-    let bytes = serde_json::to_vec(&package).map_err(|_| ApiError::Invalid)?;
-    if bytes.len() > MAX_CONTENT {
-        return Err(ApiError::Invalid);
-    }
-    let sha256 = Sha256Digest::of(&bytes);
-    let name = Storage::object_name(tenant, "revision", &sha256);
-    app.storage
-        .pin(&name, &sha256, bytes.into())
-        .await
-        .map_err(unavailable)?;
     let mut tx = app.db.begin().await?;
-    let revision_id: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO revisions (tenant_id, id, sha256, published_by) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id, sha256) DO NOTHING RETURNING id",
-    )
-    .bind(tenant)
-    .bind(Uuid::new_v4())
-    .bind(sha256.as_str())
-    .bind(subject)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (status, revision_id) = match revision_id {
-        Some(revision_id) => {
-            audit(
-                &mut tx,
-                tenant,
-                None,
-                subject,
-                "revision_published",
-                revision_id,
-            )
-            .await?;
-            (StatusCode::CREATED, revision_id)
-        }
-        None => {
-            let id =
-                sqlx::query_scalar("SELECT id FROM revisions WHERE tenant_id = $1 AND sha256 = $2")
-                    .bind(tenant)
-                    .bind(sha256.as_str())
-                    .fetch_one(&mut *tx)
-                    .await?;
-            (StatusCode::OK, id)
-        }
+    if release::controlled(&mut tx, tenant).await? {
+        return Err(ApiError::Forbidden);
+    }
+    let sha256 = pin_revision(&app, tenant, &package).await?;
+    let (revision_id, created) = retain_revision(&mut tx, tenant, subject, &sha256).await?;
+    let status = if created {
+        audit(
+            &mut tx,
+            tenant,
+            None,
+            subject,
+            "revision_published",
+            revision_id,
+        )
+        .await?;
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
     };
     tx.commit().await?;
     tracing::info!(event = "revision_published", %revision_id);
@@ -246,13 +229,67 @@ async fn publish(
     ))
 }
 
+pub(crate) async fn pin_revision(
+    app: &App,
+    tenant: Uuid,
+    package: &RevisionPackage,
+) -> Result<Sha256Digest, ApiError> {
+    package.verify().map_err(|_| ApiError::Invalid)?;
+    let bytes = serde_json::to_vec(package).map_err(|_| ApiError::Invalid)?;
+    if bytes.len() > MAX_CONTENT {
+        return Err(ApiError::Invalid);
+    }
+    let sha256 = Sha256Digest::of(&bytes);
+    let name = Storage::object_name(tenant, "revision", &sha256);
+    app.storage
+        .pin(&name, &sha256, bytes.into())
+        .await
+        .map_err(unavailable)?;
+    Ok(sha256)
+}
+
+pub(crate) async fn retain_revision(
+    tx: &mut PgConnection,
+    tenant: Uuid,
+    subject: Uuid,
+    sha256: &Sha256Digest,
+) -> Result<(Uuid, bool), ApiError> {
+    let revision_id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO revisions (tenant_id, id, sha256, published_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id, sha256) DO NOTHING RETURNING id",
+    )
+    .bind(tenant)
+    .bind(Uuid::new_v4())
+    .bind(sha256.as_str())
+    .bind(subject)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(match revision_id {
+        Some(revision_id) => (revision_id, true),
+        None => {
+            let id =
+                sqlx::query_scalar("SELECT id FROM revisions WHERE tenant_id = $1 AND sha256 = $2")
+                    .bind(tenant)
+                    .bind(sha256.as_str())
+                    .fetch_one(&mut *tx)
+                    .await?;
+            (id, false)
+        }
+    })
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Submit {
     revision_id: Uuid,
     site_id: Uuid,
     printer_id: String,
-    data: Record,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Record>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lookup_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication_proof: Option<release::PublicationProof>,
 }
 
 #[derive(Serialize)]
@@ -275,10 +312,22 @@ async fn submit(
         site_id,
         printer_id,
         data,
+        lookup_id,
+        publication_proof,
     } = request;
+    let mut tx = app.db.begin().await?;
+    // Keep the request lock before the shared print fence in every entrypoint.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("{tenant}/{subject}/{key}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
+        .execute(&mut *tx)
+        .await?;
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM site_operators o JOIN printers p USING (tenant_id, site_id)
+            JOIN memberships m ON (m.tenant_id, m.subject, m.role) = (o.tenant_id, o.subject, 'operate')
             WHERE o.tenant_id = $1 AND o.site_id = $2 AND o.subject = $3 AND p.id = $4
          )",
     )
@@ -286,18 +335,11 @@ async fn submit(
     .bind(site_id)
     .bind(subject)
     .bind(&printer_id)
-    .fetch_one(&app.db)
+    .fetch_one(&mut *tx)
     .await?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let mut tx = app.db.begin().await?;
-    // Serialize concurrent replays before rendering. The unique constraint still
-    // protects the durable key; a hash collision can only serialize unrelated work.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("{tenant}/{subject}/{key}"))
-        .execute(&mut *tx)
-        .await?;
     let existing: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, request_sha256 FROM jobs WHERE tenant_id = $1 AND requested_by = $2 AND request_key = $3",
     )
@@ -310,13 +352,12 @@ async fn submit(
         tx.commit().await?;
         return if hash == request_sha.as_str() {
             Ok((StatusCode::OK, Json(Submitted { job_id })))
+        } else if lookup_id.is_some() {
+            Err(ApiError::IdempotencyConflict)
         } else {
             Err(ApiError::Conflict)
         };
     }
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
-        .execute(&mut *tx)
-        .await?;
     let accepting: Option<bool> =
         sqlx::query_scalar("SELECT NOT restoring FROM print_grants WHERE singleton")
             .fetch_optional(&mut *tx)
@@ -324,6 +365,25 @@ async fn submit(
     if accepting != Some(true) {
         return Err(ApiError::Unavailable);
     }
+    let governed = release::controlled(&mut tx, tenant).await?;
+    let (data, expected_hash) = match (governed, data, lookup_id, publication_proof) {
+        (false, Some(data), None, None) => (data, None),
+        (true, None, Some(id), Some(proof)) => {
+            let request = release::lookup::ScopedLookup {
+                tenant,
+                site: site_id,
+                operator: subject,
+                printer: &printer_id,
+                id,
+                revision: revision_id,
+                proof: &proof,
+            };
+            let (data, hash) = release::lookup::resolve(&mut tx, request).await?;
+            (data, Some(hash))
+        }
+        (true, ..) => return Err(ApiError::StalePublication),
+        _ => return Err(ApiError::Invalid),
+    };
     let revision_sha: String =
         sqlx::query_scalar("SELECT sha256 FROM revisions WHERE tenant_id = $1 AND id = $2")
             .bind(tenant)
@@ -332,21 +392,7 @@ async fn submit(
             .await?
             .ok_or(ApiError::NotFound)?;
     let revision_sha = Sha256Digest::try_from(revision_sha).map_err(|_| ApiError::Unavailable)?;
-    let name = Storage::object_name(tenant, "revision", &revision_sha);
-    let package = app
-        .storage
-        .read(&name, &revision_sha)
-        .await
-        .map_err(unavailable)?;
-    let template = serde_json::from_slice::<RevisionPackage>(&package)
-        .map_err(|_| ApiError::Unavailable)?
-        .verify()
-        .map_err(|_| ApiError::Unavailable)?;
-    // Bound the single hardware profile and retain the workspace's renderer.
-    let (width, height) = template.stock.page_size();
-    if (width.mm(), height.mm()) != (101.6, 152.4) {
-        return Err(ApiError::Invalid);
-    }
+    let template = carton_template(&app, tenant, &revision_sha).await?;
     let compiled = tokio::task::spawn_blocking(move || {
         compile(
             &template,
@@ -361,6 +407,12 @@ async fn submit(
     let content_length = compiled.bytes.len() as i64;
     if compiled.bytes.len() > MAX_CONTENT {
         return Err(ApiError::Invalid);
+    }
+    if expected_hash
+        .as_deref()
+        .is_some_and(|hash| hash != compiled.sha256.as_str())
+    {
+        return Err(ApiError::StalePublication);
     }
     let name = Storage::object_name(tenant, "payload", &compiled.sha256);
     app.storage
@@ -401,6 +453,24 @@ async fn submit(
     tx.commit().await?;
     tracing::info!(event = "job_submitted", %job_id);
     Ok((StatusCode::CREATED, Json(Submitted { job_id })))
+}
+
+pub(crate) async fn carton_template(
+    app: &App,
+    tenant: Uuid,
+    digest: &Sha256Digest,
+) -> Result<ir::Template, ApiError> {
+    let name = Storage::object_name(tenant, "revision", digest);
+    let package = app.storage.read(&name, digest).await.map_err(unavailable)?;
+    let template = serde_json::from_slice::<RevisionPackage>(&package)
+        .map_err(|_| ApiError::Unavailable)?
+        .verify()
+        .map_err(|_| ApiError::Unavailable)?;
+    let (width, height) = template.stock.page_size();
+    if (width.mm(), height.mm()) != (101.6, 152.4) {
+        return Err(ApiError::Invalid);
+    }
+    Ok(template)
 }
 
 #[derive(Serialize, sqlx::FromRow)]

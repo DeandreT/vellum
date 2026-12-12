@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use ir::Sha256Digest;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use release_policy::Role;
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::sync::RwLock;
@@ -66,11 +67,7 @@ impl Auth {
         scope: Scope,
         db: &PgPool,
     ) -> Result<Option<Principal>> {
-        let Some(token) = headers
-            .get(AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-        else {
+        let Some(token) = bearer(headers) else {
             return Ok(None);
         };
         match self {
@@ -80,6 +77,50 @@ impl Auth {
             Self::Entra(entra) => entra.authenticate(token, headers, scope, db).await,
         }
     }
+
+    pub async fn release_identity(&self, headers: &HeaderMap) -> Option<(Uuid, Vec<Role>)> {
+        const SCOPES: &[(&str, Role)] = &[
+            ("Releases.Author", Role::Author),
+            ("Releases.Review", Role::Reviewer),
+            ("Releases.Publish", Role::Publisher),
+        ];
+        let token = bearer(headers)?;
+        match self {
+            Self::Local(entries) => {
+                let Principal::Human { subject } =
+                    entries.get(Sha256Digest::of(token.as_bytes()).as_str())?
+                else {
+                    return None;
+                };
+                Some((*subject, SCOPES.iter().map(|(_, role)| *role).collect()))
+            }
+            Self::Entra(entra) => {
+                let claims = entra.claims(token).await?;
+                if claims.idtyp == "app" {
+                    return None;
+                }
+                let roles: Vec<_> = SCOPES
+                    .iter()
+                    .filter_map(|(scope, role)| {
+                        claims
+                            .scp
+                            .split_ascii_whitespace()
+                            .any(|value| value == *scope)
+                            .then_some(*role)
+                    })
+                    .collect();
+                (!roles.is_empty()).then_some((claims.oid, roles))
+            }
+        }
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
 }
 
 pub struct Entra {

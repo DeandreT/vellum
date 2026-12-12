@@ -22,7 +22,7 @@
     "/v1/tenants/{tenant}/revisions": {
       "post": {
         "operationId": "publishRevision",
-        "summary": "Publish an immutable .vpack",
+        "summary": "Publish an immutable .vpack for an uncontrolled tenant (controlled tenants receive 403)",
         "description": "Requires Revisions.Publish and tenant publish membership. Deduplicated per tenant by SHA-256 of the compact, reserialized, verified package, not just its embedded template. Resubmit the same package after an ambiguous response. No idempotency header.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}],
@@ -47,7 +47,7 @@
       "post": {
         "operationId": "submitJob",
         "summary": "Admit one label for a published revision",
-        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision and data matching its bindings for 203 dpi ZPL. Compiled output must fit in 2 MiB. The key is scoped to tenant and operator; comparison uses the normalized typed request including route, revision and data. After timeout or unavailable response, retry unchanged. Admission is not a send grant.",
+        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision for 203 dpi ZPL (2 MiB maximum). Uncontrolled tenants send data. Controlled tenants send the scoped lookup_id and publication_proof, never raw data. The service verifies operator, route, current activation, revision, expiry and rendered digest against the retained lookup. Retry unchanged with the same tenant, operator and key: authorized normalized replay precedes expiry and current-publication checks. Admission is not a send grant.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Key"}],
         "requestBody": {
@@ -77,7 +77,8 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"$ref": "#/components/responses/Conflict", "description": "Key already bound to different input."},
+          "409": {"description": "Changed input under an existing key (idempotency_conflict for lookup submissions, otherwise conflict), or stale_publication for missing or changed authority, proof or render.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdmissionConflict"}}}},
+          "410": {"description": "Lookup expired. Resolve the order again before new work.", "content": {"application/json": {"schema": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "lookup_expired"}}}}}},
           "413": {"$ref": "#/components/responses/TooLarge"},
           "415": {"$ref": "#/components/responses/MediaType"},
           "422": {"$ref": "#/components/responses/Invalid"},
@@ -101,6 +102,129 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/labels/{label}/release": {
+      "get": {
+        "operationId": "releaseSnapshot",
+        "summary": "Read the controlled label and caller-specific actions",
+        "description": "Requires a matching delegated scope and stored label role: Releases.Author/author, Releases.Review/reviewer or Releases.Publish/publisher. Generation zero has no candidate. Copy expected into conditional writes. These writes do not use Idempotency-Key; reconcile ambiguous results before resubmission.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
+        "responses": {
+          "200": {"$ref": "#/components/responses/Snapshot"},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/labels/{label}/candidates": {
+      "post": {
+        "operationId": "createCandidate",
+        "summary": "Create or revise a controlled candidate",
+        "description": "Releases.Author and label author grant. Only the existing author may revise. Omit expected or supply null for the first candidate; otherwise echo the current expected snapshot. A revision must be new for this label. Read the snapshot after ambiguous completion.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewCandidate"}}}},
+        "responses": {
+          "201": {"$ref": "#/components/responses/Snapshot"},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/ReleaseConflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/labels/{label}/transitions": {
+      "post": {
+        "operationId": "transitionRelease",
+        "summary": "Apply a conditional release decision",
+        "description": "Requires the corresponding stored label grant and delegated scope. The author submits a draft (Releases.Author); a distinct reviewer approves or rejects in review (Releases.Review); a publisher distinct from author and reviewer publishes an approved revision (Releases.Publish). A publisher can withdraw the current publication. Refresh expected and allowed_actions after a conflict.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Change"}}}},
+        "responses": {
+          "200": {"$ref": "#/components/responses/Snapshot"},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/ReleaseConflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/labels/{label}/schedules": {
+      "post": {
+        "operationId": "scheduleRelease",
+        "summary": "Schedule a future publication or withdrawal",
+        "description": "Requires Releases.Publish and label publisher authority for the decision. The worker rechecks authority and expected release at execution. Creation returns the current snapshot, not an executed change. No idempotency key; do not blindly retry.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TimedChange"}}}},
+        "responses": {
+          "201": {"$ref": "#/components/responses/Snapshot"},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/ReleaseConflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/labels/{label}/publication": {
+      "get": {
+        "operationId": "activePublication",
+        "summary": "Read the operator-visible active publication",
+        "description": "Requires Jobs.Operate, operate membership and an order for this label at an assigned site. An absent binding is hidden; a bound label without an active publication is stale.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
+        "responses": {
+          "200": {"description": "Current activation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Active"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Stale"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/sites/{site}/operator/lookups": {
+      "post": {
+        "operationId": "lookupOrder",
+        "summary": "Resolve an assigned order into a scoped preview",
+        "description": "Jobs.Operate, tenant operate membership and site assignment required. A fresh lookup is bound to the operator, route, activation and order data (default lifetime 15 minutes). The SVG is for display; digest and length describe the ZPL bytes. This does not submit a job.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"name": "site", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Scan"}, "example": {"order_key": "SO-482613"}}}},
+        "responses": {
+          "200": {"description": "Scoped preview and publication details. The full order record stays on the server.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Lookup"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Stale"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
           "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
@@ -191,6 +315,7 @@
       "AgentCertificate": {"type": "mutualTLS", "description": "Present the unexpired certificate enrolled for this service principal at the dedicated ingress. The ingress supplies certificate identity to the backend; clients do not supply forwarding headers."}
     },
     "parameters": {
+      "Label": {"name": "label", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Tenant": {"name": "tenant", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Attempt": {"name": "attempt", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Key": {
@@ -201,6 +326,9 @@
       }
     },
     "responses": {
+      "Snapshot": {"description": "Actor-specific release snapshot.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Snapshot"}}}},
+      "Stale": {"description": "No matching active publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StalePublication"}}}},
+      "ReleaseConflict": {"description": "Refresh stale expected state; a stage or revision conflict requires a different decision.", "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/StalePublication"}, {"$ref": "#/components/schemas/Conflict"}]}}}},
       "BadInput": {"description": "Malformed path parameter or JSON syntax.", "content": {"text/plain": {"schema": {"type": "string"}}}},
       "Unauthorized": {
         "description": "Missing or invalid identity, scope, role or enrollment.",
@@ -285,7 +413,76 @@
           {"properties": {"type": {"const": "date"}, "value": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}}
         ]
       },
-      "Submit": {
+      "RevisionRef": {
+        "type": "object", "additionalProperties": false, "required": ["revision_id", "package_sha256", "revision_number"],
+        "properties": {"revision_id": {"$ref": "#/components/schemas/Id"}, "package_sha256": {"$ref": "#/components/schemas/Digest"}, "revision_number": {"$ref": "#/components/schemas/Positive"}}
+      },
+      "Positive": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+      "PublicationRef": {
+        "type": "object", "additionalProperties": false, "required": ["revision_id", "package_sha256", "revision_number", "activation"],
+        "properties": {"revision_id": {"$ref": "#/components/schemas/Id"}, "package_sha256": {"$ref": "#/components/schemas/Digest"}, "revision_number": {"$ref": "#/components/schemas/Positive"}, "activation": {"$ref": "#/components/schemas/Positive"}}
+      },
+      "PublicationProof": {
+        "type": "object", "additionalProperties": false, "required": ["label_id", "package_sha256", "revision_number", "activation"],
+        "properties": {"label_id": {"$ref": "#/components/schemas/Id"}, "package_sha256": {"$ref": "#/components/schemas/Digest"}, "revision_number": {"$ref": "#/components/schemas/Positive"}, "activation": {"$ref": "#/components/schemas/Positive"}}
+      },
+      "Active": {
+        "type": "object", "additionalProperties": false, "required": ["label_id", "revision_id", "package_sha256", "revision_number", "activation"],
+        "properties": {"label_id": {"$ref": "#/components/schemas/Id"}, "revision_id": {"$ref": "#/components/schemas/Id"}, "package_sha256": {"$ref": "#/components/schemas/Digest"}, "revision_number": {"$ref": "#/components/schemas/Positive"}, "activation": {"$ref": "#/components/schemas/Positive"}}
+      },
+      "Expected": {
+        "type": "object", "additionalProperties": false, "required": ["generation", "candidate"],
+        "properties": {"generation": {"$ref": "#/components/schemas/Positive"}, "candidate": {"$ref": "#/components/schemas/RevisionRef"}, "published": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/PublicationRef"}]}}
+      },
+      "Snapshot": {
+        "type": "object", "additionalProperties": false, "required": ["generation", "candidate", "published", "expected", "allowed_actions"],
+        "properties": {
+          "generation": {"type": "integer", "minimum": 0},
+          "candidate": {
+            "type": ["object", "null"], "additionalProperties": false, "required": ["revision_id", "package_sha256", "revision_number", "stage"],
+            "properties": {"revision_id": {"$ref": "#/components/schemas/Id"}, "package_sha256": {"$ref": "#/components/schemas/Digest"}, "revision_number": {"$ref": "#/components/schemas/Positive"}, "stage": {"enum": ["draft", "in_review", "approved", "rejected", "released"]}}
+          },
+          "published": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/PublicationRef"}]},
+          "expected": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Expected"}]},
+          "allowed_actions": {"type": "array", "items": {"enum": ["create_candidate", "submit_for_review", "approve", "reject", "publish", "withdraw", "schedule_publish", "schedule_withdraw"]}}
+        }
+      },
+      "Reason": {"type": "string", "pattern": "\\S", "description": "After trimming, 1–1000 characters."},
+      "NewCandidate": {
+        "type": "object", "additionalProperties": false, "required": ["package", "reason"],
+        "properties": {"package": {"$ref": "#/components/schemas/RevisionPackage"}, "reason": {"$ref": "#/components/schemas/Reason"}, "expected": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Expected"}]}}
+      },
+      "Change": {
+        "type": "object", "additionalProperties": false, "required": ["expected", "action", "reason"],
+        "properties": {"expected": {"$ref": "#/components/schemas/Expected"}, "action": {"enum": ["submit_for_review", "approve", "reject", "publish", "withdraw"]}, "reason": {"$ref": "#/components/schemas/Reason"}}
+      },
+      "TimedChange": {
+        "type": "object", "additionalProperties": false, "required": ["expected", "action", "reason", "due_at"],
+        "properties": {"expected": {"$ref": "#/components/schemas/Expected"}, "action": {"enum": ["publish", "withdraw"]}, "reason": {"$ref": "#/components/schemas/Reason"}, "due_at": {"type": "string", "format": "date-time", "description": "RFC 3339, strictly in the future."}}
+      },
+      "Scan": {"type": "object", "additionalProperties": false, "required": ["order_key"], "properties": {"order_key": {"type": "string", "pattern": "\\S", "description": "Trimmed key must be 1–128 UTF-8 bytes with no control characters."}}},
+      "Lookup": {
+        "type": "object", "additionalProperties": false, "required": ["lookup_id", "label_id", "publication", "stock", "printer_ids", "max_copies", "preview"],
+        "properties": {
+          "lookup_id": {"$ref": "#/components/schemas/Id"}, "label_id": {"$ref": "#/components/schemas/Id"},
+          "publication": {"$ref": "#/components/schemas/PublicationRef"},
+          "stock": {"type": "object", "additionalProperties": false, "required": ["width_mm", "height_mm", "dpi", "format"], "properties": {"width_mm": {"const": 101.6}, "height_mm": {"const": 152.4}, "dpi": {"const": 203}, "format": {"const": "zpl"}}},
+          "printer_ids": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/components/schemas/Printer"}},
+          "max_copies": {"const": 1},
+          "preview": {"type": "object", "additionalProperties": false, "required": ["svg", "content_sha256", "content_length"], "properties": {"svg": {"type": "string"}, "content_sha256": {"$ref": "#/components/schemas/Digest"}, "content_length": {"$ref": "#/components/schemas/Length"}}}
+        }
+      },
+      "StalePublication": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"const": "stale_publication"}}},
+      "AdmissionConflict": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"enum": ["conflict", "stale_publication", "idempotency_conflict"]}}},
+      "Submit": {"oneOf": [{"$ref": "#/components/schemas/DirectJob"}, {"$ref": "#/components/schemas/LookupJob"}]},
+      "LookupJob": {
+        "type": "object", "additionalProperties": false, "required": ["revision_id", "site_id", "printer_id", "lookup_id", "publication_proof"],
+        "properties": {
+          "revision_id": {"$ref": "#/components/schemas/Id"}, "site_id": {"$ref": "#/components/schemas/Id"}, "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "lookup_id": {"$ref": "#/components/schemas/Id"}, "publication_proof": {"$ref": "#/components/schemas/PublicationProof"}
+        }
+      },
+      "DirectJob": {
         "type": "object", "additionalProperties": false, "required": ["revision_id", "site_id", "printer_id", "data"],
         "properties": {
           "revision_id": {"$ref": "#/components/schemas/Id"},

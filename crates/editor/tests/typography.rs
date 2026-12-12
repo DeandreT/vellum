@@ -10,6 +10,112 @@ const ARABIC: &[u8] = include_bytes!("../../../qualification/f03/fonts/VellumF03
 const MISSING: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
+fn undo_restores_an_editable_form_even_when_its_primary_face_is_missing() {
+    let mut template = ir::Template::from_json(SEED).unwrap();
+    template.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;
+    let latin = EmbeddedFont::new("Latin".into(), LATIN.to_vec()).unwrap();
+    let digest = latin.digest().clone();
+    template.fonts.insert(digest.clone(), latin);
+    shape(
+        &mut template.elements[0],
+        Sha256Digest::try_from(MISSING.to_owned()).unwrap(),
+        vec![digest],
+        TextOverflow::Shrink,
+    );
+    template.operator_form = Some(ir::OperatorForm {
+        title: "Shipment".into(),
+        fields: vec![ir::FormField {
+            variable: template.variables.keys().next().unwrap().clone(),
+            label: "Identifier".into(),
+        }],
+    });
+    let original = template.canonical_json().unwrap();
+    let mut s = Studio::new(Sample::Bin).unwrap();
+    s.import("editable.vellum", &original, "", None).unwrap();
+    s.editor.select(["latin"]).unwrap();
+    s.set_property(Property::Name, "Shipment heading").unwrap();
+    s.output = Output::Template;
+    let renamed = s.artifact().unwrap().bytes;
+    assert_ne!(renamed, original);
+    s.editor
+        .edit_presentation(editor::PresentationEdit::Remove)
+        .unwrap();
+    assert!(s.editor.template().operator_form.is_none());
+    let removed = s.artifact().unwrap().bytes;
+    s.history(false).unwrap();
+    assert_eq!(s.artifact().unwrap().bytes, renamed);
+    assert!(
+        s.editor
+            .edit_presentation(editor::PresentationEdit::Rename("New title".into()))
+            .is_err()
+    );
+    assert_eq!(s.artifact().unwrap().bytes, renamed);
+    s.output = Output::Package;
+    assert!(s.artifact().is_err());
+    assert_eq!(s.imported_source(), Some("editable.vellum"));
+    s.output = Output::Template;
+    s.history(false).unwrap();
+    assert_eq!(s.artifact().unwrap().bytes, original);
+    s.history(true).unwrap();
+    assert_eq!(s.artifact().unwrap().bytes, renamed);
+    s.history(true).unwrap();
+    assert_eq!(s.artifact().unwrap().bytes, removed);
+    assert!(s.editor.template().operator_form.is_none());
+    s.output = Output::Package;
+    assert!(s.artifact().is_ok());
+}
+
+#[test]
+fn presentation_requires_a_portable_face_chain_and_preserves_the_shaped_layer() {
+    let mut t = ir::Template::from_json(SEED).unwrap();
+    t.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;
+    let font = EmbeddedFont::new("Latin".into(), LATIN.to_vec()).unwrap();
+    let latin = font.digest().clone();
+    t.fonts.insert(latin.clone(), font);
+    let variable = t.variables.keys().next().unwrap().clone();
+    let edit = || editor::PresentationEdit::Save {
+        title: "Shipment".into(),
+        index: None,
+        field: ir::FormField {
+            variable: variable.clone(),
+            label: "Identifier".into(),
+        },
+    };
+    for (primary, portable) in [
+        (Sha256Digest::try_from(MISSING.to_owned()).unwrap(), false),
+        (Sha256Digest::of(HAN), true),
+    ] {
+        let mut template = t.clone();
+        if portable {
+            template.fonts.insert(
+                primary.clone(),
+                EmbeddedFont::new("Han".into(), HAN.to_vec()).unwrap(),
+            );
+        }
+        shape(
+            &mut template.elements[0],
+            primary,
+            vec![latin.clone()],
+            TextOverflow::Shrink,
+        );
+        let mut editor = editor::Editor::new(template.clone()).unwrap();
+        let result = editor.edit_presentation(edit());
+        assert_eq!(result.is_ok(), portable);
+        if portable {
+            let reopened = ir::RevisionPackage::new(editor.template())
+                .unwrap()
+                .verify()
+                .unwrap();
+            assert_eq!(reopened.fonts, template.fonts);
+            assert_eq!(reopened.elements, template.elements);
+            editor.undo().unwrap();
+        }
+        assert_eq!(editor.template(), &template);
+        assert!(!editor.can_undo());
+    }
+}
+
+#[test]
 fn studio_selects_retained_faces_reports_substitution_and_reopens_print_geometry() {
     let mut template = ir::Template::from_json(SEED).unwrap();
     template.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;

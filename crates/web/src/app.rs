@@ -18,6 +18,7 @@ use crate::{
 type Status = RwSignal<Option<String>>;
 type State = RwSignal<Studio>;
 
+mod presentation;
 mod sheet;
 
 pub fn app() -> impl IntoView {
@@ -385,6 +386,7 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                 </div>
                 {add_field(studio, status)}
             </details>
+            {presentation::panel(studio, status)}
         </section>
     }
 }

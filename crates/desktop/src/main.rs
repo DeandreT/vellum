@@ -2,6 +2,7 @@ mod app;
 mod input;
 mod io;
 mod panels;
+mod presentation;
 mod sheet_panel;
 mod stage;
 

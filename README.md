@@ -116,6 +116,15 @@ In PowerShell, use `vellum.exe` and enter each command on one line.
 
 ### Review a portable release
 
+In either Studio, open **Inspector → Operator presentation**. Enter a title,
+choose an existing variable, enter its display label and choose **Create
+presentation**. Add fields in display order or use **Up** and **Down**.
+Choose **Edit** to change a label or its variable, then **Update field**.
+Use **Save title** for a title change alone. **Delete** removes a field;
+**Remove presentation** removes the whole form without deleting variables.
+Committed edits support undo and redo. Export the editable `.vellum` or
+revision `.vpack` to keep the presentation and compare packages as below.
+
 `vellum package` embeds the label’s raster pixels, vector paths and font files.
 To include an ordered, read-only operator form, pass a JSON file such as
 `{"title":"Confirm carton","fields":[{"variable":"order","label":"Order number"}]}`.

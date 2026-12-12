@@ -55,6 +55,7 @@ pub struct Desktop {
     pub printer: Entity<InputLine>,
     pub panel: SidePanel,
     pub sheet: Option<SheetPanel>,
+    pub presentation: Option<crate::presentation::Panel>,
     pub label_name: Entity<InputLine>,
     pub label_width: Entity<InputLine>,
     pub label_height: Entity<InputLine>,
@@ -100,6 +101,7 @@ impl Desktop {
             printer: box_field("Host or IP[:9100]", cx),
             panel: SidePanel::Inspector,
             sheet: None,
+            presentation: None,
             label_name: cx.new(|cx| InputLine::new("Untitled label".into(), "Label name", cx)),
             label_width: cx.new(|cx| InputLine::new("101.6".into(), "Width", cx)),
             label_height: cx.new(|cx| InputLine::new("50.8".into(), "Height", cx)),
@@ -242,6 +244,7 @@ impl Desktop {
     }
 
     fn changed_document(&mut self, cx: &mut Context<Self>) {
+        self.presentation = None;
         self.drag = None;
         if self.panel == SidePanel::Sheet {
             self.panel = SidePanel::Inspector;
@@ -357,6 +360,9 @@ impl Desktop {
     }
 
     fn sync_fields(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.presentation {
+            panel.sync(self.studio.editor.template(), cx);
+        }
         let next = self.studio.properties();
         if next
             .iter()

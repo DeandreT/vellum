@@ -476,7 +476,8 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                             },
                         )),
                     )
-                }),
+                })
+                .child(crate::presentation::render(view, cx)),
         )
         .child(outputs(view, cx))
 }

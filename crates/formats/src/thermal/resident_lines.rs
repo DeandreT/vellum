@@ -25,7 +25,22 @@ pub(super) fn provision(
     let form = &profile.form;
     let (stem, extension) = match dialect {
         ResidentDialect::Tspl2Basic => (file_stem(form, ".BAS")?, ".BMP"),
-        ResidentDialect::Epl2PageMode => (file_stem(form, "")?, ""),
+        ResidentDialect::Epl2PageMode => {
+            let minimum = match dpi.get() {
+                203 => 16,
+                300 => 18,
+                _ => return Err(FormatError::render(form, "EPL2 requires 203 or 300 dpi")),
+            };
+            // Only a physically zero gap selects Q's continuous-media mode.
+            let gap = template.stock.gap;
+            if gap != ir::Length::ZERO && !(minimum..=240).contains(&gap.dots(dpi)) {
+                return Err(FormatError::render(
+                    form,
+                    format!("EPL2 gap must be zero for continuous media or {minimum}–240 dots"),
+                ));
+            }
+            (file_stem(form, "")?, "")
+        }
         ResidentDialect::CpclFormatFile => (file_stem(form, ".FMT")?, ""),
     };
     if matches!(stem, "AUTO" | "AUTOFR" | "AUTOEXEC") {

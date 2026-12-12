@@ -268,7 +268,9 @@ Use the same `thermal-provision`, `compile` and managed `print` commands with
 | `cpcl_format_file` (`--format cpcl`) | `! DF` text format with variable placeholders; 203-dpi layout with the CPCL `200 200` command header. | `! UF` with ordered CRLF data lines. This profile does not provision CPCL graphics or fonts. |
 
 Declare one field width per bound text element ID (1–32 bytes; at most 12
-fields). Values must match exactly and use ASCII letters, digits, spaces, `.`,
+fields). EPL2 requires a gap of 16–240 dots at 203 dpi or 18–240 dots at
+300 dpi. Specify zero only for continuous media.
+Values must match exactly and use ASCII letters, digits, spaces, `.`,
 `-` or `_`, without outer spaces. The layout determines field order. Only
 built-in fonts are supported in these profiles; barcodes and unsupported
 elements fail rather than switching to raster. TSPL2 and EPL2 may map

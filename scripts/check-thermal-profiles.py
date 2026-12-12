@@ -280,6 +280,35 @@ def check_line_profiles(root, cli, compile_label):
             error="font download is unsupported")
         assert not (root / "unsupported.out").exists()
 
+    epl = json.loads((RESIDENT / "resident-epl2.json").read_text())
+    del epl["output"]["graphics"]
+    stock = json.loads((RESIDENT / "resident-text.vellum").read_text())
+    for dpi, gap_mm, dots in (
+        (203, 0, 0), (203, 0.01, None), (203, 1, None), (203, 1.88, None),
+        (203, 2, 16), (203, 30, 240), (203, 30.15, None),
+        (300, 0, 0), (300, 0.01, None), (300, 1.44, None), (300, 1.524, 18),
+        (300, 20.32, 240), (300, 20.4, None), (600, 0, None),
+    ):
+        name = f"epl-gap-{dpi}-{gap_mm}"
+        policy = write_json(root / f"{name}.profile", dict(epl, dpi=dpi))
+        stock["stock"]["gap"] = gap_mm
+        source = write_json(root / f"{name}.vellum", stock)
+        error = None
+        if dpi == 600:
+            error = "EPL2 requires 203 or 300 dpi"
+        elif dots is None:
+            error = "EPL2 gap must be zero"
+        output = root / f"{name}.download"
+        cli(name, "thermal-provision", source, "--thermal-profile", policy, "-o", output,
+            error=error)
+        assert output.exists() == (error is None)
+        recall = compile_label(f"{name}-recall", "epl", source, root / "epl-recall-0.record",
+                               policy, "--dpi", str(dpi), "--resident-inventory",
+                               root / f"{name}.json" if not error else root / "verified-epl.json",
+                               error=error)
+        if not error:
+            assert f"Q{dpi},{dots}\r\n".encode() in recall
+
     cli("cpcl-unsupported-graphic", "thermal-provision", RESIDENT / "resident-graphic.vellum",
         "--thermal-profile", RESIDENT / "resident-cpcl.json", "-o", root / "unsupported.out",
         error="CPCL resident graphics are unsupported")

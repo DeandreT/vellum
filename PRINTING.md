@@ -130,6 +130,31 @@ server-side grants without permitting output; `agent init` refuses to create a
 replacement journal while a grant is unresolved. The connected agent does not
 issue new offline grants.
 
+### Check Linux agent rollback
+
+Use two distinct verified test binaries, Python 3, curl and a private scratch
+directory. The check creates disposable journals and a loopback capture peer.
+It never takes an existing site journal as input.
+
+```sh
+python3 scripts/check-agent-upgrade.py "$OLD" "$NEW" --scratch "$SCRATCH" --boundary connected
+```
+
+All modes exercise ordinary connected v1 receipt replay in both directions,
+a lost claim response and an injected partial terminal record. Roll back the
+binary only, retaining the current journal and enrollment. A stored START
+without an outcome must remain uncertain, never an instruction to send again.
+
+Choose `prepared` instead of `connected` when only the newer reader supports
+the v2 capture ledger. Choose `offline` when both readers support prepared
+storage but only the newer reader understands offline events. Even a v1
+journal containing these events requires an offline-aware reader. Both
+boundary checks require refusal without modification, followed by recovery
+with the capable binary and original state, including the matching ledger
+where configured. Never discard events or reinitialize a pair to downgrade.
+
+### Reconcile an uncertain handoff
+
 Inspect the local entry before resolving a handoff. Check the specific queue
 or device using the stored destination, queue ID when present, and job ID. Use
 physical counts or independently retained device records when needed.

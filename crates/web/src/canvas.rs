@@ -245,7 +245,11 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                     </div>
                     <div class="preview-issues" role="status">
                         {move || rendered.with(|value| match value {
-                            Ok((_, issues)) => issues.first().map(|issue| format!("Draft preview · {} omitted: {issue}", issues.len())),
+                            Ok((_, issues)) => match issues.as_slice() {
+                                [] => None,
+                                [issue] => Some(format!("Draft preview · {issue}")),
+                                [issue, rest @ ..] => Some(format!("Draft preview · {issue} (+{} more)", rest.len())),
+                            },
                             Err(error) => Some(error.clone()),
                         })}
                     </div>

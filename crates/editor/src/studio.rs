@@ -873,6 +873,7 @@ impl Studio {
                     Content::Text { style, .. } | Content::Field { style, .. } => {
                         Content::Field { value, style }
                     }
+                    Content::ShapedText { style, .. } => Content::ShapedText { value, style },
                     Content::Barcode { style, .. } => Content::Barcode { value, style },
                     _ => return Err(invalid("a text or barcode layer")),
                 };
@@ -1040,7 +1041,7 @@ impl Studio {
                         members.remove(&omitted.id);
                         members.len() >= 2
                     });
-                    issues.push(error.to_string());
+                    issues.push(format!("Element omitted: {error}"));
                 }
             }
         }

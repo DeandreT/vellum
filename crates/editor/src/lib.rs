@@ -1,6 +1,7 @@
 //! Headless editor shared by the DOM/SVG and native desktop shells.
 
 mod geometry;
+mod presentation;
 mod search;
 pub mod studio;
 
@@ -15,6 +16,7 @@ use ir::{
 use thiserror::Error;
 
 pub use geometry::{Axis, Guide, Snap};
+pub use presentation::PresentationEdit;
 pub use search::{SearchHit, SearchTarget};
 
 const HISTORY_LIMIT: usize = 64;
@@ -66,6 +68,7 @@ enum Mutation {
     Replace(Box<Element>),
     Sheet(Option<SheetPreset>),
     SchemaVersion(u16),
+    Presentation(Option<ir::OperatorForm>),
     Variable {
         name: String,
         definition: Option<Variable>,
@@ -371,7 +374,7 @@ impl Editor {
         let Some(entry) = self.undo.back() else {
             return Ok(false);
         };
-        let forward = try_apply(&mut self.template, &mut self.preview, &entry.inverse)?;
+        let forward = try_apply(&mut self.template, &mut self.preview, &entry.inverse, false)?;
         if let Some(mut entry) = self.undo.pop_back() {
             self.selection = entry.selection_before.clone();
             entry.forward = forward;
@@ -384,7 +387,7 @@ impl Editor {
         let Some(entry) = self.redo.last() else {
             return Ok(false);
         };
-        let inverse = try_apply(&mut self.template, &mut self.preview, &entry.forward)?;
+        let inverse = try_apply(&mut self.template, &mut self.preview, &entry.forward, false)?;
         if let Some(mut entry) = self.redo.pop() {
             self.selection = entry.selection_after.clone();
             entry.inverse = inverse;
@@ -398,7 +401,16 @@ impl Editor {
         forward: Vec<Mutation>,
         selection_after: BTreeSet<String>,
     ) -> Result<(), EditError> {
-        let inverse = try_apply(&mut self.template, &mut self.preview, &forward)?;
+        // History restores editable states, including labels that cannot be packaged.
+        let require_package = forward
+            .iter()
+            .any(|m| matches!(m, Mutation::Presentation(Some(_))));
+        let inverse = try_apply(
+            &mut self.template,
+            &mut self.preview,
+            &forward,
+            require_package,
+        )?;
         let selection_before = std::mem::replace(&mut self.selection, selection_after.clone());
         self.undo.push_back(History {
             forward,
@@ -418,6 +430,7 @@ fn try_apply(
     template: &mut Template,
     preview: &mut Record,
     mutations: &[Mutation],
+    require_package: bool,
 ) -> Result<Vec<Mutation>, EditError> {
     let mut inverses = Vec::with_capacity(mutations.len());
     let result = (|| {
@@ -425,6 +438,9 @@ fn try_apply(
             inverses.push(apply(template, preview, mutation.clone())?);
         }
         template.validate()?;
+        if require_package {
+            ir::RevisionPackage::new(template)?;
+        }
         Ok::<(), EditError>(())
     })();
     inverses.reverse();
@@ -473,6 +489,9 @@ fn apply(
         Mutation::Sheet(preset) => Mutation::Sheet(std::mem::replace(&mut template.sheet, preset)),
         Mutation::SchemaVersion(version) => {
             Mutation::SchemaVersion(std::mem::replace(&mut template.schema_version, version))
+        }
+        Mutation::Presentation(form) => {
+            Mutation::Presentation(std::mem::replace(&mut template.operator_form, form))
         }
         Mutation::Variable {
             name,

@@ -27,8 +27,13 @@ def text(value):
 
 
 def evidence(item):
-    url = urlsplit(item["evidence"])
-    require(url.scheme == "https" and url.hostname and not url.username)
+    raw = item["evidence"]
+    text(raw)
+    require(raw.isprintable() and not any(c.isspace() for c in raw))
+    url = urlsplit(raw)
+    require(url.scheme == "https" and url.hostname and url.username is None)
+    # Accessing port also rejects nonnumeric and out-of-range values.
+    require(not url.netloc.endswith(":") and url.port != 0)
 
 
 def measured(targets, sample):
@@ -60,6 +65,7 @@ def main():
         "identityTls", "backup", "rollback", "workerDrain", "agentCompatibility",
         "restore", "telemetry", "budget")))
     evidence(stage)
+    evidence(release)
     pilot = stage["pilot"]
     require(type(pilot["cohortCount"]) is int and pilot["cohortCount"] == 1)
     require(pilot["approved"] is True)

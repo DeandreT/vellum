@@ -69,6 +69,7 @@ exercise() {
   STAGE_APPROVAL=$record
   PRINT_APPROVAL=$(jq -c '{instance,source,image,operations,evidence,epoch,recovery:false,
     journalsReconciled:true,cohort:.cohorts[-1].id,sites:.cohorts[-1].sites}' <<< "$record")
+  PRINT_APPROVAL=$(jq -c "${4:-.}" <<< "$PRINT_APPROVAL")
   STAGE_APPROVAL=$(jq -c "${3:-.}" <<< "$record")
   : > "$MUTATIONS"
   if bash "$root/fence-target.sh" open > "$temp/out" 2>&1; then
@@ -83,6 +84,14 @@ exercise() {
 }
 exercise allow "$(jq -c '.cohorts |= .[:1]' <<< "$stage")"
 exercise allow "$stage"
+for bad in 'https://' 'https://invalid host/proof' 'https://fixture.invalid:bad/proof' \
+  'https://fixture.invalid:65536/proof' 'https://fixture.invalid:/proof'; do
+  edit=".evidence=\"$bad\""
+  exercise deny "$stage" . "$edit"
+  exercise deny "$stage" "$edit"
+  exercise deny "$stage" ".pilot$edit"
+  exercise deny "$stage" ".cohorts[1].acceptance$edit"
+done
 for edit in 'del(.pilot)' '.pilot.region="wrong"' '.pilot.image="other"' '.checks.backup=false' \
   '.checks.identityTls=false' '.cohorts[0].sites[0].hardware=""' '.cohorts[1].supportOwner=""' \
   '.cohorts[1].sites[0].id="other"' '.cohorts[1].acceptance.cohort="other"' \

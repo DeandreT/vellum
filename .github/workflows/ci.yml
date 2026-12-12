@@ -70,6 +70,25 @@ jobs:
       - uses: ./.github/actions/package-windows
         with:
           test-workspace: 'true'
+      - name: Check printerless prepared capture restart
+        shell: bash
+        timeout-minutes: 5
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          set -eo pipefail
+          tests=(
+            managed::journal::restart::prepared_restart
+            managed::journal::restart::prepared_restart_damage
+          )
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p cli --bin vellum \
+            -- --ignored --exact "${tests[@]}" --test-threads=1 --color never --show-output | tee "$log"
+          for test in "${tests[@]}"; do
+            grep -F "test $test ... ok" "$log" > /dev/null
+          done
+          grep -F 'test result: ok. 2 passed;' "$log" > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64-${{ github.run_attempt }}

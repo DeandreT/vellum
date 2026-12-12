@@ -120,6 +120,32 @@ stopping later lines. Archive delivered events before reading them from
 standard input if the upstream sender cannot replay them. The command
 does not subscribe to or settle deliveries with a message broker.
 
+## Consume a JetStream event
+
+Configure a durable pull consumer on the operator's JetStream stream with
+explicit acknowledgements, `AckWait` of at least 45 seconds, finite
+`MaxDeliver` of at least two, and no custom backoff. A delivery contains one
+flat UTF-8 JSON record of up to 64 KiB. The mapping's `item_key_column`
+identifies the immutable upstream event; broker sequence numbers identify
+delivery evidence, not print jobs.
+
+```sh
+vellum-integrations submit-jetstream --mapping mapping.json \
+  --broker tls://broker.example:4222 --stream WMS --consumer vellum --archive retained/events
+```
+
+Inject `VELLUM_EVENT_TOKEN` for the broker and `VELLUM_TOKEN` for the job
+service. Plain `nats://` is only available on loopback for the local
+contract fixture. The archive must be a private directory. Each invocation
+pulls at most one delivery; an empty pull exits successfully with no report.
+It retains a source snapshot before submitting and writes the per-item
+report before acknowledging a terminal result. Review `invalid_record`
+and `rejected` reports. For `unconfirmed`, the broker retries the same event
+after the reported delay (five seconds if absent) until its delivery limit.
+Keep the archived outcome and monitor the consumer's exhaustion advisories.
+A retry does not depend on a separate job ledger. Use `submit-event` to
+replay a retained event without connecting to JetStream.
+
 ## Join database records
 
 Use `submit-sqlite` with a read-only SQLite database or a consistent,
@@ -300,6 +326,32 @@ The input is capped at 64 MiB. Use the existing `submit-csv` command with
 the retained mapping, actor and snapshot to retry without contacting the
 source. A scheduler should retain reports from exit code `2` for per-record
 handling and retry `unconfirmed` items according to the recorded retry delay.
+
+## Submit a SOAP export
+
+Use a configured document/literal SOAP operation that exports a complete
+batch. Supply the request envelope and the expected namespace and name of
+the response operation. This profile supports SOAP 1.1 and 1.2 with one
+operation in the Body, no SOAP Header, and one unqualified `<records>`
+payload inside the response operation. Records use the same flat,
+unqualified fields as `submit-xml`.
+
+```sh
+vellum-integrations submit-soap --mapping mapping.json --soap-version 1.2 \
+  --action urn:example:export --request request.xml --snapshot retained/response.xml \
+  --response-namespace urn:example:wms --response-element ExportResponse \
+  https://source.example/soap
+vellum-integrations submit-soap-snapshot --mapping mapping.json --soap-version 1.2 \
+  --response-namespace urn:example:wms --response-element ExportResponse retained/response.xml
+```
+
+The fetch uses the same HTTPS, separate source bearer token and complete
+response framing as `submit-http`, with a POST instead of a GET. Each run
+sends the export request once. The raw response is retained at a fresh path,
+and a fault, unexpected operation or malformed envelope stops all admission.
+Only use a read-only export operation. Replay a retained envelope with
+`submit-soap-snapshot`, the same mapping and the same service actor; the
+source is not contacted again.
 
 ## Consume an MQTT work-order release
 

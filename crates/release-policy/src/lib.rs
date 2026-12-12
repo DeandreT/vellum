@@ -7,7 +7,7 @@ mod reprint;
 mod rollback;
 mod schedule;
 
-pub use diff::{Change, PackageDiff, diff_packages};
+pub use diff::{Change, Inventory, PackageDiff, diff_packages};
 pub use reprint::{HistoricalLabel, OriginalJob, Outcome, Reprint, authorize_reprint};
 pub use rollback::{RetainedRelease, RollbackReview};
 pub use schedule::{Schedule, ScheduledAction};

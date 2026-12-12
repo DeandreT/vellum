@@ -1,6 +1,51 @@
 use std::collections::BTreeMap;
 
-use ir::{Invalid, RevisionPackage, Sha256Digest, Value, Variable};
+use ir::{
+    Content, Invalid, OperatorForm, RevisionPackage, Sha256Digest, Template, Value, Variable,
+};
+
+/// Revisions of the actual embedded content, independent of file names or
+/// label placement. The typed form is retained for a human-readable review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub assets: BTreeMap<String, Sha256Digest>,
+    pub form_sha256: Option<Sha256Digest>,
+    pub form: Option<OperatorForm>,
+}
+
+impl Inventory {
+    pub fn from_template(template: &Template) -> Result<Self, Invalid> {
+        let mut assets = BTreeMap::new();
+        for (digest, font) in &template.fonts {
+            assets.insert(
+                format!("font:{}:{}", font.name(), digest.as_str()),
+                digest.clone(),
+            );
+        }
+        for element in &template.elements {
+            if matches!(
+                element.content,
+                Content::Raster { .. } | Content::Vector { .. }
+            ) {
+                assets.insert(
+                    format!("artwork:{}", element.id),
+                    Sha256Digest::of(&serde_json::to_vec(&element.content)?),
+                );
+            }
+        }
+        let form = template.operator_form.clone();
+        let form_sha256 = form
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()?
+            .map(|bytes| Sha256Digest::of(&bytes));
+        Ok(Self {
+            assets,
+            form_sha256,
+            form,
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -18,6 +63,10 @@ pub struct PackageDiff {
     pub variables: Vec<Change>,
     pub layers: Vec<Change>,
     pub layer_order_changed: bool,
+    pub assets: Vec<Change>,
+    pub form_changed: bool,
+    pub old_inventory: Inventory,
+    pub new_inventory: Inventory,
 }
 
 /// Compare verified retained package bytes. Existing layers are paired by ID;
@@ -40,6 +89,8 @@ pub fn diff_packages(before: &[u8], after: &[u8]) -> Result<PackageDiff, Invalid
         .filter(|el| old_layers.contains_key(el.id.as_str()))
         .map(|el| el.id.as_str());
     let layer_order_changed = !old_order.eq(new_order);
+    let old_inventory = Inventory::from_template(&old)?;
+    let new_inventory = Inventory::from_template(&new)?;
     Ok(PackageDiff {
         before,
         after,
@@ -58,6 +109,22 @@ pub fn diff_packages(before: &[u8], after: &[u8]) -> Result<PackageDiff, Invalid
         ),
         layers: changes(old_layers, new_layers, PartialEq::eq),
         layer_order_changed,
+        assets: changes(
+            old_inventory
+                .assets
+                .iter()
+                .map(|(key, value)| (key.as_str(), value))
+                .collect(),
+            new_inventory
+                .assets
+                .iter()
+                .map(|(key, value)| (key.as_str(), value))
+                .collect(),
+            PartialEq::eq,
+        ),
+        form_changed: old_inventory.form != new_inventory.form,
+        old_inventory,
+        new_inventory,
     })
 }
 

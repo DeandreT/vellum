@@ -2,6 +2,7 @@
 
 mod counter_handoff;
 mod migration;
+mod review;
 mod rfid;
 mod typography;
 
@@ -92,9 +93,14 @@ enum Command {
     /// Build a deterministic revision package (`.vpack`).
     Package {
         input: PathBuf,
+        /// Embed or replace the read-only operator presentation in the label.
+        #[arg(long)]
+        operator_form: Option<PathBuf>,
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Verify a retained .vpack and compare it with a prior release.
+    Review(review::Review),
     /// Preview compiled output or send it to a local print destination.
     Print {
         input: PathBuf,
@@ -247,11 +253,20 @@ fn run(command: Command) -> Result<()> {
             save(&output, &provisioning.bytes)?;
             stdout(&provisioning.inventory)
         }
-        Command::Package { input, output } => {
-            let package = RevisionPackage::new(&load_template(&input)?)?;
+        Command::Package {
+            input,
+            operator_form,
+            output,
+        } => {
+            let mut template = load_template(&input)?;
+            if let Some(path) = operator_form {
+                template.operator_form = Some(json_file(&path)?);
+            }
+            let package = RevisionPackage::new(&template)?;
             save(&output, &serde_json::to_vec(&package)?)?;
             stdout(&serde_json::to_value(package.manifest())?)
         }
+        Command::Review(args) => args.run(),
         Command::Print {
             input,
             format,

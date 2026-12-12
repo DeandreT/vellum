@@ -3,10 +3,12 @@
 The release workflow builds three archives. Published releases retain the assets
 listed on their individual release pages.
 
-- **Linux x86-64 tarball:** `vellum`, `vellum-desktop`, and example labels.
+- **Linux x86-64 tarball:** `vellum`, `vellum-desktop`, `vellum-integrations`,
+  and example labels.
   Built on Ubuntu 24.04 with glibc. The desktop studio needs X11 or Wayland,
   XKB and fontconfig libraries, and a working Vulkan driver.
-- **Windows x64 ZIP:** `vellum.exe`, `vellum-desktop.exe`, and example labels.
+- **Windows x64 ZIP:** `vellum.exe`, `vellum-desktop.exe`,
+  `vellum-integrations.exe`, and example labels.
   Built with MSVC on GitHub-hosted Windows Server 2025. It links the MSVC
   runtime statically and uses Windows system libraries. The desktop studio
   uses Direct3D 11, DXGI, DirectWrite, and DirectComposition. The CI extracted
@@ -18,6 +20,13 @@ All archives include Vellum's `LICENSE` and `THIRD-PARTY-NOTICES/`. The latter
 contains license texts for the locked Rust dependencies of each target,
 upstream notice and copyright files, and Rust standard library notices. The
 web archive also includes the license for the Trunk bootstrap in `index.html`.
+
+Run `vellum-integrations --help` (or `.\vellum-integrations.exe --help`) from
+the extracted native archive. See [the integration guide](integrations/README.md)
+for service configuration and synthetic mappings; use the extracted executable
+in place of the Cargo build path shown in the guide. Package smoke tests run
+the extracted client against a synthetic jobs API on loopback and disposable
+SQLite, without deploying a service or contacting a printer.
 
 ## Verify a download
 

@@ -29,7 +29,7 @@ async fn wire_samples() {
     let request: Submit = serde_json::from_value(body.clone()).unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), *body);
     assert_eq!(
-        request.data,
+        request.data.clone().unwrap(),
         serde_json::from_str::<Record>(include_str!("../../../examples/carton-data.json")).unwrap()
     );
     let mut extra = body.clone();
@@ -80,11 +80,28 @@ async fn wire_samples() {
         "unresolvedAttempts": {"200": [claim]},
         "recordReceipt": {"request": receipt},
     });
+    release::openapi_samples(&mut samples);
+    let mut lookup = body.clone();
+    lookup.as_object_mut().unwrap().remove("data");
+    lookup["lookup_id"] = samples["lookupOrder"]["200"]["lookup_id"].clone();
+    let mut proof = samples["activePublication"]["200"].clone();
+    lookup["revision_id"] = proof
+        .as_object_mut()
+        .unwrap()
+        .remove("revision_id")
+        .unwrap();
+    lookup["publication_proof"] = proof;
+    let scoped: Submit = serde_json::from_value(lookup.clone()).unwrap();
+    assert_eq!(serde_json::to_value(scoped).unwrap(), lookup);
+    samples["submitJob"]["request:lookup"] = lookup;
     for error in [
         ApiError::Unauthorized,
         ApiError::Forbidden,
         ApiError::NotFound,
         ApiError::Conflict,
+        ApiError::StalePublication,
+        ApiError::IdempotencyConflict,
+        ApiError::LookupExpired,
         ApiError::Invalid,
         ApiError::Unavailable,
     ] {
@@ -97,7 +114,9 @@ async fn wire_samples() {
         let bytes = axum::body::to_bytes(response.into_body(), 1024)
             .await
             .unwrap();
-        samples["submitJob"][status.as_str()] = serde_json::from_slice(&bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let case = format!("{}:{}", status.as_str(), body["error"]);
+        samples["submitJob"][case] = body;
     }
     samples["publishRevision"]["request:table"] = json!(lookup_package);
     if let Some(path) = std::env::var_os("VELLUM_OPENAPI_SAMPLES") {

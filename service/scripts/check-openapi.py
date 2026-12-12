@@ -23,6 +23,12 @@ HANDLERS = {
     "publishRevision": "publish",
     "submitJob": "submit",
     "jobStatus": "job_status",
+    "releaseSnapshot": "snapshot",
+    "createCandidate": "candidate",
+    "transitionRelease": "transition",
+    "scheduleRelease": "schedule",
+    "activePublication": "publication",
+    "lookupOrder": "order",
     "claimAttempt": "claim",
     "unresolvedAttempts": "unresolved",
     "attemptPayload": "payload",
@@ -86,11 +92,10 @@ def routes(sources):
         text = function(sources[name], "router" if name == "api" else "routes")
         text = re.sub(r"(?m)^\s*//.*$", "", text)
         for merge in re.finditer(r"\.\s*merge\s*\(", text):
-            child = re.match(r"\s*(\w+)::routes\(\s*\)\s*,?\s*\)", text[merge.end():])
+            child = re.match(r"\s*(super::)?(\w+)::routes\(\s*\)\s*,?\s*\)", text[merge.end():])
             require(child, f"{name}: update discovery for nonstandard merge")
-            module = child[1]
-            candidates = [key for key in sources
-                          if key.split("/")[-1] == module or key == f"{module}/routes"]
+            module = (name.rpartition("/")[0] + "/" if child[1] else "") + child[2]
+            candidates = [key for key in (module, f"{module}/routes") if key in sources]
             routers = [key for key in candidates if re.search(r"\bfn routes\s*\(", sources[key])]
             require(len(routers) == 1, f"{name}: cannot resolve {module}::routes: {routers}")
             pending.extend(routers)
@@ -173,7 +178,7 @@ def wire(doc, ops, samples):
             "payload must be raw bytes")
 
 
-def controls(doc, sources, samples):
+def controls(doc, sources, ops, samples):
     api = sources["api"]
     agent = sources["agent"]
     moved = '.route("/v1/agent/claims", post(claim))'
@@ -193,11 +198,21 @@ def controls(doc, sources, samples):
             continue
         raise ValueError(f"{label} went undetected")
     nested = {"api": "fn router() {\n    router.merge(parent::routes())\n}",
-              "parent/routes": "fn routes() {\n    router.merge(child::routes())\n}",
+              "parent/routes": "fn routes() {\n    router.merge(super::child::routes())\n}",
               "parent/child": 'fn routes() {\n    router.route("/nested", put(save))\n}'}
     require(routes(nested) == {("/nested", "put"): "save"}, "missed nested router")
+    # Inject a valid direct record into the actual serialized lookup. Check both
+    # the component and the response schema selected by the operation.
+    leaked = {**samples["lookupOrder"]["200"], "data": samples["submitJob"]["request"]["data"]}
+    response = resolve(doc, ops["lookupOrder"]["responses"]["200"])
+    schema = response["content"]["application/json"]["schema"]
+    require(not validator(doc, schema).is_valid(leaked), "lookupOrder 200 accepted full order data")
     cases = [
+        ("Lookup", leaked),
         ("Submit", {**samples["submitJob"]["request"], "extra": True}),
+        ("Submit", {**samples["submitJob"]["request:lookup"], "data": {}}),
+        ("LookupJob", {**samples["submitJob"]["request:lookup"], "publication_proof": {}}),
+        ("TimedChange", {**samples["scheduleRelease"]["request"], "action": "approve"}),
         ("Submitted", {"job_id": "not-a-uuid"}),
         ("Receipt", {"outcome": "printed"}),
         ("Value", {"type": "integer", "value": "24"}),
@@ -257,7 +272,7 @@ def main():
         samples = json.loads(path.read_bytes())
         print(f"OPENAPI_SERDE_OK api::openapi::wire_samples ({len(samples)} operations)")
     wire(doc, ops, samples)
-    controls(doc, sources, samples)
+    controls(doc, sources, ops, samples)
     print(f"OPENAPI_VALIDATION_OK {doc['openapi']}: {len(actual)} operations; OAI schema, wire samples, "
           "nested merges and controls (method, extra route, handler swap, unreachable route, invalid bodies) passed")
 

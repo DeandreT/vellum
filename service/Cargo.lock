@@ -1827,6 +1827,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "release-policy"
+version = "1.0.0"
+dependencies = [
+ "ir",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2320,6 +2330,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "thiserror",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2404,6 +2415,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -2442,6 +2454,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -2467,6 +2480,7 @@ dependencies = [
  "serde_urlencoded",
  "sqlx-core",
  "thiserror",
+ "time",
  "tracing",
  "url",
  "uuid",
@@ -3058,6 +3072,7 @@ dependencies = [
  "formats",
  "ir",
  "jsonwebtoken",
+ "release-policy",
  "reqwest",
  "rustls",
  "serde",
@@ -3065,6 +3080,7 @@ dependencies = [
  "sqlx",
  "syn 2.0.119",
  "tempfile",
+ "time",
  "tokio",
  "tower-http",
  "tracing",

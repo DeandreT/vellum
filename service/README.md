@@ -99,6 +99,35 @@ revision automatically.
 restored job. Neither held nor uncertain output may be printed again
 automatically.
 
+### Controlled release and order proof
+
+For a tenant with controlled releases enabled, staff use `/v1/tenants/{tenant}/labels/{label}/release`
+to read the exact candidate, current publication and expected transition values.
+Submit a verified package and a reason to `/candidates`, then use `/transitions`
+for review, approval, publishing and withdrawal. The service requires both the
+corresponding delegated scope (`Releases.Author`, `Releases.Review`, or
+`Releases.Publish`) and a stored label grant. Approval and publishing enforce
+separate actors. Publish and withdrawal may also be scheduled with a UTC time
+at `/schedules`; the worker rechecks the original actor's current grant and the
+reviewed release before applying the schedule.
+
+An operator uses `Jobs.Operate` for `POST /v1/tenants/{tenant}/sites/{site}/operator/lookups`
+with `{"order_key":"SO-482613"}`. The response contains a bound lookup ID,
+publication, allowed printer, stock, copy limit and an SVG for display as an image.
+The typed record stays on the server. Operator profiles and links confer no site access.
+The preview hash and length describe the corresponding ZPL bytes. For a new
+controlled job, submit that lookup ID, the exact publication proof, the revision
+ID and the permitted destination. The service reads the authoritative order
+snapshot and compares the active publication and rendered hash in the job
+transaction. It rejects raw caller-supplied records for a controlled tenant.
+An authorized exact replay returns the already accepted job even if its lookup
+has expired or its publication has since been withdrawn. `stale_publication`,
+`lookup_expired`, and `idempotency_conflict` distinguish the safe refusals.
+
+Label mutations and checkout verification share a transaction lock scoped to
+tenant and label. The agent can verify an eligible publication with read-only
+database privileges; it cannot advance or withdraw the publication.
+
 ### Claim and receipt
 
 On the dedicated mTLS ingress, the service requires the Entra app role

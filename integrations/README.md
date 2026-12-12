@@ -201,6 +201,45 @@ The OLE DB bridge pins the provider and refuses privileged or write-enabled
 access on the selected view. Native Windows provider and failover
 qualification requires a dedicated SQL Server test environment.
 
+### Packaged Windows OLE DB F04 station
+
+Use only a named, authorized x64 Windows engineering station with Python 3.10+,
+.NET Framework 4.8, x64 `MSOLEDBSQL19`, and an already extracted, verified
+Windows package. Point the runner at the extracted package root containing both
+`vellum-integrations.exe` and `Vellum.OleDbBridge.exe`. Keep the pair together;
+the production `submit-oledb` command locates its own adjacent bridge.
+
+The station must already have a disposable SQL Server listening locally on
+`tcp:localhost,1433` (no alias or redirection), with a trusted certificate
+valid for `localhost`. The dedicated `VellumF04` catalog must expose
+`f04.carton_lookup` as a view matching the UTF-8 SELECT in
+[`fixtures/oledb-f04.sql`](fixtures/oledb-f04.sql). The view uses only
+synthetic constants. Use an unprivileged Windows integrated identity with
+SELECT on this view, no object or column writes and no owner, writer or
+sysadmin membership. If prerequisites are missing, stop. The runner accepts
+no credentials, SQL, server or Jobs endpoint and performs no provisioning.
+
+From the matching source checkout on that station:
+
+```powershell
+py -3 integrations/tests/oledb_f04.py --windows-package 'C:\F04\extracted'
+```
+
+Each call has a 65-second deadline. The fixture checks an invalid view,
+absent key, native date bound incorrectly as text, duplicate source rows,
+typed carton submission and replay, and a mixed shift with missing ERP data,
+quantities 0 and 11, and a valid Unicode carton. The latter replays under
+its carton key. Four synthetic loopback Jobs requests must produce two
+logical jobs. Save the output and exit status with the station name,
+Windows, SQL Server and provider versions, and package identity. Only exit
+0 with the packaged-provider success message counts for this client case.
+This does not test failover, service admission or printing.
+
+For Linux rehearsal only, run `python3 integrations/tests/oledb_f04.py
+--linux-rehearsal /path/to/vellum-integrations`. SQLite runs the same
+constant joins with text date/boolean bindings. This exercises the Jobs
+assertions and Windows-only refusal, not the bridge or provider.
+
 To run the opt-in PostgreSQL F04 contract, provide a task-owned scratch
 directory and a local, authorized PostgreSQL Unicode ODBC driver library.
 The runner creates a private Unix-socket-only PostgreSQL database and a

@@ -52,6 +52,9 @@ case "$operation" in
     : "${CLAIM_EPOCH:?}" "${IMAGE_DIGEST:?}"
     require_artifact
     [[ $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]]
+    if [[ $STAGE == production ]]; then
+      python3 cohort-gate.py || fail 'Production cohort evidence is incomplete or outside the approved scope.'
+    fi
     recovery=false
     if [[ $initial_restore == true ]] ||
       { [[ $activation_epoch == "$CLAIM_EPOCH" ]] && jq -e '.recovery == true' <<< "${PRINT_APPROVAL:-}" >/dev/null; }; then

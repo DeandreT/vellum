@@ -110,6 +110,7 @@ jobs:
       FENCE_SANDBOX_SECRET: ${{ vars.VELLUM_FENCE_SECRET_VERSION }}
       RESTORE_SOURCE_EPOCH: ${{ vars.VELLUM_RESTORE_SOURCE_EPOCH }}
       PRINT_APPROVAL: ${{ vars.VELLUM_PRINT_APPROVAL }}
+      STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
       OPERATION: ${{ inputs.operation }}
       GH_TOKEN: ${{ github.token }}
     steps:

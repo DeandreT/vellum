@@ -124,6 +124,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyd"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43ce7c4f766c5c15506dbdcefccb4796e01a5594dcce70843d99d68090f38cfe"
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,6 +578,7 @@ dependencies = [
 name = "barcode"
 version = "1.0.0"
 dependencies = [
+ "anyd",
  "barcoders",
  "datamatrix",
  "expr",
@@ -1017,6 +1024,7 @@ dependencies = [
  "expr",
  "formats",
  "ir",
+ "release-policy",
  "serde",
  "serde_json",
  "spooler",

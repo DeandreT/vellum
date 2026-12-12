@@ -1,0 +1,253 @@
+"""Check the shipped OpenAPI document against the OAI schema, Axum and Serde."""
+
+import argparse
+import hashlib
+from http import HTTPStatus
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from urllib.request import urlopen
+
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+
+
+SERVICE = Path(__file__).resolve().parents[1]
+STANDARD = "https://spec.openapis.org/oas/3.1/schema/2025-09-15"
+SHA256 = "d0a3955182364c7b5fdebfd0583ecad259a870b4a2fe86a1b0fe8785f8224fed"
+METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+HANDLERS = {
+    "health": "|| async { StatusCode::NO_CONTENT }",
+    "publishRevision": "publish",
+    "submitJob": "submit",
+    "jobStatus": "job_status",
+    "claimAttempt": "claim",
+    "unresolvedAttempts": "unresolved",
+    "attemptPayload": "payload",
+    "recordReceipt": "receipt",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def resolve(doc, node):
+    ref = node.get("$ref")
+    if not ref:
+        return node
+    require(ref.startswith("#/components/"), f"expected local component: {ref}")
+    target = doc
+    for field in ref[2:].split("/"):
+        require(field in target, f"missing reference: {ref}")
+        target = target[field]
+    return target
+
+
+def check_refs(doc, node):
+    if isinstance(node, dict):
+        resolve(doc, node)
+        for child in node.values():
+            check_refs(doc, child)
+    elif isinstance(node, list):
+        for child in node:
+            check_refs(doc, child)
+
+
+def function(source, name):
+    # rustfmt places the closing brace of a module-level function in column 1.
+    match = re.search(rf"(?ms)^(?:pub(?:\(\w+\))? )?(?:async )?fn {name}\s*\(.*?^}}", source)
+    require(match, f"cannot locate top-level function {name}")
+    return match[0]
+
+
+def routes(sources):
+    # All service routers use literal paths and Axum method constructors.
+    # Scan child modules too, not just calls in api::router. Refuse unfamiliar
+    # dispatch syntax rather than silently losing an operation.
+    found = {}
+    pending = ["api"]
+    visited = set()
+    while pending:
+        name = pending.pop()
+        require(name not in visited, f"duplicate router merge: {name}")
+        visited.add(name)
+        text = function(sources[name], "router" if name == "api" else "routes")
+        text = re.sub(r"(?m)^\s*//.*$", "", text)
+        for merge in re.finditer(r"\.\s*merge\s*\(", text):
+            child = re.match(r"\s*(\w+)::routes\(\s*\)\s*,?\s*\)", text[merge.end():])
+            require(child, f"{name}: update discovery for nonstandard merge")
+            module = child[1]
+            candidates = [key for key in sources
+                          if key.split("/")[-1] == module or key == f"{module}/routes"]
+            routers = [key for key in candidates if re.search(r"\bfn routes\s*\(", sources[key])]
+            require(len(routers) == 1, f"{name}: cannot resolve {module}::routes: {routers}")
+            pending.extend(routers)
+        for call in re.finditer(r"\.\s*(route|route_service|nest|nest_service)\s*\(", text):
+            route = re.match(r'\s*"([^"]+)"\s*,\s*([a-z]+)\s*\(([^()]*)\)\s*,?\s*\)', text[call.end():])
+            require(call[1] == "route" and route and route[2] in METHODS,
+                    f"{name}: unsupported router expression: {text[call.start():call.start()+90]}")
+            item = (route[1], route[2])
+            require(item not in found, f"duplicate Axum operation: {item}")
+            # Publish and submit explicitly return different statuses for
+            # admission and replay. Check the actual branches, not just samples.
+            handler = route[3].strip()
+            found[item] = handler
+            if handler in {"publish", "submit"}:
+                body = function(sources[name], handler)
+                codes = {HTTPStatus[status].value for status in
+                         re.findall(r"StatusCode::([A-Z_]+)", body)}
+                require(codes == {200, 201}, f"{handler}: review replay statuses {codes}")
+    for name in sources.keys() - visited:
+        require(not re.search(r"\.\s*(route|route_service|nest|nest_service)\s*\(", sources[name]),
+                f"{name}: router not reached from api::router")
+    return found
+
+
+def operations(doc, actual):
+    declared = {}
+    for path, entry in doc["paths"].items():
+        for method in METHODS.intersection(entry):
+            op = entry[method]
+            name = op["operationId"]
+            require(name not in declared, f"duplicate operationId: {name}")
+            declared[name] = (path, method, op)
+            params = [resolve(doc, p) for p in op.get("parameters", [])]
+            keys = {(p["in"], p["name"]) for p in params if p["required"]}
+            expected = {("path", field) for field in re.findall(r"{([^}]+)}", path)}
+            if name in ("submitJob", "claimAttempt"):
+                expected.add(("header", "Idempotency-Key"))
+            require(keys == expected, f"{name}: required parameters {keys} != {expected}")
+            security = [{"Human": []}]
+            if path.startswith("/v1/agent/"):
+                security = [{"Agent": [], "AgentCertificate": []}]
+                require(entry.get("servers") and entry["servers"] != doc["servers"],
+                        f"{name}: must target the dedicated agent listener")
+            elif path == "/healthz":
+                security = []
+            require(op["security"] == security, f"{name}: wrong security requirements")
+    listed = {(path, method) for path, method, _ in declared.values()}
+    require(listed == actual.keys(),
+            f"undocumented: {actual.keys() - listed}; not registered: {listed - actual.keys()}")
+    for name, (path, method, _) in declared.items():
+        handler = actual[path, method]
+        require(HANDLERS.get(name) == handler,
+                f"{method} {path}: {name} does not match handler {handler}")
+    return {name: op for name, (_, _, op) in declared.items()}
+
+
+def validator(doc, schema):
+    return Draft202012Validator({"components": doc["components"], **schema},
+                                format_checker=FormatChecker())
+
+
+def wire(doc, ops, samples):
+    for name, cases in samples.items():
+        op = ops[name]
+        for case, body in cases.items():
+            status = case.partition(":")[0]
+            if status == "request":
+                part = op["requestBody"]
+                require(part["required"], f"{name}: body must be required")
+            else:
+                part = resolve(doc, op["responses"][status])
+            schema = part["content"]["application/json"]["schema"]
+            try:
+                validator(doc, schema).validate(body)
+            except ValidationError as error:
+                raise ValueError(f"{name} {status} {error.json_path}: {error.message}") from error
+    for name in ("health", "claimAttempt", "recordReceipt"):
+        require("content" not in ops[name]["responses"]["204"], f"{name}: expected empty 204")
+    require("application/octet-stream" in ops["attemptPayload"]["responses"]["200"]["content"],
+            "payload must be raw bytes")
+
+
+def controls(doc, sources, samples):
+    api = sources["api"]
+    agent = sources["agent"]
+    moved = '.route("/v1/agent/claims", post(claim))'
+    mutations = {
+        "wrong method": {"api": api.replace('"/healthz", get(', '"/healthz", post(')},
+        "extra route": {"agent": agent.replace(moved, moved + '.route("/extra", get(payload))')},
+        "swapped handlers": {"api": api.replace("post(publish)", "post(tmp)")
+                             .replace("post(submit)", "post(publish)").replace("post(tmp)", "post(submit)")},
+        "unreachable route": {"agent": agent.replace(moved, "") +
+                              "\nfn unused() -> Router<App> {\n    Router::new()" + moved + "\n}\n"},
+    }
+    for label, change in mutations.items():
+        changed = routes(sources | change)
+        try:
+            operations(doc, changed)
+        except ValueError:
+            continue
+        raise ValueError(f"{label} went undetected")
+    nested = {"api": "fn router() {\n    router.merge(parent::routes())\n}",
+              "parent/routes": "fn routes() {\n    router.merge(child::routes())\n}",
+              "parent/child": 'fn routes() {\n    router.route("/nested", put(save))\n}'}
+    require(routes(nested) == {("/nested", "put"): "save"}, "missed nested router")
+    cases = [
+        ("Submit", {**samples["submitJob"]["request"], "extra": True}),
+        ("Submitted", {"job_id": "not-a-uuid"}),
+        ("Receipt", {"outcome": "printed"}),
+        ("Value", {"type": "integer", "value": "24"}),
+        ("Value", {"type": "date", "value": "2026-02-30"}),
+    ]
+    for name, bad in cases:
+        require(not validator(doc, doc["components"]["schemas"][name]).is_valid(bad),
+                f"{name}: invalid control accepted: {bad}")
+    published = samples["publishRevision"]
+    package = published["request:v2"]
+    manifest = package["manifest"]
+    require([published["request"]["manifest"]["package_version"], manifest["package_version"]] == [1, 2],
+            "expected verified form-free and form-bearing packages")
+    unknown = {**package, "manifest": {**manifest, "package_version": 3}}
+    schema = doc["components"]["schemas"]["RevisionPackage"]
+    require(not validator(doc, schema).is_valid(unknown), "unknown package version accepted")
+    print("OPENAPI_PACKAGES_OK verified v1/v2 requests, version/form mismatches and unknown version")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--standard", type=Path, help="offline copy of " + STANDARD)
+    args = parser.parse_args()
+    if args.standard:
+        data = args.standard.read_bytes()
+    else:
+        with urlopen(STANDARD, timeout=20) as response:
+            data = response.read()
+    require(hashlib.sha256(data).hexdigest() == SHA256, "unexpected OAI schema digest")
+    doc = json.loads((SERVICE / "openapi.json").read_bytes(), object_pairs_hook=unique)
+    Draft202012Validator(json.loads(data)).validate(doc)
+    check_refs(doc, doc)
+    for schema in doc["components"]["schemas"].values():
+        Draft202012Validator.check_schema(schema)
+    root = SERVICE / "src"
+    sources = {p.relative_to(root).with_suffix("").as_posix().removesuffix("/mod"):
+               p.read_text(encoding="utf-8") for p in root.rglob("*.rs")}
+    actual = routes(sources)
+    ops = operations(doc, actual)
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "wire.json"
+        subprocess.run(["cargo", "test", "--locked", "--lib", "api::openapi::wire_samples"],
+                       cwd=SERVICE, env={**os.environ, "VELLUM_OPENAPI_SAMPLES": str(path)}, check=True)
+        samples = json.loads(path.read_bytes())
+        print(f"OPENAPI_SERDE_OK api::openapi::wire_samples ({len(samples)} operations)")
+    wire(doc, ops, samples)
+    controls(doc, sources, samples)
+    print(f"OPENAPI_VALIDATION_OK {doc['openapi']}: {len(actual)} operations; OAI schema, wire samples, "
+          "nested merges and controls (method, extra route, handler swap, unreachable route, invalid bodies) passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,10 @@
 //! Deterministic module matrices, kept independent of any renderer or device.
 
+mod databar;
 mod digital_link;
+mod intelligent_mail;
 mod linear;
+mod pdf417;
 
 use datamatrix::DataMatrixBuilder;
 use expr::gs1::{Gs1Data, Gs1Error};
@@ -79,9 +82,16 @@ pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
     match symbology {
         Symbology::Qr | Symbology::Gs1DigitalLinkQr => [4; 4],
         Symbology::DataMatrix | Symbology::Gs1DataMatrix => [1; 4],
+        Symbology::Pdf417 => [2; 4],
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
         Symbology::Upca => [0, 9, 0, 9],
+        Symbology::Gs1DataBarOmnidirectional
+        | Symbology::Gs1DataBarLimited
+        | Symbology::Gs1DataBarExpanded => [0, 1, 0, 1],
+        Symbology::Gs1DataBarOmniCompositeA => [1; 4],
+        // Postal clearances are physical distances handled by the renderer.
+        Symbology::UspsIntelligentMail => [0; 4],
         _ => [0, 10, 0, 10],
     }
 }
@@ -134,6 +144,15 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
                 data.to_owned(),
             )
         }
+        Symbology::Pdf417 => {
+            let (width, height, bits) = pdf417::encode(data)?;
+            (width, height, bits, data.to_owned())
+        }
+        Symbology::Gs1DataBarOmnidirectional
+        | Symbology::Gs1DataBarLimited
+        | Symbology::Gs1DataBarExpanded
+        | Symbology::Gs1DataBarOmniCompositeA => return databar::encode(symbology, data),
+        Symbology::UspsIntelligentMail => return intelligent_mail::encode(data),
         _ => {
             let (data, hri) = linear::encode(symbology, data)?;
             (

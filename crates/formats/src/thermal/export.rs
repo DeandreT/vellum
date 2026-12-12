@@ -292,6 +292,12 @@ pub(super) fn emit_native(
                         | Symbology::Gs1DigitalLinkQr
                         | Symbology::DataMatrix
                         | Symbology::Gs1DataMatrix
+                        | Symbology::Pdf417
+                        | Symbology::Gs1DataBarOmnidirectional
+                        | Symbology::Gs1DataBarLimited
+                        | Symbology::Gs1DataBarExpanded
+                        | Symbology::Gs1DataBarOmniCompositeA
+                        | Symbology::UspsIntelligentMail
                 )
             {
                 return Ok(None);

@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
+pub use package::{
+    FormField, OperatorForm, RevisionPackage, Sha256Digest, TemplatePackageManifest,
+};
 pub use sheet::{SheetCell, SheetPreset};
 pub use typography::{
     EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TypographyStyle,
@@ -54,6 +56,8 @@ pub enum Invalid {
     UnknownField { element: String, field: String },
     #[error("invalid or non-canonical revision package")]
     Revision,
+    #[error("invalid operator form: {0}")]
+    Form(&'static str),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -156,6 +160,12 @@ pub enum Symbology {
     Gs1DigitalLinkQr,
     DataMatrix,
     Gs1DataMatrix,
+    Pdf417,
+    Gs1DataBarOmnidirectional,
+    Gs1DataBarLimited,
+    Gs1DataBarExpanded,
+    Gs1DataBarOmniCompositeA,
+    UspsIntelligentMail,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +358,8 @@ pub struct Template {
     pub sheet: Option<SheetPreset>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fonts: std::collections::BTreeMap<Sha256Digest, EmbeddedFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_form: Option<OperatorForm>,
 }
 
 impl Template {
@@ -360,11 +372,15 @@ impl Template {
             elements: Vec::new(),
             sheet: None,
             fonts: Default::default(),
+            operator_form: None,
         }
     }
 
     pub fn validate(&self) -> Result<(), Invalid> {
         self.validate_typography()?;
+        if let Some(form) = &self.operator_form {
+            form.validate(&self.variables)?;
+        }
         let (width, height) = self.stock.page_size();
         let Margins {
             top,

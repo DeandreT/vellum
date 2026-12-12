@@ -1,6 +1,7 @@
 use editor::studio::{Output, Property, Sample, Studio};
 use formats::OutputFormat;
 use ir::{Content, Dpi, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TypographyStyle};
+use ir::{FormField, OperatorForm, RevisionPackage};
 
 const SEED: &[u8] = include_bytes!("../../../qualification/f03/typography-seed.vellum");
 const LATIN: &[u8] = include_bytes!("../../../qualification/f03/fonts/VellumF03Latin.ttf");
@@ -121,6 +122,67 @@ fn studio_selects_retained_faces_reports_substitution_and_reopens_print_geometry
         reopened.render(OutputFormat::Svg).unwrap().bytes,
         preview.bytes
     );
+}
+
+#[test]
+fn studio_swaps_shaped_form_bindings_and_reopens_the_same_render() {
+    let mut source = ir::Template::from_json(SEED).unwrap();
+    source.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;
+    let face = EmbeddedFont::new("Latin".into(), LATIN.to_vec()).unwrap();
+    let font = face.digest().clone();
+    source.fonts.insert(font.clone(), face);
+    source.elements.truncate(2);
+    source.variables.remove("rtl");
+    for element in &mut source.elements {
+        shape(element, font.clone(), vec![], TextOverflow::Error);
+    }
+    source.operator_form = Some(OperatorForm {
+        title: "Confirm records".into(),
+        fields: [("latin", "First"), ("han", "Second")]
+            .map(|(variable, label)| FormField {
+                variable: variable.into(),
+                label: label.into(),
+            })
+            .into(),
+    });
+    let bytes = serde_json::to_vec(&RevisionPackage::new(&source).unwrap()).unwrap();
+    let mut reference = Studio::new(Sample::Carton).unwrap();
+    reference
+        .import("reference.vpack", &bytes, "", None)
+        .unwrap();
+    reference.set_variable("latin", "0042").unwrap();
+    reference.set_variable("han", "0012").unwrap();
+    let expected = reference.render(OutputFormat::Svg).unwrap().bytes;
+    // Both keys remain valid even if the form moves but shaped bindings do not.
+    reference.set_variable("latin", "0012").unwrap();
+    reference.set_variable("han", "0042").unwrap();
+    assert_ne!(reference.render(OutputFormat::Svg).unwrap().bytes, expected);
+
+    let mut mapped = Studio::new(Sample::Bin).unwrap();
+    mapped
+        .import_with_mappings(
+            "source.vpack",
+            &bytes,
+            "",
+            None,
+            Some(br#"{"fields":{"latin":"han","han":"latin"}}"#),
+            None,
+        )
+        .unwrap();
+    mapped.save_defaults = true;
+    mapped.set_variable("han", "0042").unwrap();
+    mapped.set_variable("latin", "0012").unwrap();
+    assert_eq!(mapped.render(OutputFormat::Svg).unwrap().bytes, expected);
+
+    let package = serde_json::to_vec(&mapped.revision().unwrap()).unwrap();
+    let mut reopened = Studio::new(Sample::Carton).unwrap();
+    reopened
+        .import("relocated/swap.vpack", &package, "", None)
+        .unwrap();
+    let form = reopened.editor.template().operator_form.as_ref().unwrap();
+    assert_eq!(form.fields[0].variable, "han");
+    assert_eq!(form.fields[1].variable, "latin");
+    assert_eq!(reopened.render(OutputFormat::Svg).unwrap().bytes, expected);
 }
 
 fn shape(

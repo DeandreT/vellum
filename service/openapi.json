@@ -1,0 +1,308 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Vellum HTTP API",
+    "version": "1.0.0",
+    "description": "Use the API origin for human operations and the separate client-certificate ingress for site agents. Replace the example hosts before use. The disposable loopback profile combines both surfaces with scoped fixture bearers instead of Entra and mTLS. Responses are no-store. Send JSON bodies of at most 2 MiB. Application errors are JSON; extractor failures can be plain text, including before authentication. A lost response is not evidence of failure: retry with the same identity, key and input. Never infer physical output from admission."
+  },
+  "servers": [{"url": "https://api.example.invalid", "description": "Human API"}],
+  "paths": {
+    "/healthz": {
+      "servers": [
+        {"url": "https://api.example.invalid"},
+        {"url": "https://agent.example.invalid", "description": "Agent ingress still requires transport mTLS"}
+      ],
+      "get": {
+        "operationId": "health",
+        "summary": "Check HTTP liveness on either listener",
+        "security": [],
+        "responses": {"204": {"description": "Process responding; no dependency probe."}}
+      }
+    },
+    "/v1/tenants/{tenant}/revisions": {
+      "post": {
+        "operationId": "publishRevision",
+        "summary": "Publish an immutable .vpack",
+        "description": "Requires Revisions.Publish and tenant publish membership. Deduplicated per tenant by SHA-256 of the compact, reserialized, verified package, not just its embedded template. Resubmit the same package after an ambiguous response. No idempotency header.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionPackage"}}}
+        },
+        "responses": {
+          "201": {"description": "First publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Published"}}}},
+          "200": {"description": "Previously published; same ID and digest.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Published"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/jobs": {
+      "post": {
+        "operationId": "submitJob",
+        "summary": "Admit one label for a published revision",
+        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision and data matching its bindings for 203 dpi ZPL. Compiled output must fit in 2 MiB. The key is scoped to tenant and operator; comparison uses the normalized typed request including route, revision and data. After timeout or unavailable response, retry unchanged. Admission is not a send grant.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Key"}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/Submit"},
+              "example": {
+                "revision_id": "50000000-0000-4000-8000-000000000001",
+                "site_id": "20000000-0000-4000-8000-000000000001",
+                "printer_id": "carton-capture",
+                "data": {
+                  "destination": {"type": "text", "value": "RNO DC-04"},
+                  "order": {"type": "text", "value": "SO-482613"},
+                  "route": {"type": "text", "value": "NV12"},
+                  "sscc": {"type": "text", "value": "000123456789012343"},
+                  "units": {"type": "integer", "value": 24}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "Admitted and queued for dispatch.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
+          "200": {"description": "Same job on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict", "description": "Key already bound to different input."},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/jobs/{job}": {
+      "get": {
+        "operationId": "jobStatus",
+        "summary": "Read job state and payload metadata",
+        "description": "Requires Jobs.Operate, tenant operate membership and assignment to the job site. Inaccessible jobs return 404. This does not return label bytes.",
+        "security": [{"Human": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "job", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}
+        ],
+        "responses": {
+          "200": {"description": "Current state.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobStatus"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/agent/claims": {
+      "servers": [{"url": "https://agent.example.invalid"}],
+      "post": {
+        "operationId": "claimAttempt",
+        "summary": "Request one send grant for an assigned printer",
+        "description": "No body. Persist a fresh UUID v4 before each new poll. Both a grant and an empty result are durable per tenant/site/agent/key. Retry a lost response with the same key, even across grant epoch changes. A replay is not another send grant. Only new claims require an enabled, current grant epoch and no restore in progress. An abandoned attempt remains held.",
+        "security": [{"Agent": [], "AgentCertificate": []}],
+        "parameters": [{"$ref": "#/components/parameters/Key"}],
+        "responses": {
+          "200": {"description": "Granted attempt or its replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Claim"}}}},
+          "204": {"description": "No grant for this key. Use a new key on the next poll."},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {"description": "Missing or invalid key.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/agent/attempts": {
+      "servers": [{"url": "https://agent.example.invalid"}],
+      "get": {
+        "operationId": "unresolvedAttempts",
+        "summary": "List this agent's attempts without receipts",
+        "description": "Ordered by claim time then attempt ID. Reconcile with the durable journal. Discovery never authorizes a send.",
+        "security": [{"Agent": [], "AgentCertificate": []}],
+        "responses": {
+          "200": {"description": "Possibly empty.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Claim"}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/agent/attempts/{attempt}/payload": {
+      "servers": [{"url": "https://agent.example.invalid"}],
+      "get": {
+        "operationId": "attemptPayload",
+        "summary": "Read the enrolled agent's unresolved ZPL payload",
+        "description": "Verify the byte length, SHA-256 and printer route against the claim. Persist sending intent before output. Fetching bytes does not grant another send.",
+        "security": [{"Agent": [], "AgentCertificate": []}],
+        "parameters": [{"$ref": "#/components/parameters/Attempt"}],
+        "responses": {
+          "200": {"description": "Raw ZPL, not JSON or base64.", "content": {"application/octet-stream": {}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict", "description": "Attempt already has a receipt."},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/agent/attempts/{attempt}/receipt": {
+      "servers": [{"url": "https://agent.example.invalid"}],
+      "put": {
+        "operationId": "recordReceipt",
+        "summary": "Commit one terminal outcome for an owned attempt",
+        "description": "Persist the result locally first. Retry the same outcome after lost acknowledgement. If interrupted after sending intent without a durable result, report uncertain and hold for reconciliation; never automatically send again.",
+        "security": [{"Agent": [], "AgentCertificate": []}],
+        "parameters": [{"$ref": "#/components/parameters/Attempt"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Receipt"}, "example": {"outcome": "uncertain"}}}
+        },
+        "responses": {
+          "204": {"description": "Recorded or identical replay."},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict", "description": "A different terminal outcome was already recorded."},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "Human": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "Entra delegated access token for the API audience and tenant, plus the operation's Vellum membership."},
+      "Agent": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "Entra app-only token with Jobs.Agent. The enabled agent's tenant, site and identity come from its enrollment, not request fields."},
+      "AgentCertificate": {"type": "mutualTLS", "description": "Present the unexpired certificate enrolled for this service principal at the dedicated ingress. The ingress supplies certificate identity to the backend; clients do not supply forwarding headers."}
+    },
+    "parameters": {
+      "Tenant": {"name": "tenant", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+      "Attempt": {"name": "attempt", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+      "Key": {
+        "name": "Idempotency-Key", "in": "header", "required": true,
+        "description": "Stable UUID v4 or v5. Persist before sending.",
+        "schema": {"type": "string", "format": "uuid", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[45][0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "example": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    "responses": {
+      "BadInput": {"description": "Malformed path parameter or JSON syntax.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+      "Unauthorized": {
+        "description": "Missing or invalid identity, scope, role or enrollment.",
+        "headers": {"WWW-Authenticate": {"required": true, "schema": {"const": "Bearer"}}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unauthorized"}}}
+      },
+      "Forbidden": {"description": "Membership, assignment or enabled agent required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Forbidden"}}}},
+      "NotFound": {"description": "Object absent or outside this caller's visibility.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NotFound"}}}},
+      "Conflict": {"description": "Conflicting durable state.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Conflict"}}}},
+      "TooLarge": {"description": "JSON body exceeds 2 MiB.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+      "MediaType": {"description": "Expected JSON content type.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+      "Invalid": {
+        "description": "JSON failed deserialization (text), or key, package, binding or render validation failed (JSON).",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}, "text/plain": {"schema": {"type": "string"}}}
+      },
+      "Unavailable": {"description": "Dependency or admission temporarily unavailable. Preserve replay identity.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unavailable"}}}}
+    },
+    "schemas": {
+      "Id": {"type": "string", "format": "uuid"},
+      "Digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+      "Printer": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Case-sensitive registered printer ID."},
+      "Length": {"type": "integer", "minimum": 1, "maximum": 2097152},
+      "RevisionPackage": {
+        "description": "Package version is independent of template_schema_version. Version 1 has no operator_form and retains legacy font fallback behavior. Version 2 requires a validated read-only operator_form and every shaped-text font, including the full fallback chain, embedded in the template. The compact serialized v2 package must fit in 2 MiB, including its manifest and JSON escaping. The separate HTTP limit applies to the entire request body for either version. The service verifies the opaque template, canonical bytes, form, version, length and digest; validating this outer schema alone does not.",
+        "type": "object", "additionalProperties": false, "required": ["manifest", "template"],
+        "properties": {
+          "manifest": {
+            "type": "object", "additionalProperties": false,
+            "required": ["package_version", "template_schema_version", "template_sha256", "template_bytes"],
+            "properties": {
+              "package_version": {"type": "integer", "enum": [1, 2]},
+              "template_schema_version": {"type": "integer", "enum": [1, 2]},
+              "template_sha256": {"$ref": "#/components/schemas/Digest"},
+              "template_bytes": {"$ref": "#/components/schemas/Length"}
+            }
+          },
+          "template": {"type": "string", "minLength": 1, "description": "Canonical .vellum JSON as a UTF-8 string. Schema version, byte length and digest must match the manifest. Use vellum package."}
+        }
+      },
+      "Published": {
+        "type": "object", "additionalProperties": false, "required": ["revision_id", "sha256"],
+        "properties": {"revision_id": {"$ref": "#/components/schemas/Id"}, "sha256": {"$ref": "#/components/schemas/Digest"}}
+      },
+      "Value": {
+        "type": "object", "required": ["type", "value"], "additionalProperties": false,
+        "properties": {"type": {"type": "string"}, "value": {}},
+        "oneOf": [
+          {"properties": {"type": {"const": "text"}, "value": {"type": "string"}}},
+          {"properties": {"type": {"const": "integer"}, "value": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807}}},
+          {"properties": {"type": {"const": "decimal"}, "value": {"type": "number", "format": "double", "description": "Finite f64."}}},
+          {"properties": {"type": {"const": "boolean"}, "value": {"type": "boolean"}}},
+          {"properties": {"type": {"const": "date"}, "value": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}}
+        ]
+      },
+      "Submit": {
+        "type": "object", "additionalProperties": false, "required": ["revision_id", "site_id", "printer_id", "data"],
+        "properties": {
+          "revision_id": {"$ref": "#/components/schemas/Id"},
+          "site_id": {"$ref": "#/components/schemas/Id"},
+          "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "data": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/Value"}}
+        }
+      },
+      "Submitted": {
+        "type": "object", "additionalProperties": false, "required": ["job_id"],
+        "properties": {"job_id": {"$ref": "#/components/schemas/Id"}}
+      },
+      "JobStatus": {
+        "type": "object", "additionalProperties": false,
+        "required": ["job_id", "revision_id", "site_id", "printer_id", "content_sha256", "content_length", "state"],
+        "properties": {
+          "job_id": {"$ref": "#/components/schemas/Id"},
+          "revision_id": {"$ref": "#/components/schemas/Id"},
+          "site_id": {"$ref": "#/components/schemas/Id"},
+          "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "content_sha256": {"$ref": "#/components/schemas/Digest"},
+          "content_length": {"$ref": "#/components/schemas/Length"},
+          "state": {"type": "string", "enum": ["pending", "ready", "held", "captured", "accepted", "uncertain", "queue_failed"], "description": "Held means an unresolved attempt or restore hold. Never automatically resend held or uncertain output."}
+        }
+      },
+      "Claim": {
+        "type": "object", "additionalProperties": false,
+        "required": ["job_id", "attempt_id", "printer_id", "content_format", "content_sha256", "content_length"],
+        "properties": {
+          "job_id": {"$ref": "#/components/schemas/Id"},
+          "attempt_id": {"$ref": "#/components/schemas/Id"},
+          "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "content_format": {"const": "zpl"},
+          "content_sha256": {"$ref": "#/components/schemas/Digest"},
+          "content_length": {"$ref": "#/components/schemas/Length"}
+        }
+      },
+      "Receipt": {
+        "type": "object", "additionalProperties": false, "required": ["outcome"],
+        "properties": {"outcome": {"type": "string", "enum": ["captured", "accepted", "uncertain"], "description": "Fixture capture, spool/stream acceptance, or possible output without confirmation. None proves physical printing."}}
+      },
+      "Unauthorized": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "unauthenticated"}}},
+      "Forbidden": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "forbidden"}}},
+      "NotFound": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "not_found"}}},
+      "Conflict": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "conflict"}}},
+      "InvalidRequest": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "invalid_request"}}},
+      "Unavailable": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "unavailable"}}}
+    }
+  }
+}

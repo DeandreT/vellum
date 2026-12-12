@@ -17,11 +17,13 @@ use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use migration::{FontMap, FontTarget, MigrationOrigin, MigrationReport, StockMapping};
+pub use migration::{
+    FontMap, FontTarget, ImportMappings, MigrationOrigin, MigrationReport, StockMapping,
+};
 pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{
-    Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplFinishing,
-    ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
+    LineResident, Provisioning, ResidentDialect, ResidentFont, ResidentInventory, ThermalOutput,
+    ThermalProfile, ZplFinishing, ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;

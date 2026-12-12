@@ -87,6 +87,35 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   monochrome graphic for thermal output. The studio never contacts the URI.
   With ZXingReader 3.2 on `PATH`, the [fixture](examples/gs1-digital-link.vellum)
   can be decoded with `cargo test --locked -p cli --test gs1_digital_link -- --include-ignored`.
+- Standard PDF417 (`pdf417`) accepts up to 384 UTF-8 bytes without control
+  characters. It uses UTF-8 ECI 26, four data columns, 3-module-tall rows,
+  error correction level 2, and a 2-module quiet zone on each side. Those
+  dimensions round with the selected `module` width at the requested DPI.
+  The [UTF-8 fixture](examples/pdf417-utf8.vellum) can be independently decoded
+  with `cargo test --locked -p cli --test pdf417 -- --include-ignored`
+  with ZXingReader 3.2 on `PATH`.
+- GS1 DataBar Omnidirectional and Limited take one `(01)` GTIN with its check
+  digit. Limited accepts only indicator 0 or 1. DataBar Expanded starts with
+  `(01)` and can encode additional supported AIs up to its capacity, preserving
+  AI order, group separators and leading zeros. The shared renderer enforces
+  33X, 10X and 34X minimum bar heights respectively, with X the rendered module
+  width, and reserves a 1X white margin on either side. Thermal formats print
+  the validated geometry as a graphic.
+- `gs1_data_bar_omni_composite_a` requires exactly `(01)` GTIN followed by
+  `(17)` expiration date. The date goes in the four-column CC-A component,
+  above the one-module separator and linked 33X Omnidirectional component.
+  Three two-module CC-A rows carry eight data codewords and four parity
+  codewords. The shared renderer uses the exact stacked geometry, a one-module
+  white margin on every side, and both fields in the optional caption.
+- `usps_intelligent_mail` takes a 20-digit tracking string and an optional
+  hyphen followed by 0, 5, 9 or 11 routing digits. Bind both fields as text
+  to preserve leading zeros; the barcode identifier's second digit is 0–4.
+  The encoder derives the 11-bit frame check sequence from the data. The
+  renderer uses 65 four-state bars at 22 bars/inch, 3.683 mm full height and
+  1.27 mm tracker height with the selected bar width. It keeps physical white
+  space around the symbol and rounds each bar's position individually for
+  raster/thermal output. This validates symbol data and geometry; it does not
+  validate USPS assignments, mailpiece placement or mailing eligibility.
 
 ## Revision and print contracts
 

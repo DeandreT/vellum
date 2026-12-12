@@ -29,7 +29,7 @@ pg_token=$(openssl rand -hex 32)
 postgres=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="$pg_token" -e POSTGRES_DB=vellum \
   -v "$fixture:/fixture:ro" --entrypoint sh "$postgres_image" -ec '
     install -m 600 -o postgres -g postgres /fixture/postgres.key /tmp/vellum.key
-    cp /fixture/postgres.pem /tmp/vellum.pem
+    install -m 644 /fixture/postgres.pem /tmp/vellum.pem
     exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/vellum.pem -c ssl_key_file=/tmp/vellum.key')
 pg_address=$(docker port "$postgres" 5432/tcp)
 export DATABASE_URL="postgresql://postgres:$pg_token@$pg_address/vellum?sslmode=disable"

@@ -79,7 +79,7 @@ enum Command {
         #[command(flatten)]
         render: Render,
     },
-    /// Create an offline ZPL asset download file and list its exact inventory.
+    /// Create an offline thermal asset download file and list its exact inventory.
     ThermalProvision {
         input: PathBuf,
         #[arg(long)]
@@ -126,7 +126,7 @@ struct Render {
     /// Require a station's declared thermal language, DPI and output policy.
     #[arg(long)]
     thermal_profile: Option<PathBuf>,
-    /// Verified station inventory required for a ZPL stored-form profile.
+    /// Verified station inventory required for a stored thermal form profile.
     #[arg(long, requires = "thermal_profile")]
     resident_inventory: Option<PathBuf>,
 }

@@ -18,7 +18,7 @@ pub use package::{
 pub use rows::{REPEATING_ROWS_SCHEMA_VERSION, RowColumn, RowsLayout};
 pub use sheet::{SheetCell, SheetPreset};
 pub use typography::{
-    EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TypographyStyle,
+    EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TextSpan, TypographyStyle,
 };
 pub use units::{Dpi, Length, Unit};
 pub use values::{
@@ -28,6 +28,7 @@ pub use values::{
 
 pub const SCHEMA_VERSION: u16 = 1;
 pub const TYPOGRAPHY_SCHEMA_VERSION: u16 = 2;
+pub const RICH_TEXT_SCHEMA_VERSION: u16 = 4;
 pub const MAX_PIXELS: usize = 16_000_000;
 pub const MAX_RETAINED_PIXELS: usize = MAX_PIXELS;
 
@@ -41,6 +42,11 @@ pub enum Invalid {
     SchemaVersion(u16),
     #[error("embedded fonts and shaped text require template schema version 2")]
     TypographySchema,
+    #[error("invalid rich text in {element}: {reason}")]
+    RichText {
+        element: String,
+        reason: &'static str,
+    },
     #[error("invalid repeating rows in {element}: {reason}")]
     RepeatingRows {
         element: String,
@@ -282,6 +288,10 @@ pub enum Content {
         value: Expr,
         style: TypographyStyle,
     },
+    RichText {
+        spans: Vec<TextSpan>,
+        style: TypographyStyle,
+    },
     RepeatRows {
         layout: RowsLayout,
     },
@@ -356,7 +366,7 @@ impl Content {
         };
         match self {
             Self::Text { style, .. } | Self::Field { style, .. } => style.size > Length::ZERO,
-            Self::ShapedText { style, .. } => style.valid(),
+            Self::ShapedText { style, .. } | Self::RichText { style, .. } => style.valid(),
             Self::RepeatRows { .. } => true,
             Self::Barcode { style, .. } => style.module > Length::ZERO,
             Self::Rectangle { style } | Self::Ellipse { style } => shape(style),
@@ -457,7 +467,10 @@ impl Template {
     pub fn validate(&self) -> Result<(), Invalid> {
         if !matches!(
             self.schema_version,
-            SCHEMA_VERSION | TYPOGRAPHY_SCHEMA_VERSION | REPEATING_ROWS_SCHEMA_VERSION
+            SCHEMA_VERSION
+                | TYPOGRAPHY_SCHEMA_VERSION
+                | REPEATING_ROWS_SCHEMA_VERSION
+                | RICH_TEXT_SCHEMA_VERSION
         ) {
             return Err(Invalid::SchemaVersion(self.schema_version));
         }
@@ -521,6 +534,10 @@ impl Template {
                 }
             }
             let rows = match &element.content {
+                Content::RichText { spans, .. } => {
+                    self.validate_spans(&element.id, spans)?;
+                    None
+                }
                 Content::RepeatRows { layout } => {
                     layout.validate(self, element)?;
                     Some(layout)

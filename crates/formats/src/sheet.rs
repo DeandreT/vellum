@@ -318,6 +318,64 @@ mod tests {
     }
 
     #[test]
+    fn rich_sheet_charges_underlined_glyphs_on_registered_stock() {
+        let mut template = sheet_label();
+        let font = EmbeddedFont::new(
+            "Latin".into(),
+            include_bytes!("../../../qualification/f03/fonts/VellumF03Latin.ttf").to_vec(),
+        )
+        .unwrap();
+        let digest = font.digest().clone();
+        template.fonts.insert(digest.clone(), font);
+        template.schema_version = ir::RICH_TEXT_SCHEMA_VERSION;
+        template.elements[0].content = Content::RichText {
+            spans: vec![ir::TextSpan {
+                text: "0042".into(),
+                font: None,
+                underline: true,
+            }],
+            style: TypographyStyle {
+                size: mm(3.0),
+                align: Default::default(),
+                direction: TextDirection::Auto,
+                overflow: TextOverflow::Error,
+                font: digest,
+                fallback: vec![],
+            },
+        };
+        template.stock_profile = Some(ir::StockProfile {
+            offset: Point {
+                x: mm(2.),
+                y: mm(1.),
+            },
+            ..Default::default()
+        });
+        let records = [Record::new()];
+        let selection = SheetSelection::default();
+        let registered = compile_sheet_pdf(&template, &records, &selection).unwrap();
+        template.elements[0].bounds = template.placed_bounds(template.elements[0].bounds).unwrap();
+        template.stock_profile = None;
+        assert_eq!(
+            registered.bytes,
+            compile_sheet_pdf(&template, &records, &selection)
+                .unwrap()
+                .bytes
+        );
+        let Err(error) = compile(
+            &template,
+            &records,
+            &selection,
+            pdf::Pdf::bounded_batch(4096, usize::MAX),
+        ) else {
+            panic!("rich glyph outlines must exhaust the low work budget");
+        };
+        assert!(
+            error.to_string().contains("export fewer records"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn shaped_sheet_round_trips_and_refuses_a_low_work_budget() {
         let legacy =
             Template::from_json(include_bytes!("../../../examples/bin-location.vellum")).unwrap();

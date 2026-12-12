@@ -381,6 +381,8 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                             if matches!(
                                 property,
                                 Property::Binding
+                                    | Property::Emphasize
+                                    | Property::RunText(_)
                                     | Property::Expression
                                     | Property::RepeatTable
                                     | Property::RepeatCondition
@@ -413,6 +415,14 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                 )
             })
             .children(fields)
+            .when(view.studio.can_embed_text_font(), |panel| {
+                panel
+                    .child(label("Rich text · font file", view.text_font.clone()))
+                    .child(
+                        button("embed-text-font", "Embed font", false)
+                            .on_click(cx.listener(|view, _, _, cx| view.embed_text_font(cx))),
+                    )
+            })
             .children(
                 view.studio
                     .style_slots()

@@ -53,6 +53,32 @@ the label or package to another directory, leaving the source fonts behind;
 the preview and export use the original embedded bytes. The two reference
 bars at x = 4 and 47 mm are independent of the text region.
 
+## Edit a mixed-style line from blank stock
+
+Create a blank 54 × 43 mm label. Add **Text**, set the value to `رقم 0042 — Café`
+and the type size to 3 mm. Set x = 8, y = 5, width = 35 and height = 8 mm.
+Choose **Embed font** on that layer for each of `VellumF03Latin.ttf`,
+`VellumF03Arabic.ttf` and `VellumF03LatinBold.ttf`, in that order. The first
+font converts the selected literal to one rich text object. Additional faces
+join its fallback list. Undoing conversion restores the earlier document.
+
+Enter `0042` in **Underline a phrase**. The phrase must occur once within a
+run and start and end on whole-word boundaries. In the resulting run, set
+**Run font** to `VellumF03LatinBold.ttf` and change **Run text** to `0107`.
+Clear the font field to inherit the line's ordered fonts or set **Underline**
+to `no` to remove just the underline. A chosen run face must cover its text.
+The full line shares direction, alignment, one size and one overflow policy.
+Choose `shrink` to fit the whole line or `error` to block overflow.
+
+Save `.vellum` or `.vpack`, move it, and reopen without the original files.
+The same layer remains editable; its span fonts travel with it. Rich text
+requires template schema 4, not a new package version. Older readers reject
+it. Vector and raster exports contain the rendered outlines, not editable
+runs. Thermal output requires graphics; native-only profiles refuse it.
+Thermal graphics align each underline to printer dots after shrink and rotation.
+If the stroke is below half a dot, cannot fit the box, is obscured or uses
+reverse printing, export refuses it. Increase the size or DPI for small text.
+
 ## Test font provenance
 
 The renamed fixture subsets are licensed under [SIL OFL 1.1](fonts/OFL-1.1.txt).
@@ -64,10 +90,12 @@ label or package containing the font files.
 | Subset | Upstream attribution | Subset SHA-256 |
 | --- | --- | --- |
 | `VellumF03Latin.ttf` | Noto Sans 2.015; Copyright 2022 The Noto Project Authors ([Latin, Greek, Cyrillic](https://github.com/notofonts/latin-greek-cyrillic)) | `325bc2720f15d0938c8b5a8dfaa3a9736ef7037b178c1bf24e66b42ed051c716` |
+| `VellumF03LatinBold.ttf` | Noto Sans Bold 2.015; Copyright 2022 The Noto Project Authors ([Latin, Greek, Cyrillic](https://github.com/notofonts/latin-greek-cyrillic)) | `981bc6ef764784acd3fd9d94d8734d82135a6b965b2aef2735038e6dc1538b8e` |
 | `VellumF03Arabic.ttf` | Noto Sans Arabic 2.013; Copyright 2022 The Noto Project Authors ([Arabic](https://github.com/notofonts/arabic)) | `5fdd2601f05a2011a52d1c2ab8573d4abf8ca7dcfb2f831afe9156f120a2687a` |
 | `VellumF03Han.otf` | Noto Sans CJK SC 2.004; © 2014–2021 Adobe ([Noto CJK](https://github.com/notofonts/noto-cjk/tree/Sans2.004)) | `8cab1c60208c76f3ee91916b9ea7eae3b69f85a299abd88881a9b68b8c3864e5` |
 
-`subset-fonts.py` records and checks the source-file digests. Its three inputs
+`subset-fonts.py --bold NotoSans-Bold.ttf` regenerates the emphasis face.
+`subset-fonts.py` records and checks the source-file digests. Its three original inputs
 are `NotoSans-Regular.ttf` and `NotoSansArabic-Regular.ttf` from Arch's
 `noto-fonts` 1:2026.11.01-1, and `NotoSansCJK-Regular.ttc` from `noto-fonts-cjk`
 20240730-1. It extracts face index 2 from the collection, keeps relevant

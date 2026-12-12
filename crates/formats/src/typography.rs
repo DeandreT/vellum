@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ir::{Align, Bounds, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TypographyStyle};
+use ir::{
+    Align, Bounds, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TextSpan,
+    TypographyStyle,
+};
 use rustybuzz::{
     BufferFlags, Direction, Face, GlyphBuffer, UnicodeBuffer, shape,
     ttf_parser::{GlyphId, OutlineBuilder},
@@ -9,7 +12,7 @@ use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Diagnostic, FormatError};
+use crate::{Diagnostic, FormatError, scene::Rect};
 
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_OUTLINE_OPS: usize = 200_000;
@@ -84,6 +87,7 @@ struct Glyph<'a> {
 #[derive(Default)]
 struct Line<'a> {
     glyphs: Vec<Glyph<'a>>,
+    underlines: Vec<(f64, f64)>,
     advance: f64,
     left: f64,
     right: f64,
@@ -129,6 +133,77 @@ pub(crate) fn layout(
     diagnostics: &mut Vec<Diagnostic>,
     charge: impl Fn(usize) -> Result<(), FormatError>,
 ) -> Result<Outline, FormatError> {
+    layout_text((text, &[]), id, bounds, style, assets, diagnostics, charge)
+        .map(|(outline, _)| outline)
+}
+
+pub(crate) fn rich_layout(
+    spans: &[TextSpan],
+    id: &str,
+    bounds: Bounds,
+    style: &TypographyStyle,
+    assets: &BTreeMap<Sha256Digest, EmbeddedFont>,
+    diagnostics: &mut Vec<Diagnostic>,
+    charge: impl Fn(usize) -> Result<(), FormatError>,
+) -> Result<(Outline, Vec<Rect>), FormatError> {
+    let text = spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    validate_span_boundaries(&text, spans, id)?;
+    layout_text(
+        (&text, spans),
+        id,
+        bounds,
+        style,
+        assets,
+        diagnostics,
+        charge,
+    )
+}
+
+/// Legal run edges, including the end of the line.
+pub fn span_boundaries(text: &str) -> BTreeSet<usize> {
+    let graphemes = text
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .collect::<BTreeSet<_>>();
+    text.split_word_bound_indices()
+        .map(|(i, _)| i)
+        .filter(|i| graphemes.contains(i))
+        .chain([text.len()])
+        .collect()
+}
+
+/// Styling whole words prevents breaking joining forms, ligatures and combining marks.
+pub fn validate_span_boundaries(
+    text: &str,
+    spans: &[TextSpan],
+    id: &str,
+) -> Result<(), FormatError> {
+    let boundaries = span_boundaries(text);
+    let mut start = 0;
+    for span in spans {
+        if !boundaries.contains(&start) {
+            return Err(FormatError::render(
+                id,
+                "style whole words without splitting a joining sequence or grapheme",
+            ));
+        }
+        start += span.text.len();
+    }
+    Ok(())
+}
+
+fn layout_text(
+    (text, spans): (&str, &[TextSpan]),
+    id: &str,
+    bounds: Bounds,
+    style: &TypographyStyle,
+    assets: &BTreeMap<Sha256Digest, EmbeddedFont>,
+    diagnostics: &mut Vec<Diagnostic>,
+    charge: impl Fn(usize) -> Result<(), FormatError>,
+) -> Result<(Outline, Vec<Rect>), FormatError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(FormatError::render(id, "shaped text exceeds 16 KiB"));
     }
@@ -166,6 +241,33 @@ pub(crate) fn layout(
             )),
         }
     }
+    let normal_count = fonts.len();
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    for span in spans {
+        let face = if let Some(digest) = &span.font {
+            let index = if let Some(i) = fonts.iter().position(|font| font.asset.digest() == digest)
+            {
+                i
+            } else {
+                let asset = &assets[digest];
+                let face = outline_face(asset.bytes())
+                    .ok_or_else(|| FormatError::render(id, "unsupported run font"))?;
+                fonts.push(Font {
+                    asset,
+                    face,
+                    requested: true,
+                });
+                fonts.len() - 1
+            };
+            Some(index)
+        } else {
+            None
+        };
+        let end = offset + span.text.len();
+        runs.push((offset..end, face, span.underline));
+        offset = end;
+    }
     let Some(first) = fonts.first() else {
         return Err(FormatError::render(
             id,
@@ -177,13 +279,24 @@ pub(crate) fn layout(
     };
     let mut used = BTreeSet::new();
     let text = text.replace('\t', "    ");
-    let lines = text
-        .split(['\n', '\u{2028}', '\u{2029}'])
-        .map(|line| layout_line(line, &fonts, style.direction, &mut used, id))
-        .collect::<Result<Vec<_>, _>>()?;
-    for index in used {
+    let lines = if runs.is_empty() {
+        text.split(['\n', '\u{2028}', '\u{2029}'])
+            .map(|line| layout_line(line, &fonts, style.direction, &mut used, id))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![shape_line(
+            &text,
+            &fonts,
+            normal_count,
+            &runs,
+            style.direction,
+            &mut used,
+            id,
+        )?]
+    };
+    for (index, explicit) in used {
         let font = &fonts[index];
-        if !font.requested {
+        if !font.requested && !explicit {
             diagnostics.push(Diagnostic::warning(
                 "font_substitution", id, format!(
                     "Declared fallback {} used where primary SHA-256 {} was unavailable or lacked coverage.",
@@ -232,6 +345,7 @@ pub(crate) fn layout(
     }
 
     let mut outline = Vec::new();
+    let mut underlines = Vec::new();
     let mut operations = 0;
     let mut top = 0.0;
     for line in &lines {
@@ -242,6 +356,27 @@ pub(crate) fn layout(
             Align::Right => spare,
         } - line.left * size;
         let baseline = top + line.above * size;
+        for &(start, end) in &line.underlines {
+            let x = left + start * size;
+            let right = left + end * size;
+            let y = baseline + 0.10 * size;
+            let bottom = baseline + 0.16 * size;
+            charge(5 * size_of::<Curve>() + 2 * size_of::<Vec<Curve>>() + size_of::<Rect>())?;
+            underlines.push(Rect {
+                x,
+                y,
+                w: right - x,
+                h: bottom - y,
+            });
+            outline.push(vec![
+                Curve::Move(x, y),
+                Curve::Line(right, y),
+                Curve::Line(right, bottom),
+                Curve::Line(x, bottom),
+                Curve::Close,
+            ]);
+            operations += 5;
+        }
         for glyph in &line.glyphs {
             let mut path = Vec::new();
             let mut builder = GlyphOutline {
@@ -275,14 +410,36 @@ pub(crate) fn layout(
         }
         top += line_height(line) * size;
     }
-    Ok(outline)
+    Ok((outline, underlines))
 }
 
 fn layout_line<'a>(
     text: &str,
     fonts: &'a [Font<'a>],
     base: TextDirection,
-    used: &mut BTreeSet<usize>,
+    used: &mut BTreeSet<(usize, bool)>,
+    id: &str,
+) -> Result<Line<'a>, FormatError> {
+    shape_line(
+        text,
+        fonts,
+        fonts.len(),
+        &[(0..text.len(), None, false)],
+        base,
+        used,
+        id,
+    )
+}
+
+type RunStyle = (std::ops::Range<usize>, Option<usize>, bool);
+
+fn shape_line<'a>(
+    text: &str,
+    fonts: &'a [Font<'a>],
+    normal_count: usize,
+    spans: &[RunStyle],
+    base: TextDirection,
+    used: &mut BTreeSet<(usize, bool)>,
     id: &str,
 ) -> Result<Line<'a>, FormatError> {
     let base = match base {
@@ -296,46 +453,80 @@ fn layout_line<'a>(
     }
     let bidi = ParagraphBidiInfo::new(text, base);
     let (levels, runs) = bidi.visual_runs(0..text.len());
-    let mut place = |piece: &str, script, rtl, candidates| {
-        if let Some((index, glyphs)) = shape_piece(piece, script, rtl, candidates) {
-            if !glyphs.is_empty() {
-                used.insert(index);
-                line.push(&fonts[index], &glyphs);
-            }
-            true
-        } else {
-            false
-        }
-    };
     for run in runs {
         let rtl = levels[run.start].is_rtl();
-        let mut items = script_items(&text[run]);
+        // Resolve direction once for the complete line, then intersect the visual
+        // runs with logical style ranges. All pieces advance the same baseline.
+        let mut pieces = spans
+            .iter()
+            .filter_map(|(range, face, underline)| {
+                let start = range.start.max(run.start);
+                let end = range.end.min(run.end);
+                (start < end).then(|| (&text[start..end], *face, *underline))
+            })
+            .collect::<Vec<_>>();
         if rtl {
-            items.reverse();
+            pieces.reverse();
         }
-        for (piece, script) in items {
-            if place(piece, script, rtl, &fonts[..1]) {
-                continue;
+        for (piece, face, underline) in pieces {
+            let start = line.advance;
+            let offset = face.unwrap_or(0);
+            let candidates = match face {
+                Some(index) => &fonts[index..=index],
+                None => &fonts[..normal_count],
+            };
+            if candidates.is_empty() {
+                return Err(FormatError::render(id, "no declared base font is embedded"));
             }
-            // Keep the first face for every segment it covers. If the full
-            // script run fails, switch only at Unicode word boundaries.
-            let mut words: Vec<_> = piece.split_word_bounds().collect();
+            let mut place = |part: &str, script, candidates| {
+                if let Some((index, glyphs)) = shape_piece(part, script, rtl, candidates) {
+                    if !glyphs.is_empty() {
+                        used.insert((offset + index, face.is_some()));
+                        line.push(&fonts[offset + index], &glyphs);
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            let mut items = script_items(piece);
             if rtl {
-                words.reverse();
+                items.reverse();
             }
-            for word in words {
-                if !place(word, script, rtl, fonts) {
-                    let preview = word
-                        .chars()
-                        .take(6)
-                        .map(|c| format!("U+{:04X}", u32::from(c)))
-                        .collect::<Vec<_>>()
-                        .join(" ");
+            for (part, script) in items {
+                if place(part, script, &candidates[..1]) {
+                    continue;
+                }
+                let mut words: Vec<_> = part.split_word_bounds().collect();
+                if rtl {
+                    words.reverse();
+                }
+                for word in words {
+                    if !place(word, script, candidates) {
+                        let preview = word
+                            .chars()
+                            .take(6)
+                            .map(|c| format!("U+{:04X}", u32::from(c)))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let reason = if face.is_some() {
+                            "selected run font lacks coverage"
+                        } else {
+                            "no declared embedded font covers a shaping segment"
+                        };
+                        return Err(FormatError::render(id, format!("{reason} ({preview})")));
+                    }
+                }
+            }
+            if underline {
+                if line.advance <= start {
                     return Err(FormatError::render(
                         id,
-                        format!("no declared embedded font covers a shaping segment ({preview})"),
+                        "cannot underline a run with no advance",
                     ));
                 }
+                line.underlines.push((start, line.advance));
+                line.below = line.below.max(0.16);
             }
         }
     }

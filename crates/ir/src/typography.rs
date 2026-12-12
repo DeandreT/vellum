@@ -8,6 +8,18 @@ use crate::{Align, Content, Invalid, Length, SCHEMA_VERSION, Sha256Digest, Templ
 pub const MAX_EMBEDDED_FONT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FONT_CHAIN: usize = 8;
 
+/// A literal run in one physical line. An explicit face must be retained;
+/// a run without one uses the line's normal ordered fallback chain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextSpan {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<Sha256Digest>,
+    #[serde(default)]
+    pub underline: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextDirection {
@@ -129,6 +141,43 @@ impl<'de> Deserialize<'de> for EmbeddedFont {
 }
 
 impl Template {
+    pub(crate) fn validate_spans(&self, id: &str, spans: &[TextSpan]) -> Result<(), Invalid> {
+        let invalid = |reason| Invalid::RichText {
+            element: id.into(),
+            reason,
+        };
+        if self.schema_version < crate::RICH_TEXT_SCHEMA_VERSION {
+            return Err(invalid("requires template schema 4"));
+        }
+        if spans.is_empty()
+            || spans.len() > 128
+            || spans.iter().map(|s| s.text.len()).sum::<usize>() > 16 * 1024
+        {
+            return Err(invalid("use 1–128 runs and at most 16 KiB per line"));
+        }
+        let mut faces = BTreeSet::new();
+        for span in spans {
+            if span.text.is_empty()
+                || span
+                    .text
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(invalid("each run must contain single-line text"));
+            }
+            if let Some(digest) = &span.font {
+                if !self.fonts.contains_key(digest) {
+                    return Err(invalid("embed the selected run font before use"));
+                }
+                faces.insert(digest);
+            }
+        }
+        if faces.len() > MAX_FONT_CHAIN {
+            return Err(invalid("use at most eight distinct run fonts"));
+        }
+        Ok(())
+    }
+
     fn has_typography(&self) -> bool {
         !self.fonts.is_empty()
             || self

@@ -37,10 +37,80 @@ fn repeating_rows(samples: &mut Value, carton: &ir::Template) {
     .unwrap();
     assert!(!label.bytes.is_empty() && label.bytes.len() <= MAX_CONTENT);
     samples["submitJob"]["request:rows"] = input;
+    rich_text(samples, template.clone(), &data);
     template.schema_version = 2;
     assert!(RevisionPackage::new(&template).is_err());
-    template.schema_version = 4;
+    template.schema_version = 5;
     assert!(RevisionPackage::new(&template).is_err());
+}
+
+fn rich_text(samples: &mut Value, mut template: ir::Template, data: &Record) {
+    let heading = template
+        .elements
+        .iter()
+        .position(|e| e.id == "heading")
+        .unwrap();
+    let ir::Content::ShapedText { style, .. } = &template.elements[heading].content else {
+        panic!("expected shaped heading")
+    };
+    let span = ir::TextSpan {
+        text: "0042".into(),
+        font: Some(style.font.clone()),
+        underline: true,
+    };
+    template.elements[heading].content = ir::Content::RichText {
+        spans: vec![span],
+        style: style.clone(),
+    };
+    assert!(matches!(
+        RevisionPackage::new(&template),
+        Err(ir::Invalid::RichText { .. })
+    ));
+    template.schema_version = ir::RICH_TEXT_SCHEMA_VERSION;
+    let portable = checked_package(&template, 2);
+    let label = compile(
+        &portable.verify().unwrap(),
+        data,
+        OutputFormat::Zpl,
+        CompileOptions::default(),
+    )
+    .unwrap();
+    assert!(!label.bytes.is_empty() && label.bytes.len() <= MAX_CONTENT);
+    samples["publishRevision"]["request:rich_form"] = json!(portable);
+    let form = template.operator_form.take();
+    samples["publishRevision"]["request:rich"] = json!(checked_package(&template, 1));
+
+    // Only the explicit run face is used. An absent base or fallback
+    // distinguishes portable form packages from legacy packages.
+    let missing = Sha256Digest::of(b"unavailable rich text face");
+    for base in [false, true] {
+        let mut incomplete = template.clone();
+        let ir::Content::RichText { style, .. } = &mut incomplete.elements[heading].content else {
+            unreachable!()
+        };
+        if base {
+            style.font = missing.clone();
+        } else {
+            style.fallback.push(missing.clone());
+        }
+        RevisionPackage::new(&incomplete).unwrap().verify().unwrap();
+        incomplete.operator_form = form.clone();
+        assert!(matches!(
+            RevisionPackage::new(&incomplete),
+            Err(ir::Invalid::Font(_))
+        ));
+    }
+    let ir::Content::RichText { spans, .. } = &mut template.elements[heading].content else {
+        unreachable!()
+    };
+    spans[0].font = Some(missing);
+    for presentation in [None, form] {
+        template.operator_form = presentation;
+        assert!(matches!(
+            RevisionPackage::new(&template),
+            Err(ir::Invalid::RichText { .. })
+        ));
+    }
 }
 
 fn checked_package(template: &ir::Template, version: u16) -> RevisionPackage {

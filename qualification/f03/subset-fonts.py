@@ -9,7 +9,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 
-def create(source, digest, region, face, codepoints, extension):
+def create(source, digest, region, face, codepoints, extension, weight="Regular"):
     if sha256(source.read_bytes()).hexdigest() != digest:
         raise ValueError(f"Source font does not match the retained digest: {source}")
     font = TTFont(source, fontNumber=face, recalcTimestamp=False)
@@ -23,7 +23,7 @@ def create(source, digest, region, face, codepoints, extension):
     subsetter.subset(font)
     family = f"Vellum F03 {region}"
     postscript = f"VellumF03{region}"
-    for name_id, value in {1: family, 2: "Regular", 3: postscript, 4: family, 6: postscript}.items():
+    for name_id, value in {1: family, 2: weight, 3: postscript, 4: family, 6: postscript}.items():
         font["name"].setName(value, name_id, 3, 1, 0x409)
     if "CFF " in font:
         cff = font["CFF "].cff
@@ -36,6 +36,12 @@ def create(source, digest, region, face, codepoints, extension):
 
 
 if __name__ == "__main__":
+    if argv[1:2] == ["--bold"]:
+        create(
+            Path(argv[2]), "1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913",
+            "LatinBold", -1, {*range(0x20, 0x7F), 0xE9, 0x301, 0x2014}, "ttf", "Bold",
+        )
+        raise SystemExit
     latin, arabic, cjk = map(Path, argv[1:])
     create(
         latin, "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823",

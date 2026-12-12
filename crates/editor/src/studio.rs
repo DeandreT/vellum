@@ -1,5 +1,6 @@
 //! Toolkit-independent studio actions, output choices and draft preview state.
 
+mod rich_text;
 mod rows;
 mod typography;
 
@@ -185,6 +186,10 @@ pub enum Property {
     ShapedDirection,
     ShapedOverflow,
     ShapedAlignment,
+    Emphasize,
+    RunText(usize),
+    RunFont(usize),
+    RunUnderline(usize),
     Module,
     Expression,
     RepeatTable,
@@ -208,6 +213,9 @@ impl Property {
         match self {
             Self::PathX(i) => format!("Point {} X (mm)", i + 1),
             Self::PathY(i) => format!("Point {} Y (mm)", i + 1),
+            Self::RunText(i) => format!("Run {} text", i + 1),
+            Self::RunFont(i) => format!("Run {} font (blank = inherit)", i + 1),
+            Self::RunUnderline(i) => format!("Run {} underline (yes/no)", i + 1),
             _ => self.title().into(),
         }
     }
@@ -231,6 +239,10 @@ impl Property {
             Self::ShapedDirection => "Direction (auto, ltr, rtl)",
             Self::ShapedOverflow => "Overflow (error, shrink)",
             Self::ShapedAlignment => "Alignment (left, center, right)",
+            Self::Emphasize => "Underline a phrase (exact words)",
+            Self::RunText(_) => "Run text",
+            Self::RunFont(_) => "Run font (blank = inherit)",
+            Self::RunUnderline(_) => "Underline (yes/no)",
             Self::Module => "Module (mm)",
             Self::Expression => "Binding expression (JSON)",
             Self::RepeatTable => "Repeat from table",
@@ -679,6 +691,10 @@ impl Studio {
             (Property::Rotation, el.rotation.degrees().to_string()),
         ];
         match &el.content {
+            Content::RichText { spans, style } => {
+                rich_text::properties(self.editor.template(), &mut properties, spans);
+                typography::style_properties(self.editor.template(), &mut properties, style);
+            }
             Content::ShapedText { value, style } => {
                 typography::properties(self.editor.template(), &mut properties, value, style);
                 if self
@@ -805,6 +821,12 @@ impl Studio {
                     "270" => Rotation::Degree270,
                     _ => return Err(invalid("0, 90, 180 or 270 degrees")),
                 }
+            }
+            Property::Emphasize
+            | Property::RunText(_)
+            | Property::RunFont(_)
+            | Property::RunUnderline(_) => {
+                rich_text::edit(self.editor.template(), &mut selected, property, text)?;
             }
             Property::ShapedLiteral
             | Property::ShapedSize

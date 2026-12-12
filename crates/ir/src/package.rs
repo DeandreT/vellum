@@ -124,7 +124,9 @@ impl RevisionPackage {
         };
         for element in &template.elements {
             match &element.content {
-                Content::ShapedText { style, .. } => check(style)?,
+                Content::ShapedText { style, .. } | Content::RichText { style, .. } => {
+                    check(style)?
+                }
                 Content::RepeatRows { layout } => {
                     for column in &layout.columns {
                         check(&column.style)?;

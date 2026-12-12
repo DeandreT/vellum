@@ -59,6 +59,7 @@ pub(crate) struct Item<'a> {
     pub element: &'a Element,
     pub bounds: Bounds,
     pub resolved: Resolved,
+    pub thermal_underlines: Vec<Rect>,
 }
 
 pub(crate) struct Scene<'a> {
@@ -110,6 +111,7 @@ impl<'a> Scene<'a> {
                         source,
                     })
             };
+            let mut thermal_underlines = Vec::new();
             let resolved = match &element.content {
                 Content::Text { text, style } => {
                     charge(text.len())?;
@@ -129,6 +131,24 @@ impl<'a> Scene<'a> {
                     &mut scene.diagnostics,
                     &charge,
                 )?),
+                Content::RichText { spans, style } => {
+                    let (mut outline, marks) = typography::rich_layout(
+                        spans,
+                        &element.id,
+                        bounds,
+                        style,
+                        &template.fonts,
+                        &mut scene.diagnostics,
+                        &charge,
+                    )?;
+                    if format.is_thermal() {
+                        // The single rich line emits its underline paths before its glyphs.
+                        // Only the printer rasterizer replaces them with device-aligned marks.
+                        outline.drain(..marks.len());
+                        thermal_underlines = marks;
+                    }
+                    Resolved::ShapedText(outline)
+                }
                 Content::RepeatRows { layout } => Resolved::ShapedText(rows::layout(
                     element,
                     layout,
@@ -186,6 +206,7 @@ impl<'a> Scene<'a> {
                 element,
                 bounds,
                 resolved,
+                thermal_underlines,
             });
         }
         if template.stock.gap.mm() > 0.0 && matches!(format, OutputFormat::Zpl | OutputFormat::Cpcl)

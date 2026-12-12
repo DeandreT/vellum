@@ -16,6 +16,8 @@ serde_json.workspace = true
 tempfile = "3.27"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 ir.workspace = true
+release-policy = { path = "../release-policy" }
+expr.workspace = true
 formats.workspace = true
 spooler.workspace = true
 

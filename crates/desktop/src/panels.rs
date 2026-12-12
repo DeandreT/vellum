@@ -32,7 +32,7 @@ fn button_base(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Stat
         .child(title.into())
 }
 
-fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
+pub(crate) fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
     button_base(id, title)
         .bg(rgb(ACCENT))
         .border_color(rgb(ACCENT))
@@ -49,7 +49,7 @@ pub fn eyebrow(text: &'static str) -> Div {
         .child(text)
 }
 
-fn heading(kicker: &'static str, title: &'static str) -> Div {
+pub(crate) fn heading(kicker: &'static str, title: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -140,6 +140,10 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         view.notice.clear();
                         cx.notify();
                     })),
+                )
+                .child(
+                    button("sheet-open", "Sheet PDF", view.panel == SidePanel::Sheet)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_sheet(cx))),
                 )
                 .child(primary("new-label-open", "New label").on_click(cx.listener(
                     |view, _, _, cx| {
@@ -633,6 +637,9 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(label("Source / output DPI",view.dpi_field.clone()))
         .child(label("Capture token mapping",view.tokens.clone()))
         .child(label("NiceLabel fallback capture",view.fallback.clone()))
+        .child(label("Import mapping · optional JSON",view.mappings.clone()))
+        .child(label("Linked SVG image reference",view.png_reference.clone()))
+        .child(label("Replacement PNG · optional local file",view.png_path.clone()))
         .child(primary("import-run",if view.studio.imported_source().is_some() { "Replace imported draft" } else { "Import into draft" }).when(view.busy,|button| button.opacity(0.45))
             .on_click(cx.listener(|view,_,_,cx| view.import(cx))))
         .child(button("load-preview", "Load typed JSON as preview data", false)
@@ -642,6 +649,9 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
             "BarTender .btw: use a Zebra ZPL driver and Print to File, then import the resulting .prn or .zpl."
         ))
         .child(heading("RESULT","Import diagnostics"))
+        .children(view.import_error.iter().map(|message| {
+            div().p(px(6.0)).text_size(px(11.0)).text_color(rgb(ACCENT)).child(message.clone())
+        }))
         .child(div().flex().flex_col().gap(px(6.0)).children(view.studio.editor.import_diagnostics().iter().map(diagnostic)))
 }
 
@@ -696,6 +706,7 @@ fn diagnostic(item: &Diagnostic) -> Div {
     let tone = match item.severity {
         Severity::Warning => "WARNING",
         Severity::Unsupported => "UNSUPPORTED",
+        Severity::Info => "INFO",
     };
     div()
         .p(px(6.0))
@@ -712,7 +723,10 @@ fn diagnostic(item: &Diagnostic) -> Div {
         .child(item.message.clone())
 }
 
-fn label(title: impl Into<SharedString>, control: gpui::Entity<crate::input::InputLine>) -> Div {
+pub(crate) fn label(
+    title: impl Into<SharedString>,
+    control: gpui::Entity<crate::input::InputLine>,
+) -> Div {
     div()
         .flex()
         .flex_col()

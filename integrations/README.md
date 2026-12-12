@@ -65,7 +65,50 @@ new intake by selecting an earlier version. For outstanding work, always retain
 the mapping used to submit it. Changing the mapping version does not change
 the source idempotency key or make an admitted job eligible to print again.
 
-## Ingest JSON Lines or join database records
+## Ingest tab-delimited and XML exports
+
+Run `submit-tsv --mapping mapping.json orders.tsv` for tab-separated fields,
+with the same UTF-8, single-line records and quote handling as CSV. With
+`submit-xml --mapping mapping.json orders.xml`, use a complete UTF-8 document
+containing `<records><record>…</record></records>`. Each child element inside
+a record is one named source field containing text. For example:
+
+```xml
+<records>
+  <record>
+    <item_id>000042</item_id>
+    <due>2026-02-03</due>
+    <title>Café 箱</title>
+    <copies>1</copies>
+  </record>
+</records>
+```
+
+Use the mapping to declare `item_id` as text and `due` as a date. XML fields
+are unqualified, without attributes or nested elements; duplicate field names
+fail their record. XML documents with invalid syntax or a DTD are refused
+before any row is submitted. The XML input limit is 16 MiB. Both commands
+also accept `-` for standard input.
+
+Use `submit-xlsx --mapping mapping.json --sheet Cartons orders.xlsx` for a
+named worksheet in an XLSX values export. Put unique text headers in row 1.
+Store carton IDs, GTINs and other identifiers in text cells: applying a
+visual leading-zero format to a numeric cell does not restore the original
+identifier. The adapter reads Unicode strings, native booleans and numbers,
+and native or ISO dates containing an entire calendar day. Use literal
+exported values; formula cells and spreadsheet errors invalidate their
+row without stopping later rows. Blank rows are skipped. Input archives are
+bounded to 16 MiB compressed, 64 MiB expanded and 500,000 cells in the
+selected worksheet.
+
+## Ingest JSON documents or JSON Lines
+
+Use `submit-json --mapping mapping.json orders.json` for a complete UTF-8
+JSON array of records. The command validates document syntax and the outer
+array before submitting anything. The limit is 16 MiB and 100,000 items.
+Each array element has a one-based report ordinal. Non-record elements, invalid
+field values and items over 64 KiB fail individually. Validate item IDs as text
+in the same mapping used by other sources.
 
 Use `submit-json-lines --mapping mapping.json events.jsonl` for flat JSON
 objects, one per line. Use `-` for standard input. Each object can contain
@@ -76,6 +119,34 @@ mapped value, duplicate JSON key or malformed line is reported without
 stopping later lines. Archive delivered events before reading them from
 standard input if the upstream sender cannot replay them. The command
 does not subscribe to or settle deliveries with a message broker.
+
+## Consume a JetStream event
+
+Configure a durable pull consumer on the operator's JetStream stream with
+explicit acknowledgements, `AckWait` of at least 45 seconds, finite
+`MaxDeliver` of at least two, and no custom backoff. A delivery contains one
+flat UTF-8 JSON record of up to 64 KiB. The mapping's `item_key_column`
+identifies the immutable upstream event; broker sequence numbers identify
+delivery evidence, not print jobs.
+
+```sh
+vellum-integrations submit-jetstream --mapping mapping.json \
+  --broker tls://broker.example:4222 --stream WMS --consumer vellum --archive retained/events
+```
+
+Inject `VELLUM_EVENT_TOKEN` for the broker and `VELLUM_TOKEN` for the job
+service. Plain `nats://` is only available on loopback for the local
+contract fixture. The archive must be a private directory. Each invocation
+pulls at most one delivery; an empty pull exits successfully with no report.
+It retains a source snapshot before submitting and writes the per-item
+report before acknowledging a terminal result. Review `invalid_record`
+and `rejected` reports. For `unconfirmed`, the broker retries the same event
+after the reported delay (five seconds if absent) until its delivery limit.
+Keep the archived outcome and monitor the consumer's exhaustion advisories.
+A retry does not depend on a separate job ledger. Use `submit-event` to
+replay a retained event without connecting to JetStream.
+
+## Join database records
 
 Use `submit-sqlite` with a read-only SQLite database or a consistent,
 versioned source snapshot. The connector uses bundled SQLite 3.54.1.
@@ -105,6 +176,234 @@ errors. For retried runs, retain the exact input snapshot and query in addition
 to the mapping. The test database is an actual SQLite database; the three
 upstream systems and the deployed label revision are represented by fixtures.
 
+### Look up an approved view through ODBC or SQL Server OLE DB
+
+On Linux, `submit-odbc` uses the installed unixODBC manager (`libodbc.so.2`)
+and a deployment-owned, Unicode-capable named DSN. Give that DSN a
+read-only, SELECT-only database principal. Store connection settings and
+authentication with the DSN; the client accepts a name, without a connection
+string or password. Enable the driver's read-only DSN setting as well; the
+client requires the connected data source to report read-only access.
+
+```sh
+vellum-integrations submit-odbc --dsn ApprovedCartonView \
+  --mapping carton-lookup.v1.json --view fulfillment.carton_lookup \
+  --key-column carton_id --key CARTON-0042 > carton-results.jsonl
+```
+
+Define the authorized joins, formulas and validation rules in the view. The
+client issues a fixed `SELECT … FROM view WHERE key_column = ?` and
+binds the key as Unicode text. It compares each selected lookup key again
+as exact text before admission. The command only accepts simple, unquoted
+ASCII identifiers, with an optional schema qualifier for the view. The
+result must name the mapping columns exactly; unused columns are ignored.
+Define identifiers as character columns and numeric and Boolean columns
+using native SQL types. Native SQL `DATE` is accepted only by a date
+binding; ISO `YYYY-MM-DD` text also works with a date binding.
+
+One lookup reads at most 1024 rows, 128 columns and 16 MiB of text in a read
+transaction before beginning job submission. A missing key, unavailable
+driver, connection failure or incomplete result is a command failure (exit
+`1`); no jobs are posted for that lookup. Invalid rows, including duplicate
+external item IDs in the same lookup, retain individual reports (exit `2`).
+The row number is the ordinal in the returned result; the job key is derived
+from the exact external item ID. After restoring the driver or database
+connection, retry the same key, view, mapping and service actor. Already
+admitted records replay under their original job IDs.
+
+On native x64 Windows, the declared OLE DB profile is Microsoft OLE DB Driver
+19 for SQL Server (`MSOLEDBSQL19`). An administrator provisions the provider
+separately. Use Windows integrated authentication with a SELECT-only login,
+a certificate-validated SQL Server TLS connection and an approved view.
+Build the bridge in a Windows .NET Framework 4.8 developer shell, placing the
+result next to `vellum-integrations.exe`:
+
+```powershell
+csc.exe /nologo /warnaserror /platform:x64 /r:System.Data.dll /r:System.Web.Extensions.dll /out:Vellum.OleDbBridge.exe integrations/windows-bridge/OleDbBridge.cs
+vellum-integrations.exe submit-oledb --server tcp:sql.example.test,1433 --catalog Warehouse --mapping carton-lookup.v1.json --view fulfillment.carton_lookup --key-column carton_id --key CARTON-0042
+```
+
+The OLE DB bridge pins the provider and refuses privileged or write-enabled
+access on the selected view. Native Windows provider and failover
+qualification requires a dedicated SQL Server test environment.
+
+### Packaged Windows OLE DB F04 station
+
+Use only a named, authorized x64 Windows engineering station with Python 3.10+,
+.NET Framework 4.8, x64 `MSOLEDBSQL19`, and an already extracted, verified
+Windows package. Point the runner at the extracted package root containing both
+`vellum-integrations.exe` and `Vellum.OleDbBridge.exe`. Keep the pair together;
+the production `submit-oledb` command locates its own adjacent bridge.
+
+The station must already have a disposable SQL Server listening locally on
+`tcp:localhost,1433` (no alias or redirection), with a trusted certificate
+valid for `localhost`. The dedicated `VellumF04` catalog must expose
+`f04.carton_lookup` as a view matching the UTF-8 SELECT in
+[`fixtures/oledb-f04.sql`](fixtures/oledb-f04.sql). The view uses only
+synthetic constants. Use an unprivileged Windows integrated identity with
+SELECT on this view, no object or column writes and no owner, writer or
+sysadmin membership. If prerequisites are missing, stop. The runner accepts
+no credentials, SQL, server or Jobs endpoint and performs no provisioning.
+
+From the matching source checkout on that station:
+
+```powershell
+py -3 integrations/tests/oledb_f04.py --windows-package 'C:\F04\extracted'
+```
+
+Each call has a 65-second deadline. The fixture checks an invalid view,
+absent key, native date bound incorrectly as text, duplicate source rows,
+typed carton submission and replay, and a mixed shift with missing ERP data,
+quantities 0 and 11, and a valid Unicode carton. The latter replays under
+its carton key. Four synthetic loopback Jobs requests must produce two
+logical jobs. Save the output and exit status with the station name,
+Windows, SQL Server and provider versions, and package identity. Only exit
+0 with the packaged-provider success message counts for this client case.
+This does not test failover, service admission or printing.
+
+For Linux rehearsal only, run `python3 integrations/tests/oledb_f04.py
+--linux-rehearsal /path/to/vellum-integrations`. SQLite runs the same
+constant joins with text date/boolean bindings. This exercises the Jobs
+assertions and Windows-only refusal, not the bridge or provider.
+
+To run the opt-in PostgreSQL F04 contract, provide a task-owned scratch
+directory and a local, authorized PostgreSQL Unicode ODBC driver library.
+The runner creates a private Unix-socket-only PostgreSQL database and a
+loopback jobs API fixture without altering host DSN registrations:
+
+```sh
+python3 integrations/tests/odbc_f04.py integrations/target/debug/vellum-integrations \
+  --driver /path/to/psqlodbcw.so --scratch /path/to/private-fixtures
+```
+
+## Submit a scheduled HTTP export
+
+Give the scheduler a complete CSV export endpoint and a private directory for
+retained source snapshots. Inject the endpoint's bearer token, if required,
+as `VELLUM_SOURCE_TOKEN`; the jobs API still uses the separate `VELLUM_TOKEN`.
+The source endpoint must use HTTPS outside the local fixture. It may be set
+through `VELLUM_SOURCE_URL` or passed as the command's final argument.
+
+```sh
+integrations/target/debug/vellum-integrations submit-http \
+  --mapping wms-cartons.v1.json --snapshot intake/shift-42.csv > shift-42-results.jsonl
+```
+
+The job client downloads the export over a nonredirecting GET. The source
+must return an uncompressed `200` response with one `Content-Length` of up
+to 64 MiB; chunked responses are unsupported. It verifies the received byte
+count and publishes the snapshot at the requested new path before submitting
+any row. An incomplete response stops the run without a snapshot or job
+request. An existing snapshot is preserved; use `submit-csv` with that
+retained file, mapping and service actor for safe replay. Use the scheduler's
+private intake directory and distinct snapshot path for each external batch.
+
+## Submit a scheduled local or SFTP export
+
+Schedule one invocation per delivered CSV. The producer must close the
+export and atomically rename it to its ready name on the same filesystem.
+Schedule `submit-file` against that ready name; it does not discover or
+follow files in a directory. For an SFTP export, the remote sender must
+publish the ready name the same way.
+
+```sh
+vellum-integrations submit-file --mapping mapping.json \
+  --snapshot retained/shift-42.csv ready/shift-42.csv
+vellum-integrations submit-sftp --mapping mapping.json \
+  --snapshot retained/shift-43.csv --user wms --host-sha256 "$SFTP_HOST_SHA256" \
+  sftp://source.example/exports/shift-43.csv
+```
+
+For SFTP, install a `curl` build that supports SFTP and SHA-256 host-key
+verification, provide a task-scoped SSH private-key file via `VELLUM_SFTP_KEY`
+and configure the server key's base64 SHA-256 digest (with its trailing `=`).
+The CLI uses the explicit key without interactive prompts, does not read a
+curl config, and does not use an SSH agent or a proxy.
+
+Both commands publish the complete CSV at a fresh private snapshot path
+before starting job admission. A transfer error leaves no published snapshot.
+The input is capped at 64 MiB. Use the existing `submit-csv` command with
+the retained mapping, actor and snapshot to retry without contacting the
+source. A scheduler should retain reports from exit code `2` for per-record
+handling and retry `unconfirmed` items according to the recorded retry delay.
+
+## Submit a SOAP export
+
+Use a configured document/literal SOAP operation that exports a complete
+batch. Supply the request envelope and the expected namespace and name of
+the response operation. This profile supports SOAP 1.1 and 1.2 with one
+operation in the Body, no SOAP Header, and one unqualified `<records>`
+payload inside the response operation. Records use the same flat,
+unqualified fields as `submit-xml`.
+
+```sh
+vellum-integrations submit-soap --mapping mapping.json --soap-version 1.2 \
+  --action urn:example:export --request request.xml --snapshot retained/response.xml \
+  --response-namespace urn:example:wms --response-element ExportResponse \
+  https://source.example/soap
+vellum-integrations submit-soap-snapshot --mapping mapping.json --soap-version 1.2 \
+  --response-namespace urn:example:wms --response-element ExportResponse retained/response.xml
+```
+
+The fetch uses the same HTTPS, separate source bearer token and complete
+response framing as `submit-http`, with a POST instead of a GET. Each run
+sends the export request once. The raw response is retained at a fresh path,
+and a fault, unexpected operation or malformed envelope stops all admission.
+Only use a read-only export operation. Replay a retained envelope with
+`submit-soap-snapshot`, the same mapping and the same service actor; the
+source is not contacted again.
+
+## Consume an MQTT work-order release
+
+The manufacturing cell profile uses MQTT 3.1.1, a literal topic per cell
+(for example `mes/cell-07/work-order-released`) and non-retained QoS 1
+messages. Use an exclusive, persistent client ID per topic and mapping.
+Enroll the consumer with one invocation before the publisher starts; the
+broker must queue QoS 1 traffic for its disconnected session. Do not run two
+invocations for the same client ID, reuse it for another topic, or use retained
+publishes on this topic. The broker should cap packets at 72 KiB.
+
+Each delivery is one flat UTF-8 JSON object up to 64 KiB. It carries
+`work_order_id` (ASCII letters, digits, hyphens or underscores),
+`sequence` (a positive JSON integer within signed 64-bit range, assigned by
+the MES per work order), and `event_id` equal to `<work_order_id>:<sequence>`.
+For example, the first release of work order `WO-0107` uses event ID
+`WO-0107:1`. Keep that identity and payload identical on delivery retry.
+Other fields are bound through the usual typed mapping. Set `item_key_column`
+to `event_id`, keep the cell's `source_id` stable, and use the site's approved
+revision and printer in the mapping. Sequences identify releases; the client
+does not allocate, reorder or require gapless sequences.
+
+```sh
+vellum-integrations submit-mes-mqtt --broker mqtts://broker.example:8883 \
+  --ca mes-ca.pem --client-id vellum-cell-07 --topic mes/cell-07/work-order-released \
+  --mapping cell-07.v1.json --archive retained/mes --wait-seconds 5
+```
+
+Use the broker's trusted PEM CA, and if it requires a username, supply
+`--user` and inject `VELLUM_MQTT_PASSWORD` separately from the jobs bearer.
+Cleartext `mqtt://` is restricted to loopback IPs. Each invocation waits at
+most the specified delivery window (1–30 seconds) after connection and
+subscription, then submits at most one item. An idle receive exits `0` with no
+output. The private archive must exist. The client syncs the exact event,
+mapping and delivery metadata before submission. It retains the item report
+before acknowledging an admission, a terminal service rejection or an invalid
+item. `unconfirmed` is left unacknowledged and returns `2`; the scheduler
+should respect the reported retry delay and retry with the same actor, mapping
+and persistent MQTT session. Setup, broker, archive and report I/O failures
+return `1`. Use bounded scheduler retries and surface any outstanding
+deliveries to the operator.
+
+To replay a retained delivery without contacting the broker, use
+`replay-mes-event --report retained/replay.json retained/mes/mes-…`.
+It reuses the archived mapping and refuses to overwrite the original or replay
+report path. The job service owns idempotency and dispatch.
+
+The loopback Mosquitto contract uses synthetic manufacturing orders and a
+stand-in jobs API. It exercises MQTT delivery, durable per-item outcomes and
+the client wire contract; it does not qualify a plant broker or actual jobs
+service/print output.
+
 ## Run the local contract fixture
 
 ```sh
@@ -119,6 +418,11 @@ corrected records, conflicts and rollback. The fixture's capture status and
 digest are synthetic responses; these tests do not render or contact a printer.
 The first input row maps to the repository's `examples/carton-data.json`
 for use with the service's independent 203 dpi capture test.
+
+Set `VELLUM_TEST_SFTP=1` for the opt-in SFTP case on Linux with OpenSSH and a
+matching `curl`. The test starts its own loopback server with generated keys,
+checks that missing, oversized and wrong-host-key transfers admit nothing,
+and replays the retained CSV after the server stops.
 
 In a checkout that also contains the service's disposable runner, use its
 fixture hook to admit those same records through the real service:

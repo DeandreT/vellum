@@ -1,14 +1,131 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ir::{Content, Expr};
-use serde::Serialize;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ir::{Content, Expr, Stock, Template};
+use serde::{Deserialize, Serialize};
 
-use crate::{Diagnostic, FormatError, Imported, Severity};
+use crate::{Diagnostic, FormatError, ImportOptions, Imported, InputFormat, Severity};
 
 pub(crate) const EXTERNAL_MERGE: &str = "migration_external_merge";
 pub(crate) const REQUIRED_SYMBOL: &str = "migration_required_symbol";
 pub(crate) const COUNTER_STATE: &str = "migration_counter_state";
 pub(crate) const REQUIRED_ARTWORK: &str = "migration_required_artwork";
+pub(crate) const REQUIRED_FONT: &str = "migration_required_font";
+
+/// Exact source families mapped to an available Vellum text style.
+pub type FontMap = BTreeMap<String, FontTarget>;
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontTarget {
+    Monospace,
+}
+
+/// Change stock only when the imported, normalized stock matches `from`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StockMapping {
+    pub from: Stock,
+    pub to: Stock,
+}
+
+/// Mapping data from a local file explicitly provided for this import.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImportMappings {
+    fields: BTreeMap<String, String>,
+    fonts: FontMap,
+    stock: Option<StockMapping>,
+    /// Exact SVG reference strings mapped to standard base64 PNG bytes.
+    assets: BTreeMap<String, String>,
+}
+
+impl ImportMappings {
+    pub fn import(
+        &self,
+        format: InputFormat,
+        bytes: &[u8],
+        options: &ImportOptions,
+        png: Option<(&str, &[u8])>,
+    ) -> Result<Imported, FormatError> {
+        let imported = if self.assets.is_empty() && png.is_none() {
+            crate::import_with_font_map(format, bytes, options, &self.fonts)?
+        } else {
+            if format != InputFormat::Svg || !self.fonts.is_empty() {
+                return Err(FormatError::Migration {
+                    location: "import mapping".into(),
+                    message:
+                        "Embedded PNG mappings require an SVG input; font mappings require gLabels."
+                            .into(),
+                });
+            }
+            if let Some((reference, bytes)) = png {
+                if bytes.len() > crate::MAX_INPUT_BYTES {
+                    return Err(FormatError::InputTooLarge);
+                }
+                if reference.trim().is_empty() || self.assets.contains_key(reference) {
+                    return Err(FormatError::Migration {
+                        location: "PNG map".into(),
+                        message: "Enter the exact SVG image reference once for the selected PNG."
+                            .into(),
+                    });
+                }
+            }
+            let used_png = std::cell::Cell::new(false);
+            let imported = crate::import_svg_with_assets(bytes, &|reference| {
+                if let Some((_, bytes)) = png.filter(|(key, _)| *key == reference) {
+                    used_png.set(true);
+                    return Ok(Some(bytes.to_vec()));
+                }
+                self.assets
+                    .get(reference)
+                    .map(|data| {
+                        STANDARD
+                            .decode(data)
+                            .map_err(|error| FormatError::Migration {
+                                location: "PNG map".into(),
+                                message: format!(
+                                    "Expected base64 PNG bytes for reference {reference:?}: {error}"
+                                ),
+                            })
+                    })
+                    .transpose()
+            })?;
+            imported.require_resolved()?;
+            if let Some((reference, _)) = png.filter(|_| !used_png.get()) {
+                return Err(FormatError::Migration {
+                    location: "PNG map".into(),
+                    message: format!("No linked SVG image uses the reference {reference:?}."),
+                });
+            }
+            imported
+        };
+        self.apply(imported)
+    }
+
+    pub fn import_template(&self, template: Template) -> Result<Imported, FormatError> {
+        if !self.assets.is_empty() || !self.fonts.is_empty() {
+            return Err(FormatError::Migration {
+                location: "import mapping".into(),
+                message: "Font and image mappings require the original source layout.".into(),
+            });
+        }
+        self.apply(Imported {
+            template,
+            diagnostics: Vec::new(),
+        })
+    }
+
+    fn apply(&self, mut imported: Imported) -> Result<Imported, FormatError> {
+        if !self.fields.is_empty() {
+            imported = imported.map_fields(&self.fields)?;
+        }
+        if let Some(stock) = &self.stock {
+            imported = imported.map_stock(stock)?;
+        }
+        Ok(imported)
+    }
+}
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,7 +164,7 @@ impl Imported {
         if let Some(diagnostic) = self.diagnostics.iter().find(|item| {
             matches!(
                 item.code.as_str(),
-                EXTERNAL_MERGE | REQUIRED_SYMBOL | COUNTER_STATE | REQUIRED_ARTWORK
+                EXTERNAL_MERGE | REQUIRED_SYMBOL | COUNTER_STATE | REQUIRED_ARTWORK | REQUIRED_FONT
             )
         }) {
             return Err(FormatError::Migration {
@@ -69,6 +186,50 @@ impl Imported {
             return Err(FormatError::StrictImport);
         }
         Ok(())
+    }
+
+    /// Preserve object coordinates and the rest of the revision when changing stock.
+    pub fn map_stock(mut self, mapping: &StockMapping) -> Result<Self, FormatError> {
+        let stock = self.template.stock;
+        if stock != mapping.from {
+            return Err(FormatError::Migration {
+                location: "stock map".into(),
+                message: "Source stock does not match the map's `from` stock; use the normalized stock from inspect.".into(),
+            });
+        }
+        self.template.stock = mapping.to;
+        self.template.validate()?;
+        let (width, height) = mapping.to.page_size();
+        if let Some(element) = self
+            .template
+            .elements
+            .iter()
+            .find(|element| crate::scene::paint_crosses_page(element, width.mm(), height.mm()))
+        {
+            let location = if element.name.is_empty() {
+                &element.id
+            } else {
+                &element.name
+            };
+            return Err(FormatError::Migration {
+                location: location.clone(),
+                message: "The object would cross the replacement stock edge without repositioning."
+                    .into(),
+            });
+        }
+        let (old_width, old_height) = stock.page_size();
+        self.diagnostics.push(Diagnostic::warning(
+            "migration_stock_mapped",
+            "stock",
+            format!(
+                "Mapped {} × {} mm stock to {} × {} mm without moving or scaling objects.",
+                old_width.mm(),
+                old_height.mm(),
+                width.mm(),
+                height.mm(),
+            ),
+        ));
+        Ok(self)
     }
 
     /// Map source field names to local typed record keys. Never opens a source data connection.
@@ -105,9 +266,17 @@ impl Imported {
             let target = names.get(&source).cloned().unwrap_or(source);
             self.template.variables.insert(target, variable);
         }
+        if let Some(form) = &mut self.template.operator_form {
+            for field in &mut form.fields {
+                if let Some(target) = names.get(&field.variable) {
+                    field.variable.clone_from(target);
+                }
+            }
+        }
         for element in &mut self.template.elements {
-            if let Content::Field { value, .. } | Content::Barcode { value, .. } =
-                &mut element.content
+            if let Content::Field { value, .. }
+            | Content::ShapedText { value, .. }
+            | Content::Barcode { value, .. } = &mut element.content
             {
                 rename_fields(value, names);
             }

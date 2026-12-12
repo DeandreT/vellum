@@ -5,7 +5,7 @@ use ir::{
     TextStyle,
 };
 
-use crate::{Diagnostic, FormatError, OutputFormat};
+use crate::{Diagnostic, FormatError, OutputFormat, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rect {
@@ -39,10 +39,19 @@ impl Rect {
             && self.y < other.y + other.h
             && other.y < self.y + self.h
     }
+
+    fn crosses_page(self, width: f64, height: f64) -> bool {
+        let slack = 0.000_01;
+        self.x < -slack
+            || self.y < -slack
+            || self.x + self.w > width + slack
+            || self.y + self.h > height + slack
+    }
 }
 
 pub(crate) enum Resolved {
     Text(String, TextStyle),
+    ShapedText(typography::Outline),
     Barcode { value: String, modules: Modules },
     Other,
 }
@@ -67,6 +76,16 @@ impl<'a> Scene<'a> {
         format: OutputFormat,
     ) -> Result<Self, FormatError> {
         template.validate()?;
+        Self::from_validated(template, record, format, |_| Ok(()))
+    }
+
+    /// Build a scene from a template already validated by the caller.
+    pub(crate) fn from_validated(
+        template: &'a Template,
+        record: &Record,
+        format: OutputFormat,
+        charge: impl Fn(usize) -> Result<(), FormatError>,
+    ) -> Result<Self, FormatError> {
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
@@ -81,6 +100,7 @@ impl<'a> Scene<'a> {
             height: height.mm(),
         };
         for element in &template.elements {
+            charge(element.id.len().saturating_mul(2).saturating_add(256))?;
             let bind = |expression| {
                 bindings
                     .evaluate(expression)
@@ -90,10 +110,26 @@ impl<'a> Scene<'a> {
                     })
             };
             let resolved = match &element.content {
-                Content::Text { text, style } => Resolved::Text(text.clone(), *style),
-                Content::Field { value, style } => Resolved::Text(bind(value)?, *style),
+                Content::Text { text, style } => {
+                    charge(text.len())?;
+                    Resolved::Text(text.clone(), *style)
+                }
+                Content::Field { value, style } => {
+                    let text = bind(value)?;
+                    charge(text.len())?;
+                    Resolved::Text(text, *style)
+                }
+                Content::ShapedText { value, style } => Resolved::ShapedText(typography::layout(
+                    &bind(value)?,
+                    element,
+                    style,
+                    &template.fonts,
+                    &mut scene.diagnostics,
+                    &charge,
+                )?),
                 Content::Barcode { value, style } => {
                     let value = bind(value)?;
+                    charge(value.len().saturating_mul(32))?;
                     let modules =
                         encode(style.symbology, &value).map_err(|source| FormatError::Barcode {
                             element: element.id.clone(),
@@ -143,9 +179,9 @@ impl<'a> Scene<'a> {
 }
 
 fn outside_page(element: &Element, width: f64, height: f64) -> bool {
-    let Rect { x, y, w, h } = local_bounds(element).on_page(element);
-    let slack = 0.000_01;
-    x < -slack || y < -slack || x + w > width + slack || y + h > height + slack
+    local_bounds(element)
+        .on_page(element)
+        .crosses_page(width, height)
 }
 
 fn local_bounds(el: &Element) -> Rect {
@@ -157,6 +193,14 @@ fn local_bounds(el: &Element) -> Rect {
     }
 }
 
+pub(crate) fn paint_crosses_page(element: &Element, width: f64, height: f64) -> bool {
+    let text = match &element.content {
+        Content::Text { text, style } => Some((text.as_str(), *style)),
+        _ => None,
+    };
+    paint_bounds(element, text).crosses_page(width, height)
+}
+
 pub(crate) struct BarcodeLayout<'a> {
     pub black: Vec<Rect>,
     pub mask: Rect,
@@ -165,34 +209,11 @@ pub(crate) struct BarcodeLayout<'a> {
 
 impl Item<'_> {
     pub fn paint_bounds(&self) -> Rect {
-        let el = self.element;
-        let mut rect = local_bounds(el);
-        let stroke = match &el.content {
-            Content::Line { end, stroke } => {
-                rect.x = end.x.mm().min(0.0);
-                rect.y = end.y.mm().min(0.0);
-                rect.w = end.x.mm().abs();
-                rect.h = end.y.mm().abs();
-                stroke.mm()
-            }
-            Content::Rectangle { style }
-            | Content::Ellipse { style }
-            | Content::Vector { style, .. } => style.stroke.mm(),
-            _ => 0.0,
+        let text = match &self.resolved {
+            Resolved::Text(text, style) => Some((text.as_str(), *style)),
+            _ => None,
         };
-        if let Resolved::Text(text, style) = &self.resolved {
-            for (line, x, baseline) in text_lines(text, *style, el.bounds.width.mm()) {
-                let right = (rect.x + rect.w).max(x + estimate_width(&line, style.size.mm()));
-                rect.x = rect.x.min(x);
-                rect.w = right - rect.x;
-                rect.h = rect.h.max(baseline);
-            }
-        }
-        rect.x -= stroke / 2.0;
-        rect.y -= stroke / 2.0;
-        rect.w += stroke;
-        rect.h += stroke;
-        rect.on_page(el)
+        paint_bounds(self.element, text)
     }
 
     pub fn barcode(&self, dpi: Option<Dpi>) -> Result<BarcodeLayout<'_>, FormatError> {
@@ -207,6 +228,36 @@ impl Item<'_> {
         };
         layout_barcode(&self.element.id, self.element.bounds, *style, modules, dpi)
     }
+}
+
+fn paint_bounds(el: &Element, text: Option<(&str, TextStyle)>) -> Rect {
+    let mut rect = local_bounds(el);
+    let stroke = match &el.content {
+        Content::Line { end, stroke } => {
+            rect.x = end.x.mm().min(0.0);
+            rect.y = end.y.mm().min(0.0);
+            rect.w = end.x.mm().abs();
+            rect.h = end.y.mm().abs();
+            stroke.mm()
+        }
+        Content::Rectangle { style }
+        | Content::Ellipse { style }
+        | Content::Vector { style, .. } => style.stroke.mm(),
+        _ => 0.0,
+    };
+    if let Some((text, style)) = text {
+        for (line, x, baseline) in text_lines(text, style, el.bounds.width.mm()) {
+            let right = (rect.x + rect.w).max(x + estimate_width(&line, style.size.mm()));
+            rect.x = rect.x.min(x);
+            rect.w = right - rect.x;
+            rect.h = rect.h.max(baseline);
+        }
+    }
+    rect.x -= stroke / 2.0;
+    rect.y -= stroke / 2.0;
+    rect.w += stroke;
+    rect.h += stroke;
+    rect.on_page(el)
 }
 
 pub(crate) fn layout_barcode<'a>(
@@ -227,6 +278,9 @@ pub(crate) fn layout_barcode<'a>(
         }
         module = 25.4 * f64::from(dots) / f64::from(dpi.get());
     }
+    if style.symbology == Symbology::UspsIntelligentMail {
+        return layout_intelligent_mail(location, bounds, style, modules, dpi, module);
+    }
     let [qt, qr, qb, ql] = modules.quiet();
     let [top, right, bottom, left] = [qt, qr, qb, ql].map(|n| n as f64 * module);
     let width = modules.width() as f64 * module + left + right;
@@ -243,6 +297,12 @@ pub(crate) fn layout_barcode<'a>(
     } else {
         module
     };
+    let min_bar_height = match style.symbology {
+        Symbology::Gs1DataBarOmnidirectional => 33.0 * module,
+        Symbology::Gs1DataBarLimited => 10.0 * module,
+        Symbology::Gs1DataBarExpanded => 34.0 * module,
+        _ => 0.0,
+    };
     let height = if linear {
         bounds.height.mm()
     } else {
@@ -252,7 +312,10 @@ pub(crate) fn layout_barcode<'a>(
     // Account for up to half a nanometre per module plus the bound itself.
     let longest_axis = (modules.width() + ql + qr).max(modules.height() + qt + qb);
     let slack = (longest_axis as f64 + 1.0) * 0.000_000_5 + f64::EPSILON;
-    if width > bounds.width.mm() + slack || height > bounds.height.mm() + slack || bar_height <= 0.0
+    if width > bounds.width.mm() + slack
+        || height > bounds.height.mm() + slack
+        || bar_height <= 0.0
+        || bar_height + slack < min_bar_height
     {
         return Err(FormatError::render(
             location,
@@ -287,24 +350,14 @@ pub(crate) fn layout_barcode<'a>(
             },
         ]);
     }
-    let caption = if style.human_readable {
-        let value = modules.human_readable();
-        let text_width = estimate_width(value, hri_size);
-        if text_width > bounds.width.mm() {
-            return Err(FormatError::render(
-                location,
-                "barcode caption would exceed its bounds",
-            ));
-        }
-        Some((
-            value,
-            ((width - text_width) / 2.0).max(0.0),
-            height - 0.3,
-            hri_size,
-        ))
-    } else {
-        None
-    };
+    let caption = barcode_caption(
+        location,
+        modules.human_readable(),
+        hri_size,
+        width,
+        height,
+        bounds.width.mm(),
+    )?;
     Ok(BarcodeLayout {
         black,
         mask: Rect {
@@ -315,6 +368,115 @@ pub(crate) fn layout_barcode<'a>(
         },
         caption,
     })
+}
+
+fn layout_intelligent_mail<'a>(
+    location: &str,
+    bounds: Bounds,
+    style: BarcodeStyle,
+    modules: &'a Modules,
+    dpi: Option<Dpi>,
+    bar_width: f64,
+) -> Result<BarcodeLayout<'a>, FormatError> {
+    const PITCH: f64 = 25.4 / 22.0;
+    const FULL: f64 = 3.683;
+    const TRACKER: f64 = 1.27;
+    const EXTENSION: f64 = (FULL - TRACKER) / 2.0;
+    const SIDE_CLEARANCE: f64 = 3.175;
+    const VERTICAL_CLEARANCE: f64 = 0.7112;
+    const BAR_WIDTH: std::ops::RangeInclusive<f64> = 0.381..=0.635;
+    const TRACKER_HEIGHT: std::ops::RangeInclusive<f64> = 0.9906..=1.4478;
+
+    let scale = dpi.map(dot_scale);
+    let nearest = |mm: f64| scale.map_or(mm, |s| (mm * s).round() / s);
+    let clearance = |mm: f64| scale.map_or(mm, |s| (mm * s).ceil() / s);
+    let sides = clearance(SIDE_CLEARANCE);
+    let top = clearance(VERTICAL_CLEARANCE);
+    let edges = [0.0, EXTENSION, EXTENSION + TRACKER, FULL].map(nearest);
+    let shortest_pitch = scale.map_or(PITCH, |s| (PITCH * s).floor() / s);
+    if !BAR_WIDTH.contains(&style.module.mm())
+        || !BAR_WIDTH.contains(&bar_width)
+        || !TRACKER_HEIGHT.contains(&(edges[2] - edges[1]))
+        || shortest_pitch - bar_width < 0.3048
+    {
+        return Err(FormatError::render(
+            location,
+            "Intelligent Mail bar width or spacing is outside the profile at the selected resolution",
+        ));
+    }
+    let caption_size = if style.human_readable { 3.53 } else { 0.0 };
+    let width = 2.0 * sides + nearest(64.0 * PITCH) + bar_width;
+    let height = 2.0 * top + edges[3] + caption_size * 1.3;
+    if width > bounds.width.mm() + 0.000_001 || height > bounds.height.mm() + 0.000_001 {
+        return Err(FormatError::render(
+            location,
+            format!("Intelligent Mail barcode and clearances need {width:.3} × {height:.3} mm"),
+        ));
+    }
+    let mut bands = [(1, 2); 65];
+    for run in modules.dark_runs() {
+        let bar = &mut bands[run.x / 2];
+        match run.y {
+            0 => bar.0 = 0,
+            2 => bar.1 = 3,
+            _ => {}
+        }
+    }
+    // Round absolute positions, avoiding accumulated pitch error over 65 bars.
+    let black = bands
+        .into_iter()
+        .enumerate()
+        .map(|(index, (start, end))| Rect {
+            x: sides + nearest(index as f64 * PITCH),
+            y: top + edges[start],
+            w: bar_width,
+            h: edges[end] - edges[start],
+        })
+        .collect();
+    let caption = barcode_caption(
+        location,
+        modules.human_readable(),
+        caption_size,
+        width,
+        height,
+        bounds.width.mm(),
+    )?;
+    Ok(BarcodeLayout {
+        black,
+        mask: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        },
+        caption,
+    })
+}
+
+fn barcode_caption<'a>(
+    location: &str,
+    value: &'a str,
+    size: f64,
+    width: f64,
+    height: f64,
+    bounds_width: f64,
+) -> Result<Option<(&'a str, f64, f64, f64)>, FormatError> {
+    if size == 0.0 {
+        return Ok(None);
+    }
+    let text_width = estimate_width(value, size);
+    if text_width > bounds_width {
+        return Err(FormatError::render(
+            location,
+            "barcode caption would exceed its bounds",
+        ));
+    }
+    Ok(Some((
+        value,
+        ((width - text_width) / 2.0).max(0.0),
+        height - 0.3,
+        size,
+    )))
 }
 
 pub(crate) fn estimate_width(text: &str, size: f64) -> f64 {

@@ -91,6 +91,8 @@ downloads=/absolute/path/to/downloads
 verifier=/absolute/path/to/reviewed-vellum/scripts/verify-release-asset.sh
 install_parent=${XDG_DATA_HOME:-"$HOME/.local/share"}
 version=1.0.0
+number='(0|[1-9][0-9]*)'
+release_version="^$number\\.$number\\.$number(-rc\\.$number)?$"
 
 init_prefix() {
     local dir
@@ -103,7 +105,7 @@ init_prefix() {
 
 stage_version() (
     version=$1 sha=$2
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+    [[ "$version" =~ $release_version && "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
     : "${prefix:?Initialize the Vellum install prefix first}"
     slot="$prefix/versions/$version"
     test ! -e "$slot" && test ! -L "$slot" || exit 1
@@ -138,7 +140,7 @@ stage_version() (
 )
 
 activate_version() (
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    [[ "$1" =~ $release_version ]] || exit 1
     : "${prefix:?Initialize the Vellum install prefix first}"
     test -f "$prefix/versions/$1/.complete" || exit 1
     stage=$(mktemp -d "$prefix/.activate.XXXXXXXX") || exit 1
@@ -201,3 +203,34 @@ do not mix with the other. Switching never unpacks over an active release.
    input files must retain their original hashes. Re-open the desktop and
    load the web studio with fresh profiles to confirm both old studios still
    launch from the switched prefix.
+
+### Check Linux label and asset compatibility for a candidate
+
+Use a disposable install prefix and stage the verified 1.0.0 and candidate
+archives with the installer above. Give the check an activation wrapper
+that loads the reviewed installer functions (including `release_version`),
+sets `prefix=$1`, and calls `activate_version "$2"`. Use a private scratch
+directory outside the install prefix:
+
+```bash
+python3 scripts/check-linux-label-upgrade.py --prefix "$prefix" \
+    --activate /absolute/path/to/activate-wrapper \
+    --baseline-slot 1.0.0 --candidate-slot 2.0.0-rc.1 \
+    --candidate-version 2.0.0-rc.1 --scratch /absolute/path/to/private-scratch \
+    --font qualification/f03/fonts/VellumF03Latin.ttf
+```
+
+To check interrupted staging with existing labels, stage only 1.0.0 first.
+Add `--interrupt-stage` and `--retry-stage` with executable wrapper paths.
+Both receive `PREFIX SLOT`. The first must stop staging after native
+extraction but before publication, verify the interruption and return zero.
+The second calls `stage_version` with the pinned candidate commit. Between
+them the check requires failed candidate activation, unchanged files and a
+working 1.0.0 export. Without these wrappers the receipt skips this step.
+
+The check uses the installed CLIs to reopen, repackage and export editable
+labels with artwork and a portable font. It verifies the original files'
+hashes, expects 1.0.0 to refuse the schema-2 files, and leaves the prefix
+on 1.0.0. Keep the JSON receipt alongside archive verification and
+interrupted-staging evidence. The check does not verify signatures, send
+print jobs or exercise application state outside these files.

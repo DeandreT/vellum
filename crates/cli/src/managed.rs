@@ -1,5 +1,8 @@
 mod agent;
+mod ipp;
 mod journal;
+mod ledger;
+mod queue;
 mod routes;
 
 use std::{collections::BTreeMap, io, path::PathBuf};
@@ -11,10 +14,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use self::journal::{Event, Journal, Scope};
+use self::ledger::check_payload_size;
 use self::routes::{Destination, Profile};
 use crate::{Result, json_file, stdout};
 
 pub(crate) use agent::Agent;
+pub(crate) use queue::Queue;
 
 type Routes = BTreeMap<String, Profile>;
 
@@ -27,6 +32,9 @@ pub(crate) struct LocalPrint {
     routes: Option<PathBuf>,
     #[arg(long, requires = "route")]
     journal: Option<PathBuf>,
+    /// Require an already prepared journal and its capture ledger.
+    #[arg(long, requires = "route")]
+    prepared: bool,
     /// Stable logical ID. Repeating it returns the journal record without submitting again.
     #[arg(long, requires = "route")]
     job_id: Option<String>,
@@ -45,7 +53,10 @@ impl LocalPrint {
             )
             .into());
         }
-        let mut journal = Journal::local(path)?;
+        if self.prepared {
+            check_payload_size(compiled.bytes.len())?;
+        }
+        let mut journal = Journal::local(path, self.prepared)?;
         let payload = Payload::from(compiled);
         if let Some(entry) = journal.entries.get(job_id) {
             if &entry.route != route || entry.payload != payload {
@@ -61,6 +72,12 @@ impl LocalPrint {
         }
         journal.finish_interrupted(job_id)?;
         let entry = journal.entry(job_id)?;
+        if let Some(Outcome::Submitted {
+            evidence: Evidence::CaptureLedger { .. },
+        }) = entry.outcome
+        {
+            journal.capture(entry)?;
+        }
         stdout(entry)?;
         match entry.outcome {
             Some(Outcome::Submitted { .. }) => Ok(()),
@@ -97,7 +114,16 @@ fn submit(
     compiled: &Compiled,
 ) -> Result<()> {
     profile.check(compiled)?;
+    if matches!(profile.destination, Destination::CaptureLedger) {
+        journal.pair()?;
+        check_payload_size(compiled.bytes.len())?;
+    }
+    if journal.prepared.is_some() && matches!(profile.destination, Destination::CaptureFile { .. })
+    {
+        return Err(io::Error::other("prepared capture must use capture_ledger").into());
+    }
     let job = spooler::PrintJob::new(compiled)?;
+    journal.preflight_handoff()?;
     journal.append(Event::Started {
         job_id: job_id.to_owned(),
         route: route.to_owned(),
@@ -106,11 +132,15 @@ fn submit(
         attempt_id,
     })?;
     let entry = journal.entry(job_id)?;
-    let outcome = profile.destination.submit(entry, compiled, &job);
-    journal.append(Event::Finished {
-        job_id: job_id.to_owned(),
-        outcome,
-    })
+    let outcome = if matches!(entry.destination, Destination::CaptureLedger) {
+        journal.capture_outcome(entry, &compiled.bytes)?
+    } else {
+        if journal.prepared.is_some() {
+            journal.append_prepared(entry, &[])?;
+        }
+        profile.destination.submit(entry, compiled, &job)
+    };
+    journal.finish(job_id, outcome)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -154,9 +184,19 @@ enum Outcome {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Evidence {
-    CaptureFile { path: PathBuf },
+    CaptureFile {
+        path: PathBuf,
+    },
+    CaptureLedger {
+        ledger_id: Uuid,
+        offset: u64,
+    },
     LocalStream,
-    QueueAccepted { spool_id: String },
+    QueueAccepted {
+        spool_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission_id: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -172,4 +212,47 @@ enum Disposition {
     ConfirmedOutput,
     ConfirmedNoOutput,
     Unresolved,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn oversized_local_prepared_print_leaves_both_files_untouched() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let journal = directory.path().join("journal.jsonl");
+        let ledger = directory.path().join("capture.bin");
+        let routes = directory.path().join("routes.json");
+        fs::write(&journal, [])?;
+        fs::write(&ledger, [])?;
+        fs::write(
+            &routes,
+            r#"{"capture":{"format":"zpl","destination":{"type":"capture_ledger"}}}"#,
+        )?;
+        drop(Journal::prepare(&journal, &ledger, Scope::Local)?);
+        let history = fs::read(&journal)?;
+        let ledger_header = fs::read(&ledger)?;
+        let bytes = vec![b'A'; formats::MAX_INPUT_BYTES + 1];
+        let compiled = Compiled {
+            format: OutputFormat::Zpl,
+            sha256: Sha256Digest::of(&bytes),
+            bytes,
+            diagnostics: Vec::new(),
+        };
+        let print = LocalPrint {
+            route: Some("capture".into()),
+            routes: Some(routes),
+            journal: Some(journal.clone()),
+            prepared: true,
+            job_id: Some("oversized".into()),
+        };
+        let error = print.submit(&compiled).unwrap_err();
+        assert!(error.to_string().contains("at most 64 MiB"));
+        assert_eq!(fs::read(journal)?, history);
+        assert_eq!(fs::read(ledger)?, ledger_header);
+        Ok(())
+    }
 }

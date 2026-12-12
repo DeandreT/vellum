@@ -5,8 +5,10 @@ mod migration;
 mod pdf;
 mod raster;
 mod scene;
+mod sheet;
 mod svg;
 mod thermal;
+mod typography;
 mod vendor;
 
 use std::{collections::BTreeMap, path::Path};
@@ -15,7 +17,14 @@ use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use migration::{MigrationOrigin, MigrationReport};
+pub use migration::{
+    FontMap, FontTarget, ImportMappings, MigrationOrigin, MigrationReport, StockMapping,
+};
+pub use sheet::{SheetSelection, compile_sheet_pdf};
+pub use thermal::{
+    LineResident, Provisioning, ResidentDialect, ResidentFont, ResidentInventory, ThermalOutput,
+    ThermalProfile, ZplFinishing, ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
+};
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -86,6 +95,7 @@ impl OutputFormat {
 pub enum Severity {
     Warning,
     Unsupported,
+    Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +133,10 @@ impl Diagnostic {
 
     fn warning(code: &str, location: impl ToString, message: impl ToString) -> Self {
         Self::new(Severity::Warning, code, location, message)
+    }
+
+    fn info(code: &str, location: impl ToString, message: impl ToString) -> Self {
+        Self::new(Severity::Info, code, location, message)
     }
 }
 
@@ -233,11 +247,27 @@ pub fn import(
     bytes: &[u8],
     options: &ImportOptions,
 ) -> Result<Imported, FormatError> {
+    import_with_font_map(format, bytes, options, &FontMap::new())
+}
+
+/// Import an editable layout with explicit source font substitutions.
+pub fn import_with_font_map(
+    format: InputFormat,
+    bytes: &[u8],
+    options: &ImportOptions,
+    fonts: &FontMap,
+) -> Result<Imported, FormatError> {
     if format == InputFormat::Btw {
         return Err(FormatError::BarTenderBinary);
     }
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(FormatError::InputTooLarge);
+    }
+    if !fonts.is_empty() && format != InputFormat::Glabels {
+        return Err(FormatError::Migration {
+            location: "font map".into(),
+            message: "Explicit font mapping is currently supported for gLabels layouts.".into(),
+        });
     }
     let imported = match format {
         InputFormat::Vellum => Imported {
@@ -254,7 +284,7 @@ pub fn import(
         InputFormat::Dymo
         | InputFormat::Brother
         | InputFormat::Glabels
-        | InputFormat::Nicelabel => vendor::import(format, bytes, options)?,
+        | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
         InputFormat::Btw => return Err(FormatError::BarTenderBinary),
     };
     imported.template.validate()?;
@@ -330,3 +360,5 @@ pub fn compile(
         diagnostics: scene.diagnostics,
     })
 }
+
+pub use typography::validate_font;

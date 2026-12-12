@@ -124,6 +124,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyd"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43ce7c4f766c5c15506dbdcefccb4796e01a5594dcce70843d99d68090f38cfe"
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,12 +578,15 @@ dependencies = [
 name = "barcode"
 version = "1.0.0"
 dependencies = [
+ "anyd",
  "barcoders",
  "datamatrix",
  "expr",
  "ir",
+ "percent-encoding",
  "qrcodegen",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
@@ -1012,8 +1021,10 @@ name = "cli"
 version = "1.0.0"
 dependencies = [
  "clap",
+ "expr",
  "formats",
  "ir",
+ "release-policy",
  "serde",
  "serde_json",
  "spooler",
@@ -2174,11 +2185,16 @@ dependencies = [
  "lopdf",
  "png 0.18.1",
  "roxmltree 0.21.2",
+ "rustybuzz 0.20.1",
  "serde",
  "serde_json",
  "svgtypes 0.16.2",
  "thiserror 2.0.21",
  "tiny-skia",
+ "ttf-parser 0.25.1",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-segmentation",
  "zip",
 ]
 
@@ -3240,6 +3256,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 name = "ir"
 version = "1.0.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "sha2 0.10.9",

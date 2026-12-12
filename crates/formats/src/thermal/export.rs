@@ -14,11 +14,28 @@ pub(crate) fn compile(
     format: OutputFormat,
     dpi: Dpi,
 ) -> Result<Vec<u8>, FormatError> {
+    compile_with(scene, format, dpi, Policy::Auto, "")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Policy {
+    Auto,
+    Native,
+    Raster,
+}
+
+pub(super) fn compile_with(
+    scene: &mut Scene<'_>,
+    format: OutputFormat,
+    dpi: Dpi,
+    policy: Policy,
+    zpl_media: &str,
+) -> Result<Vec<u8>, FormatError> {
     let (width, height) = raster::dimensions(scene.width, scene.height, dpi)?;
     let scale = dot_scale(dpi);
     let gap = scene.template.stock.gap.dots(dpi);
     let mut output = match format {
-        OutputFormat::Zpl => format!("^XA\n^PW{width}^LL{height}^LH0,0^CI28\n"),
+        OutputFormat::Zpl => format!("^XA\n{zpl_media}^PW{width}^LL{height}^LH0,0^CI28\n"),
         OutputFormat::Epl => format!("N\r\nq{width}\r\nQ{height},{gap}\r\n"),
         OutputFormat::Tspl => format!(
             "SIZE {} mm,{} mm\r\nGAP {} mm,0 mm\r\nDIRECTION 0,0\r\nCLS\r\n",
@@ -43,7 +60,7 @@ pub(crate) fn compile(
     let mut fallback = Vec::new();
     let mut painted: Vec<Rect> = Vec::new();
     let mut device_fonts = false;
-    for item in &scene.items {
+    for item in scene.items.iter().filter(|_| policy != Policy::Raster) {
         let layout = matches!(item.resolved, Resolved::Barcode { .. })
             .then(|| item.barcode(Some(dpi)))
             .transpose()?;
@@ -64,18 +81,44 @@ pub(crate) fn compile(
             None => fallback.push((&item.element.id, "Rendered the page as a monochrome printer graphic to preserve unsupported native geometry, styling or data.")),
         }
     }
-    if fallback.is_empty() {
+    if policy == Policy::Native
+        && let Some((id, reason)) = fallback.first()
+    {
+        return Err(FormatError::render(
+            id,
+            format!("native-only thermal profile cannot render this element: {reason}"),
+        ));
+    }
+    if fallback.is_empty() && policy != Policy::Raster {
         output.extend(native.into_bytes());
         if device_fonts {
             scene.diagnostics.push(Diagnostic::warning("device_font", "label", "Native text uses printer-resident fonts; font metrics may differ from vector or raster exports."));
         }
     } else {
+        if policy == Policy::Raster {
+            scene.diagnostics.push(Diagnostic::warning(
+                "thermal_raster",
+                "label",
+                "Rendered the page as a printer graphic as declared by the thermal profile.",
+            ));
+        }
         scene.diagnostics.extend(
             fallback
                 .into_iter()
                 .map(|(id, message)| Diagnostic::warning("thermal_raster", id, message)),
         );
         let canvas = raster::render(scene, dpi)?;
+        if policy == Policy::Raster
+            && let Some(glyph) = scene
+                .diagnostics
+                .iter()
+                .find(|item| item.code == "raster_glyph")
+        {
+            return Err(FormatError::render(
+                &glyph.location,
+                "declared raster profile cannot render a required glyph",
+            ));
+        }
         write_graphic(&mut output, format, &canvas);
     }
     let trailer = match format {
@@ -96,7 +139,7 @@ pub(crate) fn compile(
     Ok(output)
 }
 
-fn emit_native(
+pub(super) fn emit_native(
     item: &Item<'_>,
     format: OutputFormat,
     dpi: Dpi,
@@ -162,6 +205,7 @@ fn emit_native(
                 _ => return Ok(None),
             };
         }
+        Resolved::ShapedText(..) => return Ok(None),
         Resolved::Barcode { value, .. } => {
             let (Content::Barcode { style, .. }, Some(layout)) = (&el.content, barcode_layout)
             else {
@@ -242,7 +286,19 @@ fn emit_native(
                 }
             }
             if layout.caption.is_some()
-                || matches!(style.symbology, Symbology::Qr | Symbology::DataMatrix)
+                || matches!(
+                    style.symbology,
+                    Symbology::Qr
+                        | Symbology::Gs1DigitalLinkQr
+                        | Symbology::DataMatrix
+                        | Symbology::Gs1DataMatrix
+                        | Symbology::Pdf417
+                        | Symbology::Gs1DataBarOmnidirectional
+                        | Symbology::Gs1DataBarLimited
+                        | Symbology::Gs1DataBarExpanded
+                        | Symbology::Gs1DataBarOmniCompositeA
+                        | Symbology::UspsIntelligentMail
+                )
             {
                 return Ok(None);
             }
@@ -423,7 +479,7 @@ fn bitmap_font(size: i32) -> (i32, i32) {
     best
 }
 
-fn zpl_data(data: &str) -> String {
+pub(super) fn zpl_data(data: &str) -> String {
     let mut result = String::new();
     for b in data.bytes() {
         if !matches!(b, b'^' | b'~' | b'_') && (b' '..=b'~').contains(&b) {

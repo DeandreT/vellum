@@ -1,9 +1,12 @@
 //! Toolkit-independent studio actions, output choices and draft preview state.
 
+mod typography;
+
 use std::{collections::BTreeMap, path::Path};
 
 use formats::{
-    CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
+    CompileOptions, Compiled, Diagnostic, FormatError, ImportMappings, ImportOptions, InputFormat,
+    OutputFormat,
 };
 use ir::{
     Content, Dpi, Element, Expr, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
@@ -14,6 +17,8 @@ use thiserror::Error;
 use crate::{EditError, Editor, Guide, Snap};
 
 mod authoring;
+pub mod sheet;
+
 pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length, variable_type_title};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -167,6 +172,13 @@ pub enum Property {
     BarcodeValue,
     Binding,
     TextSize,
+    ShapedLiteral,
+    ShapedSize,
+    ShapedFont,
+    ShapedFallback,
+    ShapedDirection,
+    ShapedOverflow,
+    ShapedAlignment,
     Module,
     Expression,
 }
@@ -184,6 +196,13 @@ impl Property {
             Self::BarcodeValue => "Barcode value",
             Self::Binding => "Source field",
             Self::TextSize => "Font size (mm)",
+            Self::ShapedLiteral => "Text",
+            Self::ShapedSize => "Font size (mm)",
+            Self::ShapedFont => "Primary font (name or SHA-256)",
+            Self::ShapedFallback => "Fallback fonts (comma-separated)",
+            Self::ShapedDirection => "Direction (auto, ltr, rtl)",
+            Self::ShapedOverflow => "Overflow (error, shrink)",
+            Self::ShapedAlignment => "Alignment (left, center, right)",
             Self::Module => "Module (mm)",
             Self::Expression => "Binding expression (JSON)",
         }
@@ -217,6 +236,8 @@ pub enum StudioError {
     Format(#[from] FormatError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Invalid import mapping JSON: {0}")]
+    MappingJson(serde_json::Error),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,17 +422,47 @@ impl Studio {
         tokens: &str,
         fallback: Option<Vec<u8>>,
     ) -> Result<(), StudioError> {
+        self.import_with_mappings(name, bytes, tokens, fallback, None, None)
+    }
+
+    pub fn import_with_mappings(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        tokens: &str,
+        fallback: Option<Vec<u8>>,
+        mapping_json: Option<&[u8]>,
+        png: Option<(&str, &[u8])>,
+    ) -> Result<(), StudioError> {
         let path = Path::new(name);
-        if bytes.len() > formats::MAX_INPUT_BYTES {
+        if bytes.len() > formats::MAX_INPUT_BYTES
+            || mapping_json.is_some_and(|mapping| mapping.len() > formats::MAX_INPUT_BYTES)
+        {
             return Err(FormatError::InputTooLarge.into());
         }
+        let mappings: ImportMappings = mapping_json
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(StudioError::MappingJson)?
+            .unwrap_or_default();
         let package = path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("vpack"));
         let next = if package {
             let package: RevisionPackage = serde_json::from_slice(bytes)?;
-            Editor::new(package.verify()?)?
+            if png.is_some() {
+                return Err(StudioError::Input {
+                    field: "A linked PNG".into(),
+                    expected: "the original SVG layout",
+                });
+            }
+            let template = package.verify()?;
+            if mapping_json.is_some() {
+                Editor::from_import(mappings.import_template(template)?)?
+            } else {
+                Editor::new(template)?
+            }
         } else {
             let format = InputFormat::from_path(path)?;
             if format == InputFormat::Btw {
@@ -423,7 +474,7 @@ impl Studio {
                 nicelabel_fallback: fallback,
                 ..Default::default()
             };
-            Editor::from_import(formats::import(format, bytes, &options)?)?
+            Editor::from_import(mappings.import(format, bytes, &options, png)?)?
         };
         let name = path
             .file_name()
@@ -532,6 +583,9 @@ impl Studio {
             (Property::Rotation, el.rotation.degrees().to_string()),
         ];
         match &el.content {
+            Content::ShapedText { value, style } => {
+                typography::properties(self.editor.template(), &mut properties, value, style);
+            }
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
                 properties.push((Property::TextSize, style.size.mm().to_string()));
@@ -603,6 +657,18 @@ impl Studio {
                     _ => return Err(invalid("0, 90, 180 or 270 degrees")),
                 }
             }
+            Property::ShapedLiteral
+            | Property::ShapedSize
+            | Property::ShapedFont
+            | Property::ShapedFallback
+            | Property::ShapedDirection
+            | Property::ShapedOverflow
+            | Property::ShapedAlignment => typography::edit(
+                self.editor.template(),
+                &mut selected.content,
+                property,
+                text,
+            )?,
             Property::Text => match &mut selected.content {
                 Content::Text { text: content, .. } => *content = text.into(),
                 _ => return Err(invalid("a literal text element")),
@@ -762,6 +828,15 @@ impl Studio {
             let template = draft.as_ref().unwrap_or_else(|| self.editor.template());
             match formats::compile(template, self.editor.preview_record(), format, options) {
                 Ok(output) => {
+                    for code in ["font_unavailable", "text_shrunk", "font_substitution"] {
+                        issues.extend(
+                            output
+                                .diagnostics
+                                .iter()
+                                .filter(|d| d.code == code)
+                                .map(|d| format!("{}: {}", d.location, d.message)),
+                        );
+                    }
                     return Ok(Preview {
                         bytes: output.bytes,
                         issues,

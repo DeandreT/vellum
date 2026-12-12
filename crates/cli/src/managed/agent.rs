@@ -1,6 +1,12 @@
 mod http;
+mod rfid;
 
-use std::{io, path::PathBuf, thread, time::Duration};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    thread,
+    time::Duration,
+};
 
 use clap::{Args, Subcommand};
 use formats::{Compiled, MAX_INPUT_BYTES, OutputFormat};
@@ -24,8 +30,18 @@ enum Action {
     Init {
         #[arg(long)]
         journal: PathBuf,
+        /// Prepare this existing empty journal and capture ledger in place.
+        #[arg(long)]
+        prepared_ledger: Option<PathBuf>,
         #[command(flatten)]
         connection: Connection,
+    },
+    /// Pair existing empty files for durable local printing.
+    PrepareLocal {
+        #[arg(long)]
+        journal: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
     },
     /// Claim, locally submit, and acknowledge authorized print jobs.
     Run {
@@ -51,6 +67,13 @@ enum Action {
         #[arg(long)]
         job_id: Option<String>,
     },
+    /// Export exact bytes for a committed capture-ledger job to stdout.
+    ExportCapture {
+        #[arg(long)]
+        journal: PathBuf,
+        #[arg(long)]
+        job_id: String,
+    },
     /// Record the operator's finding on an uncertain local handoff. Does not print.
     Reconcile {
         #[arg(long)]
@@ -62,6 +85,8 @@ enum Action {
         #[arg(long)]
         note: String,
     },
+    /// Compare independent RFID observations offline. Does not submit or edit a journal.
+    ReconcileRfid(rfid::Reconcile),
 }
 
 #[derive(Args)]
@@ -117,6 +142,7 @@ impl Agent {
         match self.command {
             Action::Init {
                 journal,
+                prepared_ledger,
                 connection,
             } => {
                 Journal::require_writable_platform()?;
@@ -124,7 +150,15 @@ impl Agent {
                 if !unresolved(&client)?.is_empty() {
                     return Err(io::Error::other("enrollment has unresolved grants; recover the original journal or reconcile them in the service").into());
                 }
-                Journal::create(&journal, connection.scope())?;
+                if let Some(ledger) = prepared_ledger {
+                    Journal::prepare(&journal, &ledger, connection.scope())?;
+                } else {
+                    Journal::create(&journal, connection.scope())?;
+                }
+                stdout(&serde_json::json!({ "initialized": journal }))
+            }
+            Action::PrepareLocal { journal, ledger } => {
+                Journal::prepare(&journal, &ledger, Scope::Local)?;
                 stdout(&serde_json::json!({ "initialized": journal }))
             }
             Action::Run {
@@ -158,6 +192,11 @@ impl Agent {
                     None => stdout(&journal.entries.values().collect::<Vec<_>>()),
                 }
             }
+            Action::ExportCapture { journal, job_id } => {
+                let journal = Journal::read(&journal)?;
+                let bytes = journal.capture(journal.entry(&job_id)?)?;
+                Ok(io::stdout().lock().write_all(&bytes)?)
+            }
             Action::Reconcile {
                 journal,
                 job_id,
@@ -179,6 +218,7 @@ impl Agent {
                 })?;
                 stdout(journal.entry(&job_id)?)
             }
+            Action::ReconcileRfid(args) => args.run(),
         }
     }
 }
@@ -201,12 +241,12 @@ fn step(
     let mut journal = Journal::open(path)?;
     journal.require_scope(scope)?;
     if let Some(job_id) = journal.active_job.clone() {
-        journal.finish_interrupted(&job_id)?;
-        acknowledge(&mut journal, client, job_id)?;
+        recover(&mut journal, client, job_id)?;
         return Ok(true);
     }
 
     let routes: Routes = json_file(routes_path)?;
+    journal.preflight_handoff()?;
     let claim_key = match journal.claim_key {
         Some(key) => key,
         None => {
@@ -264,6 +304,29 @@ fn step(
     Ok(true)
 }
 
+#[cfg(test)]
+pub(super) fn loopback_receipt(journal: &mut Journal, port: u16) -> Result<()> {
+    let mut token = tempfile::NamedTempFile::new()?;
+    token.write_all(b"synthetic-restart")?;
+    let connection = Connection {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        agent_id: "restart-test".into(),
+        token_file: token.path().to_owned(),
+        cert: None,
+        key: None,
+        curl_path: None,
+        allow_insecure_loopback: true,
+    };
+    journal.require_scope(&connection.scope())?;
+    let job = journal.active_job.clone().expect("pending test attempt");
+    recover(journal, &Client::new(&connection)?, job)
+}
+
+fn recover(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Result<()> {
+    journal.finish_interrupted(&job_id)?;
+    acknowledge(journal, client, job_id)
+}
+
 fn acknowledge(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Result<()> {
     let entry = journal.entry(&job_id)?;
     let attempt = entry
@@ -273,6 +336,12 @@ fn acknowledge(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Re
         Some(Outcome::Submitted {
             evidence: Evidence::CaptureFile { .. },
         }) => ReceiptOutcome::Captured,
+        Some(Outcome::Submitted {
+            evidence: Evidence::CaptureLedger { .. },
+        }) => {
+            journal.capture(entry)?;
+            ReceiptOutcome::Captured
+        }
         Some(Outcome::Submitted { .. }) => ReceiptOutcome::Accepted,
         _ => ReceiptOutcome::Uncertain,
     };

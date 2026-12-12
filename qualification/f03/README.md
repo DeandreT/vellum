@@ -79,6 +79,34 @@ Thermal graphics align each underline to printer dots after shrink and rotation.
 If the stroke is below half a dot, cannot fit the box, is obscured or uses
 reverse printing, export refuses it. Increase the size or DPI for small text.
 
+## Cycle translations without changing the label layout
+
+Open the F03 typography package in Studio. Add a Lookup table variable
+`translations` and Text variables `language` and `item_id`. Before loading
+preview data, set the draft defaults to `en` and `000042` respectively. On the
+`rtl` layer set the size to 3.5 mm, keep direction `auto`, set overflow to
+`error`, and order the fallbacks Latin, Han, Arabic. Edit **Binding expression**
+to look up only the heading; the identifier still comes from `item_id`:
+
+```json
+{"kind":"concat","value":[{"kind":"lookup","value":{"table":"translations","key":{"kind":"field","value":"language"},"column":"heading","column_type":"text"}},{"kind":"literal","value":" "},{"kind":"field","value":"item_id"},{"kind":"literal","value":" — A12"}]}
+```
+
+For the printable check, add a Code 128 bound to `item_id` in the lower strip:
+x = 8, y = 38.5, width = 35, height = 4 mm, with a 0.254 mm module at 300 DPI.
+Load [translations.json](translations.json) as preview data and change
+`language` to `zh`, then `ar`. The translated heading changes, while the
+barcode, identifier, other text regions, and reference marks stay fixed.
+`de` has no row and blocks export; `long` reports overflow and exports only
+if the author changes the policy to `shrink`.
+
+Save the label or revision, move it to a different directory, reopen it, and
+load the same external table. Preview language edits do not change the saved
+`en` default. Switch to `ar` and back to `en` to reproduce the original
+exports. For CLI compilation, pass the same typed record with `--data`; include
+`"language": {"type": "text", "value": "ar"}` at the top level to select Arabic.
+The catalog stays external, and the fonts travel with the revision.
+
 ## Test font provenance
 
 The renamed fixture subsets are licensed under [SIL OFL 1.1](fonts/OFL-1.1.txt).
@@ -94,7 +122,9 @@ label or package containing the font files.
 | `VellumF03Arabic.ttf` | Noto Sans Arabic 2.013; Copyright 2022 The Noto Project Authors ([Arabic](https://github.com/notofonts/arabic)) | `5fdd2601f05a2011a52d1c2ab8573d4abf8ca7dcfb2f831afe9156f120a2687a` |
 | `VellumF03Han.otf` | Noto Sans CJK SC 2.004; © 2014–2021 Adobe ([Noto CJK](https://github.com/notofonts/noto-cjk/tree/Sans2.004)) | `8cab1c60208c76f3ee91916b9ea7eae3b69f85a299abd88881a9b68b8c3864e5` |
 
-`subset-fonts.py --bold NotoSans-Bold.ttf` regenerates the emphasis face.
+`subset-fonts.py --bold NotoSans-Bold.ttf` regenerates the emphasis face
+from Arch's `noto-fonts` 1:2026.11.01-1 (source SHA-256
+`1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913`).
 `subset-fonts.py` records and checks the source-file digests. Its three original inputs
 are `NotoSans-Regular.ttf` and `NotoSansArabic-Regular.ttf` from Arch's
 `noto-fonts` 1:2026.11.01-1, and `NotoSansCJK-Regular.ttc` from `noto-fonts-cjk`

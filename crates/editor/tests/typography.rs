@@ -1,12 +1,16 @@
-use editor::studio::{Output, Property, Sample, Studio};
+use editor::studio::{InsertKind, Output, Property, Sample, Studio};
 use formats::OutputFormat;
-use ir::{Content, Dpi, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TypographyStyle};
+use ir::{
+    Content, Dpi, EmbeddedFont, Sha256Digest, TextDirection, TextOverflow, TypographyStyle,
+    ValueType,
+};
 use ir::{FormField, OperatorForm, RevisionPackage};
 
 const SEED: &[u8] = include_bytes!("../../../qualification/f03/typography-seed.vellum");
 const LATIN: &[u8] = include_bytes!("../../../qualification/f03/fonts/VellumF03Latin.ttf");
 const HAN: &[u8] = include_bytes!("../../../qualification/f03/fonts/VellumF03Han.otf");
 const ARABIC: &[u8] = include_bytes!("../../../qualification/f03/fonts/VellumF03Arabic.ttf");
+const TRANSLATIONS: &[u8] = include_bytes!("../../../qualification/f03/translations.json");
 const MISSING: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
@@ -115,8 +119,7 @@ fn presentation_requires_a_portable_face_chain_and_preserves_the_shaped_layer() 
     }
 }
 
-#[test]
-fn studio_selects_retained_faces_reports_substitution_and_reopens_print_geometry() {
+fn f03_template() -> ir::Template {
     let mut template = ir::Template::from_json(SEED).unwrap();
     template.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;
     for (name, bytes) in [("Latin", LATIN), ("Han", HAN), ("Arabic", ARABIC)] {
@@ -145,7 +148,12 @@ fn studio_selects_retained_faces_reports_substitution_and_reopens_print_geometry
         vec![latin, arabic],
         TextOverflow::Shrink,
     );
+    template
+}
 
+#[test]
+fn studio_selects_retained_faces_reports_substitution_and_reopens_print_geometry() {
+    let template = f03_template();
     let mut studio = Studio::new(Sample::Carton).unwrap();
     studio
         .import("f03.vellum", &template.canonical_json().unwrap(), "", None)
@@ -289,6 +297,167 @@ fn studio_swaps_shaped_form_bindings_and_reopens_the_same_render() {
     assert_eq!(form.fields[0].variable, "han");
     assert_eq!(form.fields[1].variable, "latin");
     assert_eq!(reopened.render(OutputFormat::Svg).unwrap().bytes, expected);
+}
+
+const HEADING: &str = r#"{"kind":"concat","value":[{"kind":"lookup","value":{"table":"translations","key":{"kind":"field","value":"language"},"column":"heading","column_type":"text"}},{"kind":"literal","value":" "},{"kind":"field","value":"item_id"},{"kind":"literal","value":" — A12"}]}"#;
+
+fn translation_studio() -> Studio {
+    let mut studio = Studio::new(Sample::Carton).unwrap();
+    studio
+        .import(
+            "f03.vellum",
+            &f03_template().canonical_json().unwrap(),
+            "",
+            None,
+        )
+        .unwrap();
+    studio.dpi = Dpi::try_from(300).unwrap();
+    studio
+        .add_variable("translations", ValueType::LookupTable)
+        .unwrap();
+    for (name, value) in [("language", "en"), ("item_id", "000042")] {
+        studio.add_variable(name, ValueType::Text).unwrap();
+        studio.set_variable(name, value).unwrap();
+    }
+    studio.insert(InsertKind::Barcode).unwrap();
+    studio.editor.select(["barcode"]).unwrap();
+    for (property, value) in [
+        (Property::X, "8"),
+        (Property::Y, "38.5"),
+        (Property::Width, "35"),
+        (Property::Height, "4"),
+        (Property::Module, "0.254"),
+        (Property::Binding, "item_id"),
+    ] {
+        studio.set_property(property, value).unwrap();
+    }
+    studio.editor.select(["rtl"]).unwrap();
+    for (property, value) in [
+        (Property::ShapedSize, "3.5"),
+        (Property::ShapedFallback, "Latin, Han, Arabic"),
+        (Property::ShapedOverflow, "error"),
+    ] {
+        studio.set_property(property, value).unwrap();
+    }
+    let original = studio.selected().unwrap().clone();
+    assert!(
+        studio
+            .properties()
+            .iter()
+            .any(|(key, _)| *key == Property::Expression)
+    );
+    studio.set_property(Property::Expression, HEADING).unwrap();
+    let mut expected = original;
+    let Content::ShapedText { value, .. } = &mut expected.content else {
+        panic!("expected shaped F03 text");
+    };
+    *value = serde_json::from_str(HEADING).unwrap();
+    assert_eq!(studio.selected(), Some(&expected));
+    studio
+}
+
+#[test]
+fn studio_cycles_f03_translations_through_saved_bindings_and_normal_exports() {
+    let mut studio = translation_studio();
+    studio.load_preview_data(TRANSLATIONS).unwrap();
+    let english = svg(&studio);
+    let english_pdf = studio.render(OutputFormat::Pdf).unwrap();
+    assert_eq!(
+        studio.editor.preview_value("rtl").unwrap().as_deref(),
+        Some("Café 000042 — A12")
+    );
+    let mut previous = english.clone();
+    for (language, text, font) in [("zh", "箱", HAN), ("ar", "رقم", ARABIC)] {
+        studio.set_variable("language", language).unwrap();
+        assert_eq!(
+            studio.editor.preview_value("rtl").unwrap(),
+            Some(format!("{text} 000042 — A12"))
+        );
+        assert_eq!(
+            studio.editor.preview_value("barcode").unwrap().as_deref(),
+            Some("000042")
+        );
+        let rendered = studio.render(OutputFormat::Svg).unwrap();
+        assert!(rendered.diagnostics.iter().any(|d| d.location == "rtl"
+            && d.code == "font_substitution"
+            && d.message.contains(Sha256Digest::of(font).as_str())));
+        let rendered = String::from_utf8(rendered.bytes).unwrap();
+        assert_ne!(layer(&rendered, "rtl"), layer(&previous, "rtl"));
+        for id in ["latin", "han", "left-mark", "right-mark", "barcode"] {
+            assert_eq!(layer(&rendered, id), layer(&english, id), "{id}");
+        }
+        previous = rendered;
+    }
+    assert_ne!(
+        studio.render(OutputFormat::Pdf).unwrap().bytes,
+        english_pdf.bytes
+    );
+    let arabic_zpl = studio.render(OutputFormat::Zpl).unwrap().bytes;
+
+    studio.output = Output::Package;
+    let saved = studio.artifact().unwrap();
+    studio.output = Output::Template;
+    let editable = studio.artifact().unwrap();
+    let mut reopened = Studio::new(Sample::Bin).unwrap();
+    reopened.dpi = studio.dpi;
+    for (path, bytes) in [
+        ("relocated/f03.vellum", editable.bytes.as_slice()),
+        ("relocated/f03.vpack", saved.bytes.as_slice()),
+    ] {
+        reopened.import(path, bytes, "", None).unwrap();
+        assert!(reopened.editor.preview_record().is_empty());
+        assert_eq!(reopened.variable_text("language"), "en");
+        assert_eq!(reopened.editor.template(), studio.editor.template());
+        reopened.load_preview_data(TRANSLATIONS).unwrap();
+        reopened.set_variable("language", "ar").unwrap();
+        assert_eq!(
+            reopened.render(OutputFormat::Zpl).unwrap().bytes,
+            arabic_zpl
+        );
+        reopened.set_variable("language", "en").unwrap();
+        assert_eq!(
+            reopened.render(OutputFormat::Pdf).unwrap().bytes,
+            english_pdf.bytes
+        );
+    }
+
+    reopened.output = Output::Render(OutputFormat::Pdf);
+    for (language, reason) in [("de", "no row with key \"de\""), ("long", "overflows")] {
+        reopened.set_variable("language", language).unwrap();
+        let Err(error) = reopened.artifact() else {
+            panic!("invalid translation must not export");
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+        let preview = reopened.preview(OutputFormat::Svg, Dpi::CSS).unwrap();
+        assert!(preview.issues.iter().any(|issue| issue.contains(reason)));
+    }
+    reopened.editor.select(["rtl"]).unwrap();
+    reopened
+        .set_property(Property::ShapedOverflow, "shrink")
+        .unwrap();
+    let fitted = reopened.artifact().unwrap();
+    assert!(
+        fitted
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "text_shrunk" && d.location == "rtl")
+    );
+    reopened.history(false).unwrap();
+    reopened.set_variable("language", "en").unwrap();
+    assert_eq!(svg(&reopened), english);
+    reopened.output = Output::Package;
+    assert_eq!(reopened.artifact().unwrap(), saved);
+}
+
+fn svg(studio: &Studio) -> String {
+    String::from_utf8(studio.render(OutputFormat::Svg).unwrap().bytes).unwrap()
+}
+
+fn layer<'a>(svg: &'a str, id: &str) -> &'a str {
+    let (_, element) = svg
+        .split_once(&format!(r#"<g data-vellum-id="{id}""#))
+        .unwrap();
+    element.split_once("</g>").unwrap().0
 }
 
 fn shape(

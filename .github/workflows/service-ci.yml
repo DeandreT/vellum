@@ -1,9 +1,7 @@
 name: Service CI
 
 on:
-  pull_request:
-    branches: [main]
-    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', '.github/workflows/service-ci.yml']
+  pull_request: {}
   push:
     branches: [main]
     paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', '.github/workflows/service-ci.yml']

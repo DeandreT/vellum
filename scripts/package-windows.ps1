@@ -161,6 +161,8 @@ try {
             if ($LASTEXITCODE -ne 1 -or $diagnostic -cne 'the OLE DB bridge accepts only the private stdin request') {
                 throw "The extracted OLE DB bridge did not start and reject unsupported arguments: $diagnostic"
             }
+            # GitHub Actions propagates the last native exit code even after this block returns.
+            $global:LASTEXITCODE = 0
         }
         $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host "Windows x64 ZIP SHA-256: $zipHash"

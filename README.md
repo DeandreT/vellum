@@ -98,6 +98,37 @@ vellum print carton.vpack --data examples/carton-data.json --dry-run
 
 In PowerShell, use `vellum.exe` and enter each command on one line.
 
+### Review a portable release
+
+`vellum package` embeds the label’s raster pixels, vector paths and font files.
+To include an ordered, read-only operator form, pass a JSON file such as
+`{"title":"Confirm carton","fields":[{"variable":"order","label":"Order number"}]}`.
+It can name only distinct variables already on the label. It cannot supply
+values, select a site or printer, or set a quantity. The form becomes part of
+the editable label inside the package; no companion file is needed to reopen it.
+
+```sh
+vellum package carton.vpack --operator-form form.json -o candidate.vpack
+vellum review candidate.vpack --against carton.vpack
+vellum review retained.vpack --expected-sha256 "$RECORDED_PACKAGE_SHA256"
+```
+
+Before approving, compare the reported **package SHA-256** with the controlled
+revision, not the inner `template_sha256`. Review shows the old and new forms,
+their content digests, artwork and font revisions, and changed label fields and
+layers. For a controlled comparison supply `--expected-sha256` for the candidate
+and `--against-sha256` for the earlier package. Supply the retained package bytes and their original recorded digest
+for a historical check. A match verifies content; it does not authenticate an
+approver or authorize printing a withdrawn revision.
+
+Form-bearing packages use version 2, require the entire declared font chain,
+and are limited to 2 MiB including the package envelope. Allow room for the
+other fields in a controlled submission, which has its own 2 MiB request limit.
+Repackaging preserves the embedded form unless explicitly replaced. Labels
+without a form retain the version 1 encoding and fallback behavior.
+
+### Rendering and importing
+
 `compile` also supports `epl`, `tspl`, `cpcl`, `svg`, `html`, `pdf`, and `png`.
 `print --tcp HOST[:PORT]` submits a compiled thermal payload (port 9100 by
 default); its receipt confirms a local stream write. `print --dry-run` reports the

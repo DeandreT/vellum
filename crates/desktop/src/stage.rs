@@ -1,7 +1,4 @@
-use editor::{
-    Axis,
-    studio::{delta, element_frame},
-};
+use editor::{Axis, studio::delta};
 use gpui::{
     Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     Pixels, Point, Size, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
@@ -40,7 +37,9 @@ pub fn finish(view: &mut Desktop, _: &MouseUpEvent, _: &mut Window, cx: &mut Con
         let [dx, dy] = drag.offset;
         if dx.abs() + dy.abs() >= 0.05 {
             view.edit(cx, |state| {
-                state.editor.select([drag.id.as_str()])?;
+                if !state.editor.selection().contains(&drag.id) {
+                    return Ok(());
+                }
                 if drag.resize {
                     state.resize(&drag.id, dx, dy)
                 } else {
@@ -62,10 +61,20 @@ fn start(
     scale: f64,
     resize: bool,
 ) {
-    if !view.select(Some(id), cx) {
+    if event.modifiers.shift {
+        view.select(Some(id), true, cx);
+        view.focus.focus(window);
+        cx.stop_propagation();
+        return;
+    }
+    if !view.studio.editor.selection().contains(id) && !view.select(Some(id), false, cx) {
         return;
     }
     view.focus.focus(window);
+    if view.studio.editor.has_locked_selection() {
+        cx.stop_propagation();
+        return;
+    }
     view.drag = Some(Drag {
         id: id.into(),
         start: event.position,
@@ -99,7 +108,7 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|view, _, window, cx| {
-                view.select(None, cx);
+                view.select(None, false, cx);
                 view.focus.focus(window);
             }),
         );
@@ -141,37 +150,63 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
             .size_full(),
         );
     }
+    if let Some([x, y, w, h]) = view.studio.safe_stock_frame() {
+        paper = paper.child(
+            div()
+                .absolute()
+                .left(pos(x, scale))
+                .top(pos(y, scale))
+                .w(pos(w, scale))
+                .h(pos(h, scale))
+                .border_1()
+                .border_color(rgba(0xb6712c88)),
+        );
+    }
     paper = paper.children(
         view.studio
             .editor
             .template()
             .elements
             .iter()
-            .map(|element| {
-                let ([x, y, w, h], _) = element_frame(element);
+            .filter_map(|element| {
+                let ([x, y, w, h], _) = view.studio.placed_element_frame(element)?;
                 let id = element.id.clone();
-                div()
-                    .id((
-                        gpui::ElementId::from("layer-target"),
-                        gpui::SharedString::from(id.clone()),
-                    ))
-                    .absolute()
-                    .left(pos(x, scale))
-                    .top(pos(y, scale))
-                    .w(pos(w, scale).max(px(3.0)))
-                    .h(pos(h, scale).max(px(3.0)))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, e, window, cx| {
-                            start(view, &id, e, window, cx, scale, false)
-                        }),
-                    )
+                Some(
+                    div()
+                        .id((
+                            gpui::ElementId::from("layer-target"),
+                            gpui::SharedString::from(id.clone()),
+                        ))
+                        .absolute()
+                        .left(pos(x, scale))
+                        .top(pos(y, scale))
+                        .w(pos(w, scale).max(px(3.0)))
+                        .h(pos(h, scale).max(px(3.0)))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, e, window, cx| {
+                                start(view, &id, e, window, cx, scale, false)
+                            }),
+                        ),
+                )
             }),
     );
-    if let Some(selected) = view.studio.selected() {
+    paper = paper.children(view.studio.editor.layout_guides().iter().map(|guide| {
+        let line = div().absolute().bg(rgb(0xdb721c));
+        let offset = pos(guide.coordinate.mm(), scale);
+        match guide.axis {
+            Axis::X => line.left(offset).top(px(0.0)).h_full().w(px(1.0)),
+            Axis::Y => line.top(offset).left(px(0.0)).w_full().h(px(1.0)),
+        }
+    }));
+    if let Some(selected) = view.studio.selected()
+        && let Some([mut x, mut y, w, h]) = view.studio.placed_selection_frame()
+        && let Some((_, [mut right, mut bottom])) = view.studio.placed_element_frame(selected)
+    {
         let id = selected.id.clone();
-        let ([mut x, mut y, w, h], [mut right, mut bottom]) = element_frame(selected);
+        let can_resize =
+            view.studio.editor.selection().len() == 1 && !view.studio.editor.has_locked_selection();
         let mut guides = Vec::new();
         if let Some(drag) = &view.drag {
             let [dx, dy] = drag.offset;
@@ -216,25 +251,27 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
                         .h(px(1.0)),
                 }
             }))
-            .child(
-                div()
-                    .id("resize")
-                    .absolute()
-                    .left(pos(right, scale) - px(4.0))
-                    .top(pos(bottom, scale) - px(4.0))
-                    .size(px(8.0))
-                    .rounded_full()
-                    .bg(rgb(0x2788db))
-                    .border_1()
-                    .border_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, e, window, cx| {
-                            start(view, &id, e, window, cx, scale, true)
-                        }),
-                    ),
-            );
+            .when(can_resize, |paper| {
+                paper.child(
+                    div()
+                        .id("resize")
+                        .absolute()
+                        .left(pos(right, scale) - px(4.0))
+                        .top(pos(bottom, scale) - px(4.0))
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(rgb(0x2788db))
+                        .border_1()
+                        .border_color(rgb(0xffffff))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, e, window, cx| {
+                                start(view, &id, e, window, cx, scale, true)
+                            }),
+                        ),
+                )
+            });
     }
     let sheet = div()
         .flex()

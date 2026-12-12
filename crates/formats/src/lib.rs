@@ -1,5 +1,6 @@
 //! Label imports and deterministic rendering targets.
 
+mod batch;
 mod ingest;
 mod migration;
 mod pdf;
@@ -18,6 +19,7 @@ use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use batch::{BatchPages, compile_batch_pdf};
 pub use migration::{
     FontMap, FontTarget, ImportMappings, MigrationOrigin, MigrationReport, StockMapping,
 };

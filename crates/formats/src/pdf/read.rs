@@ -395,6 +395,8 @@ impl<'b> Reader<'_, 'b> {
                         self.warn_once(tag, "Extended graphics state was not applied.");
                     }
                 }
+                // Only this miter limit is reproduced by the vector renderers.
+                "M" if nums(args) == Some([4.0]) => (),
                 "w" => {
                     let [w] = nums(args).ok_or_else(invalid)?;
                     self.graphics.width = w;

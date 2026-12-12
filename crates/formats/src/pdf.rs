@@ -22,6 +22,7 @@ pub(crate) use read::import;
 use budget::{Budget, LimitedOutput};
 
 const PT_PER_MM: f64 = 72.0 / 25.4;
+pub(crate) const MAX_BATCH_RECORDS: usize = 4096;
 
 fn real(value: f64) -> Object {
     Object::Real(value as f32)
@@ -74,11 +75,11 @@ impl<'a> Pdf<'a> {
         }
     }
 
-    pub(crate) fn for_sheet() -> Self {
-        Self::bounded_sheet(budget::WORK_BYTES, budget::OUTPUT_BYTES)
+    pub(crate) fn for_batch() -> Self {
+        Self::bounded_batch(budget::WORK_BYTES, budget::OUTPUT_BYTES)
     }
 
-    pub(crate) fn bounded_sheet(work: usize, output: usize) -> Self {
+    pub(crate) fn bounded_batch(work: usize, output: usize) -> Self {
         let mut pdf = Self::new();
         pdf.sheet = Some(SheetPdf {
             budget: Budget::new(work),
@@ -165,7 +166,7 @@ impl<'a> Pdf<'a> {
             };
             self.doc
                 .save_to(&mut output)
-                .map_err(|e| FormatError::render("sheet PDF", e))?;
+                .map_err(|e| FormatError::render("PDF", e))?;
             return Ok(output.bytes);
         }
         let mut bytes = Vec::new();
@@ -295,7 +296,7 @@ fn paint_items<'a>(
         pdf.op("q", vec![])?;
         pdf.nums(
             "cm",
-            &[cos, sin, -sin, cos, el.bounds.x.mm(), el.bounds.y.mm()],
+            &[cos, sin, -sin, cos, item.bounds.x.mm(), item.bounds.y.mm()],
         )?;
         pdf.nums("g", &[color])?;
         pdf.nums("G", &[color])?;
@@ -372,6 +373,10 @@ fn paint_items<'a>(
                     })?;
                 }
                 Content::Vector { path, style } => {
+                    if style.stroke.mm() > 0.0 {
+                        // Match SVG and tiny-skia at acute joins (PDF defaults to 10).
+                        pdf.nums("M", &[4.0])?;
+                    }
                     for op in path {
                         match op {
                             PathOp::Move { to } => pdf.nums("m", &[to.x.mm(), to.y.mm()]),

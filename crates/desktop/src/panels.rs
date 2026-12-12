@@ -1,5 +1,5 @@
 use editor::{
-    SearchTarget,
+    LayerAlignment, LayerOrder, SearchTarget,
     studio::{InsertKind, Output, Property, Sample, VARIABLE_TYPES},
 };
 use formats::{Diagnostic, Severity};
@@ -41,12 +41,12 @@ pub(crate) fn primary(id: &'static str, title: &'static str) -> Stateful<Div> {
         .hover(|style| style.bg(rgb(0xffd697)))
 }
 
-pub fn eyebrow(text: &'static str) -> Div {
+pub fn eyebrow(text: impl Into<SharedString>) -> Div {
     div()
         .font_family("monospace")
         .text_color(rgb(MUTED))
         .text_size(px(10.0))
-        .child(text)
+        .child(text.into())
 }
 
 pub(crate) fn heading(kicker: &'static str, title: &'static str) -> Div {
@@ -142,8 +142,16 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                     })),
                 )
                 .child(
+                    button("stock-open", "Label stock", view.panel == SidePanel::Stock)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_stock(cx))),
+                )
+                .child(
                     button("sheet-open", "Sheet PDF", view.panel == SidePanel::Sheet)
                         .on_click(cx.listener(|view, _, _, cx| view.open_sheet(cx))),
+                )
+                .child(
+                    button("batch-open", "Batch PDF", view.panel == SidePanel::Batch)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_batch(cx))),
                 )
                 .child(primary("new-label-open", "New label").on_click(cx.listener(
                     |view, _, _, cx| {
@@ -160,7 +168,7 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
 }
 
 pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
-    let selected = view.studio.selected().map(|el| el.id.as_str());
+    let selection = view.studio.editor.selection();
     let matches = if view.query.trim().is_empty() {
         view.studio
             .editor
@@ -201,8 +209,7 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
         .into_iter()
         .enumerate()
         .map(|(index, (target, title, detail))| {
-            let active =
-                matches!(&target, SearchTarget::Element(id) if selected == Some(id.as_str()));
+            let active = matches!(&target, SearchTarget::Element(id) if selection.contains(id));
             let details: String = detail.chars().take(65).collect();
             button(("layer", index), title, active)
                 .child(
@@ -212,20 +219,22 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         .overflow_hidden()
                         .child(details),
                 )
-                .on_click(cx.listener(move |view, _, _, cx| match &target {
-                    SearchTarget::Element(id) => {
-                        view.select(Some(id), cx);
-                    }
-                    SearchTarget::Variable(name) => {
-                        view.panel = SidePanel::Inspector;
-                        view.notice = format!("Variable · {name}");
-                        cx.notify();
-                    }
-                    SearchTarget::Document => {
-                        view.notice = format!("Stock · {}", view.studio.editor.template().name);
-                        cx.notify();
-                    }
-                }))
+                .on_click(
+                    cx.listener(move |view, event: &gpui::ClickEvent, _, cx| match &target {
+                        SearchTarget::Element(id) => {
+                            view.select(Some(id), event.modifiers().shift, cx);
+                        }
+                        SearchTarget::Variable(name) => {
+                            view.panel = SidePanel::Inspector;
+                            view.notice = format!("Variable · {name}");
+                            cx.notify();
+                        }
+                        SearchTarget::Document => {
+                            view.notice = format!("Stock · {}", view.studio.editor.template().name);
+                            cx.notify();
+                        }
+                    }),
+                )
         });
     div()
         .w(px(225.0))
@@ -342,41 +351,186 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
 }
 
 pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
-    let props = if view.properties.is_empty() {
+    let count = view.studio.editor.selection().len();
+    let group = view.studio.editor.selected_group();
+    let locked = view.studio.editor.has_locked_selection();
+    let props = if count == 0 {
         div()
             .text_color(rgb(MUTED))
             .text_size(px(11.0))
-            .child("Select a layer to edit its position and geometry.")
+            .child("Select a layer to edit it. Shift-click to select several.")
     } else {
-        let fields = view.properties.iter().map(|(property, input)| {
-            div()
-                .w(px(
-                    if matches!(
-                        property,
-                        Property::Binding
-                            | Property::Expression
-                            | Property::RepeatTable
-                            | Property::RepeatCondition
-                            | Property::RepeatColumns
-                    ) {
-                        300.0
-                    } else {
-                        148.0
-                    },
-                ))
-                .min_w(px(0.0))
-                .child(label(property.title(), input.clone()))
-        });
+        let fields: Vec<_> = if locked {
+            view.studio
+                .properties()
+                .into_iter()
+                .map(|(property, value)| {
+                    div()
+                        .w(px(148.0))
+                        .overflow_hidden()
+                        .child(eyebrow(property.label()))
+                        .child(div().text_size(px(12.0)).child(value))
+                })
+                .collect()
+        } else {
+            view.properties
+                .iter()
+                .map(|(property, input)| {
+                    div()
+                        .w(px(
+                            if matches!(
+                                property,
+                                Property::Binding
+                                    | Property::Expression
+                                    | Property::RepeatTable
+                                    | Property::RepeatCondition
+                                    | Property::RepeatColumns
+                            ) {
+                                300.0
+                            } else {
+                                148.0
+                            },
+                        ))
+                        .min_w(px(0.0))
+                        .child(label(property.label(), input.clone()))
+                })
+                .collect()
+        };
         div()
             .flex()
             .flex_wrap()
             .gap(px(6.0))
+            .when(count > 1, |panel| {
+                panel.child(
+                    div()
+                        .w_full()
+                        .text_size(px(11.0))
+                        .text_color(rgb(BLUE))
+                        .child(group.map_or_else(
+                            || format!("{count} layers selected"),
+                            |name| format!("{name} · {count} layers"),
+                        )),
+                )
+            })
             .children(fields)
+            .children(
+                view.studio
+                    .style_slots()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, slot)| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(slot.title()),
+                            )
+                            .child(button(("copy-style", index), "Copy", false).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit(cx, |studio| studio.copy_style(slot))
+                                }),
+                            ))
+                            .when(!locked && view.studio.has_copied_style(), |row| {
+                                row.child(button(("apply-style", index), "Apply", false).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.edit(cx, |studio| studio.apply_style(slot))
+                                    }),
+                                ))
+                            })
+                    }),
+            )
             .child(
-                button("remove-layer", "Remove layer", false).on_click(cx.listener(
-                    |view, _, _, cx| view.edit(cx, |studio| Ok(studio.editor.delete_selection()?)),
+                button(
+                    "lock-layers",
+                    if locked {
+                        "Unlock layers"
+                    } else {
+                        "Lock layers"
+                    },
+                    locked,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(cx, |s| Ok(s.editor.set_selection_locked(!locked)?))
+                })),
+            )
+            .child(
+                button("duplicate-layer", "Duplicate", false).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.edit(cx, |studio| Ok(studio.editor.duplicate_selection()?))
+                    },
                 )),
             )
+            .when(!locked, |panel| {
+                panel.child(
+                    button("layer-back", "Send to back", false).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.edit(cx, |studio| {
+                                Ok(studio.editor.stack_selection(LayerOrder::Back)?)
+                            })
+                        },
+                    )),
+                )
+            })
+            .when(!locked, |panel| {
+                panel.child(
+                    button("layer-front", "Bring to front", false).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.edit(cx, |studio| {
+                                Ok(studio.editor.stack_selection(LayerOrder::Front)?)
+                            })
+                        },
+                    )),
+                )
+            })
+            .when(!locked, |panel| {
+                panel.child(
+                    button("turn-layers", "Rotate 90°", false).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.edit(cx, |studio| Ok(studio.editor.turn_selection()?))
+                        },
+                    )),
+                )
+            })
+            .when(count > 1, |panel| {
+                panel
+                    .when(!locked, |panel| {
+                        panel.children(LayerAlignment::CONTROLS.into_iter().enumerate().map(
+                            |(index, (axis, mode, title))| {
+                                button(("align-layer", index), title, false).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.edit(cx, |s| Ok(s.editor.align_layers(axis, mode)?))
+                                    },
+                                ))
+                            },
+                        ))
+                    })
+                    .when(group.is_some(), |panel| {
+                        panel.child(button("ungroup-layers", "Ungroup", false).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.edit(cx, |s| Ok(s.editor.ungroup_selection()?))
+                            }),
+                        ))
+                    })
+                    .when(group.is_none(), |panel| {
+                        panel.child(button("group-layers", "Group", false).on_click(cx.listener(
+                            |view, _, _, cx| view.edit(cx, |s| Ok(s.editor.group_selection()?)),
+                        )))
+                    })
+            })
+            .when(!locked, |panel| {
+                panel.child(
+                    button("remove-layer", "Remove layer", false).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.edit(cx, |studio| Ok(studio.editor.delete_selection()?))
+                        },
+                    )),
+                )
+            })
     };
     div()
         .w(px(353.0))
@@ -403,6 +557,43 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                         .child("Layer properties"),
                 )
                 .child(props)
+                .child(label(
+                    "Canvas guide (mm) · not printed",
+                    view.guide_position.clone(),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .children(
+                            [
+                                ("guide-x", "Add X", editor::Axis::X),
+                                ("guide-y", "Add Y", editor::Axis::Y),
+                            ]
+                            .into_iter()
+                            .map(|(id, title, axis)| {
+                                button(id, title, false).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        let text = view.guide_position.read(cx).text().to_owned();
+                                        view.edit(cx, |s| s.add_guide(axis, &text));
+                                    },
+                                ))
+                            }),
+                        )
+                        .child(button("guides-clear", "Clear guides", false).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.studio.editor.clear_guides();
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .children(view.studio.editor.layout_guides().iter().map(|guide| {
+                    div().text_color(rgb(MUTED)).child(format!(
+                        "{:?} · {} mm",
+                        guide.axis,
+                        guide.coordinate.mm()
+                    ))
+                }))
                 .child(
                     div()
                         .flex()
@@ -653,6 +844,9 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(button("load-preview", "Load typed JSON as preview data", false)
             .when(view.busy, |button| button.opacity(0.45))
             .on_click(cx.listener(|view, _, _, cx| view.load_preview_data(cx))))
+        .child(button("insert-artwork", "Insert SVG artwork into current label", false)
+            .when(view.busy, |button| button.opacity(0.45))
+            .on_click(cx.listener(|view, _, _, cx| view.insert_artwork(cx))))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
             "BarTender .btw: use a Zebra ZPL driver and Print to File, then import the resulting .prn or .zpl."
         ))

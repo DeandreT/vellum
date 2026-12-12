@@ -9,10 +9,12 @@ use gpui::{
 use ir::{Dpi, Unit, ValueType};
 
 use crate::{
+    batch_panel::{self, BatchPanel},
     input::{FieldEvent, InputLine},
     io, panels,
     sheet_panel::{self, SheetPanel},
     stage::{self, Drag},
+    stock_panel::{self, StockPanel},
 };
 
 pub(crate) const SURFACE: u32 = 0x181e27;
@@ -37,11 +39,14 @@ pub enum SidePanel {
     NewLabel,
     Import,
     Sheet,
+    Stock,
+    Batch,
 }
 
 pub struct Desktop {
     pub studio: Studio,
     pub search: Entity<InputLine>,
+    pub guide_position: Entity<InputLine>,
     pub properties: Vec<(Property, Entity<InputLine>)>,
     pub variables: Vec<(String, Entity<InputLine>)>,
     pub input: Entity<InputLine>,
@@ -56,6 +61,8 @@ pub struct Desktop {
     pub panel: SidePanel,
     pub sheet: Option<SheetPanel>,
     pub presentation: Option<crate::presentation::Panel>,
+    pub stock: Option<StockPanel>,
+    pub batch: Option<BatchPanel>,
     pub label_name: Entity<InputLine>,
     pub label_width: Entity<InputLine>,
     pub label_height: Entity<InputLine>,
@@ -88,6 +95,7 @@ impl Desktop {
         let mut view = Self {
             studio,
             search,
+            guide_position: box_field("12.5", cx),
             dpi_field,
             properties: Vec::new(),
             variables: Vec::new(),
@@ -102,6 +110,8 @@ impl Desktop {
             panel: SidePanel::Inspector,
             sheet: None,
             presentation: None,
+            stock: None,
+            batch: None,
             label_name: cx.new(|cx| InputLine::new("Untitled label".into(), "Label name", cx)),
             label_width: cx.new(|cx| InputLine::new("101.6".into(), "Width", cx)),
             label_height: cx.new(|cx| InputLine::new("50.8".into(), "Height", cx)),
@@ -246,10 +256,15 @@ impl Desktop {
     fn changed_document(&mut self, cx: &mut Context<Self>) {
         self.presentation = None;
         self.drag = None;
-        if self.panel == SidePanel::Sheet {
+        if matches!(
+            self.panel,
+            SidePanel::Sheet | SidePanel::Stock | SidePanel::Batch
+        ) {
             self.panel = SidePanel::Inspector;
         }
         self.sheet = None;
+        self.stock = None;
+        self.batch = None;
         self.query.clear();
         self.search
             .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -277,6 +292,67 @@ impl Desktop {
             }
         }
         cx.notify();
+    }
+
+    pub fn open_stock(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.panel == SidePanel::Stock {
+            self.stock = None;
+            self.panel = SidePanel::Inspector;
+        } else {
+            self.stock = Some(StockPanel::new(self.studio.editor.template(), cx));
+            self.panel = SidePanel::Stock;
+        }
+        self.notice.clear();
+        cx.notify();
+    }
+
+    pub fn apply_stock(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.stock else {
+            return;
+        };
+        let (orientation, profile, fields) = panel.values(cx);
+        self.edit(cx, |studio| {
+            studio.configure_stock(orientation, profile, |field| fields[field as usize].clone())
+        });
+    }
+
+    pub fn open_batch(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.panel == SidePanel::Batch {
+            self.batch = None;
+            self.panel = SidePanel::Inspector;
+        } else {
+            self.batch = Some(BatchPanel::new(cx));
+            self.panel = SidePanel::Batch;
+        }
+        self.notice.clear();
+        cx.notify();
+    }
+
+    pub fn export_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.batch else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let request = match panel.request(self.studio.editor.template(), cx) {
+            Ok(request) => request,
+            Err(error) => {
+                self.notice = error;
+                cx.notify();
+                return;
+            }
+        };
+        self.busy = true;
+        self.notice = "Writing batch PDF…".into();
+        let task = cx.background_executor().spawn(async move { request.run() });
+        finish_task(task, cx);
     }
 
     pub fn apply_sheet(&mut self, cx: &mut Context<Self>) {
@@ -325,11 +401,8 @@ impl Desktop {
         finish_task(task, cx);
     }
 
-    pub fn select(&mut self, id: Option<&str>, cx: &mut Context<Self>) -> bool {
-        if self.studio.selected().map(|el| el.id.as_str()) == id {
-            return true;
-        }
-        match self.studio.editor.select(id) {
+    pub fn select(&mut self, id: Option<&str>, extend: bool, cx: &mut Context<Self>) -> bool {
+        match self.studio.editor.choose_layer(id, extend) {
             Ok(()) => {
                 self.rebuild_properties(cx);
                 self.notice.clear();
@@ -444,6 +517,9 @@ impl Desktop {
 
     pub fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
         self.edit(cx, |s| s.history(redo));
+        if self.panel == SidePanel::Stock {
+            self.stock = Some(StockPanel::new(self.studio.editor.template(), cx));
+        }
     }
 
     pub fn select_output(&mut self, output: Output, cx: &mut Context<Self>) {
@@ -622,6 +698,52 @@ impl Desktop {
                         view.sync_fields(cx);
                         view.refresh(cx);
                         view.notice = "Loaded for preview only.".into();
+                    }
+                    Err(error) => view.notice = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn insert_artwork(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let path = PathBuf::from(self.input.read(cx).text().trim());
+        if path.as_os_str().is_empty() {
+            self.notice = "Enter a local SVG artwork path.".into();
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.notice = "Reading artwork…".into();
+        let read = cx
+            .background_executor()
+            .spawn(async move { io::read_label(&path).map(|bytes| (path, bytes)) });
+        cx.spawn(async move |entity, cx| {
+            let result = read.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                match result
+                    .map_err(|error| error.to_string())
+                    .and_then(|(path, bytes)| {
+                        view.studio
+                            .insert_artwork(&path.to_string_lossy(), &bytes)
+                            .map_err(|error| error.to_string())
+                    }) {
+                    Ok(diagnostics) => {
+                        view.panel = SidePanel::Inspector;
+                        view.sync_fields(cx);
+                        view.refresh(cx);
+                        view.notice = diagnostics.first().map_or_else(
+                            || "Inserted editable artwork.".into(),
+                            |issue| {
+                                format!("Inserted artwork · {} · {}", issue.location, issue.message)
+                            },
+                        );
                     }
                     Err(error) => view.notice = error,
                 }
@@ -812,6 +934,14 @@ impl Render for Desktop {
                         SidePanel::Import => panels::import_panel(self, cx).into_any_element(),
                         SidePanel::Sheet => match &self.sheet {
                             Some(panel) => sheet_panel::render(self, panel, cx).into_any_element(),
+                            None => panels::inspector(self, cx).into_any_element(),
+                        },
+                        SidePanel::Stock => match &self.stock {
+                            Some(panel) => stock_panel::render(panel, cx).into_any_element(),
+                            None => panels::inspector(self, cx).into_any_element(),
+                        },
+                        SidePanel::Batch => match &self.batch {
+                            Some(panel) => batch_panel::render(self, panel, cx).into_any_element(),
                             None => panels::inspector(self, cx).into_any_element(),
                         },
                     }),

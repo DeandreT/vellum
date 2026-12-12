@@ -49,10 +49,33 @@ for the scope of Windows qualification.
 
 In either studio, choose **New label** and set its width and height in
 millimetres or inches. Use **Add layer** to insert text, a Code 128 barcode, a
-rectangle, or a line. Select a layer to edit its position and dimensions in
+rectangle, line, or path. Select a layer to edit its position and dimensions in
 millimetres. Drag the web preview's handles (or enable **Move**), drag the
 desktop elements directly, or use the arrow keys to nudge a selected layer.
 On desktop, press Enter to apply a property or DPI change.
+
+In the Inspector, enter a canvas guide position in millimetres and choose
+**Add X** (from the left) or **Add Y** (from the top). With **Snap** on, drag
+a selection edge or center within 0.8 mm of the guide. Turn **Snap** off to
+move freely while keeping the lines visible. Check the layer's **X (mm)** and
+**Y (mm)**, then use **Clear guides** to remove the lines. Guides belong to
+the current editing session only. The move is undoable and saved with the
+label; guide lines are never saved or printed.
+
+Choose **Add layer → Path** to draw an open path with straight segments.
+Set its X, Y, width and height, then edit the numbered point coordinates in
+millimetres from the path's top-left corner before rotation. **Points** accepts
+2–16: increasing it divides the last segment, and decreasing it removes
+interior points from the end. Resizing the frame scales the points with it.
+
+Shift-click layers to select them together. The Inspector can align, group,
+duplicate, rotate, and change the paint order of the selection. Click any
+member to select its whole group. Use **Ungroup** before editing an individual
+member's properties. Use **Group name** to rename the selected group. Align
+centers or edges in either axis. Moves and layering changes can be undone and redone.
+Use **Lock layers** to protect position, appearance, layer order and deletion.
+Locked layers still render with the current data. You can unlock them or
+duplicate them as editable copies.
 
 Under **Variable data**, use **Add variable** to define a field. Use the **Text**
 type for identifiers such as `000042`. In a text or Code 128 layer, set
@@ -69,6 +92,16 @@ studio is open. Save the blank draft before starting another one.
 See [Typed author data](AUTHOR-DATA.md) for lookup tables, formulas, and preview
 records that stay out of saved revisions.
 
+### Label stock
+
+Use **Label stock** to change dimensions, orientation, gap, and the safe
+rectangle. The margins are relative to the displayed orientation and snap
+guides use its edges. For irregular cuts or preprinted artwork, set the safe
+rectangle inside the usable area. The origin and signed offset translate all
+artwork together without rewriting layer coordinates. These settings and the
+feed description are saved with the label. Configure the printer sensor
+and physical registration separately.
+
 ### Partial label sheets
 
 Open **Sheet PDF** to set the sheet size, first cell's top-left origin, grid
@@ -84,6 +117,21 @@ split the records into smaller batches or simplify the artwork.
 Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
 original design. To make a single-label copy for 1.0.0, explicitly **Remove
 preset** and save the resulting design under a different name.
+
+### Front, back, and separator pages
+
+Open **Batch PDF** with the front label active. Supply typed JSON records and
+optionally an editable back design and leading separator on the same oriented
+stock. The separator uses its own saved defaults. With a back design, export
+places its page after each front and reserves a blank back for the separator.
+Both faces use the current batch record and the fields declared by that face.
+This controls page order in the PDF; physical duplex settings are separate.
+
+In the Inspector, use **Copy** beside a text layer or table column's style and
+**Apply** beside a compatible target. The copied style is available across
+drafts in the same Studio session. OpenType styles carry their embedded fonts;
+applying a style keeps the target binding, conditions, and physical layer
+geometry.
 
 ### Operator carton test station
 

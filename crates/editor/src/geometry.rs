@@ -83,6 +83,7 @@ pub(super) fn snap_drag(
     selected: &BTreeSet<String>,
     delta: Point,
     snap: Snap,
+    layout_guides: &[Guide],
 ) -> Result<(Point, Vec<Guide>), EditError> {
     if [snap.grid, snap.guide_tolerance]
         .into_iter()
@@ -96,18 +97,11 @@ pub(super) fn snap_drag(
     let mut targets = vec![(None, Anchors::at(0.0, 0.0, width.mm(), height.mm()))];
     let margins = template.stock.margins;
     if margins != ir::Margins::default() {
-        targets.push((
-            None,
-            Anchors::at(
-                margins.left.mm(),
-                margins.top.mm(),
-                width.mm() - margins.right.mm(),
-                height.mm() - margins.bottom.mm(),
-            ),
-        ));
+        let [x, y, w, h] = template.stock.safe_frame();
+        targets.push((None, Anchors::at(x, y, x + w, y + h)));
     }
     for element in &template.elements {
-        let region = Anchors::bounds(element.bounds, element.rotation);
+        let region = Anchors::bounds(template.placed_bounds(element.bounds)?, element.rotation);
         if selected.contains(&element.id) {
             moving = Some(moving.map_or_else(|| region.clone(), |others| others.union(&region)));
         } else {
@@ -116,8 +110,24 @@ pub(super) fn snap_drag(
     }
     let moving = moving.ok_or(EditError::NoSelection)?;
     let mut guides = Vec::new();
-    let x = snap_axis(moving.x, delta.x.mm(), &targets, snap, Axis::X, &mut guides)?;
-    let y = snap_axis(moving.y, delta.y.mm(), &targets, snap, Axis::Y, &mut guides)?;
+    let x = snap_axis(
+        moving.x,
+        delta.x.mm(),
+        &targets,
+        snap,
+        Axis::X,
+        layout_guides,
+        &mut guides,
+    )?;
+    let y = snap_axis(
+        moving.y,
+        delta.y.mm(),
+        &targets,
+        snap,
+        Axis::Y,
+        layout_guides,
+        &mut guides,
+    )?;
     Ok((
         Point {
             x: length(x)?,
@@ -133,10 +143,27 @@ fn snap_axis(
     targets: &[(Option<&str>, Anchors)],
     snap: Snap,
     axis: Axis,
+    layout_guides: &[Guide],
     guides: &mut Vec<Guide>,
 ) -> Result<f64, EditError> {
     let mut best = None::<(f64, f64, Option<&str>)>;
     if let Some(tolerance) = snap.guide_tolerance {
+        // An explicit ruler line wins over incidental stock/layer alignment.
+        let mut nearest = None::<(f64, &Guide)>;
+        for guide in layout_guides.iter().filter(|guide| guide.axis == axis) {
+            for from in moving {
+                let adjustment = guide.coordinate.mm() - (from + delta);
+                if adjustment.abs() <= tolerance.mm()
+                    && nearest.is_none_or(|(old, _)| adjustment.abs() < old.abs())
+                {
+                    nearest = Some((adjustment, guide));
+                }
+            }
+        }
+        if let Some((adjustment, guide)) = nearest {
+            guides.push(guide.clone());
+            return Ok(delta + adjustment);
+        }
         for (element, anchors) in targets {
             let targets = if axis == Axis::X {
                 anchors.x

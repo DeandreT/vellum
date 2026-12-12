@@ -1,6 +1,6 @@
 use editor::{
     Axis, Guide,
-    studio::{Studio, delta, element_frame},
+    studio::{Studio, delta},
 };
 use formats::OutputFormat;
 use leptos::prelude::*;
@@ -67,13 +67,22 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                     .or_else(|| node.get_attribute("data-vellum-id"))
             })
         else {
-            mutate(studio, notice, |state| Ok(state.editor.select([])?));
+            mutate(studio, notice, |state| {
+                Ok(state.editor.choose_layer(None, false)?)
+            });
             return;
         };
+        let extend = event.shift_key();
         mutate(studio, notice, |state| {
-            Ok(state.editor.select([id.as_str()])?)
+            if extend || !state.editor.selection().contains(&id) {
+                state.editor.choose_layer(Some(&id), extend)?;
+            }
+            Ok(())
         });
-        if handle.is_none() && !move_tool.get_untracked() && !event.alt_key() {
+        if extend
+            || studio.with_untracked(|s| s.editor.has_locked_selection())
+            || (handle.is_none() && !move_tool.get_untracked() && !event.alt_key())
+        {
             return;
         }
         let Some(stage) = stage else {
@@ -126,7 +135,9 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
             return;
         }
         mutate(studio, notice, |state| {
-            state.editor.select([drag.id.as_str()])?;
+            if !state.editor.selection().contains(&drag.id) {
+                return Ok(());
+            }
             if drag.resize {
                 state.resize(&drag.id, dx, dy)
             } else {
@@ -137,12 +148,23 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
     let selection = move || {
         studio.with(|state| {
             let element = state.selected()?;
-            let (mut rect, mut handle) = element_frame(element);
+            let mut rect = state.placed_selection_frame()?;
+            let locked = state.editor.has_locked_selection();
+            let mut handle = if state.editor.selection().len() == 1 && !locked {
+                Some(state.placed_element_frame(element)?.1)
+            } else {
+                None
+            };
             let mut guides = Vec::new();
-            if let Some(g) = gesture.get().filter(|g| g.id == element.id) {
+            if let Some(g) = gesture
+                .get()
+                .filter(|g| state.editor.selection().contains(&g.id))
+            {
                 if g.resize {
-                    handle[0] += g.offset[0];
-                    handle[1] += g.offset[1];
+                    if let Some([x, y]) = &mut handle {
+                        *x += g.offset[0];
+                        *y += g.offset[1];
+                    }
                 } else if let Ok((shift, matches)) = delta(g.offset[0], g.offset[1])
                     .and_then(|d| state.snap().map(|snap| (d, snap)))
                     .map_err(editor::EditError::from)
@@ -150,12 +172,14 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                 {
                     rect[0] += shift.x.mm();
                     rect[1] += shift.y.mm();
-                    handle[0] += shift.x.mm();
-                    handle[1] += shift.y.mm();
+                    if let Some([x, y]) = &mut handle {
+                        *x += shift.x.mm();
+                        *y += shift.y.mm();
+                    }
                     guides = matches;
                 }
             }
-            Some((element.id.clone(), rect, handle, guides))
+            Some((element.id.clone(), rect, handle, locked, guides))
         })
     };
     view! {
@@ -168,7 +192,7 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                 <div class="stage-tools">
                     <button aria-pressed=move || move_tool.get().to_string() title="Drag to move. Off preserves native text selection."
                         on:click=move |_| move_tool.update(|value| *value = !*value)>"Move"</button>
-                    <button title="Show grid and snap to 1 mm or nearby layers"
+                    <button title="Snap to canvas guides, nearby layers or the 1 mm grid"
                         aria-pressed=move || studio.with(|s| s.grid.to_string()) on:click=move |_| mutate(studio, notice, |s| { s.grid = !s.grid; Ok(()) })>"Snap"</button>
                     <button aria-label="Zoom out" on:click=move |_| mutate(studio, notice, |s| { s.set_zoom(s.zoom.saturating_sub(10)); Ok(()) })>"−"</button>
                     <button title="Reset zoom" aria-label="Reset zoom"
@@ -189,15 +213,26 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                             <defs><pattern id="artboard-grid" patternUnits="userSpaceOnUse" width="5" height="5">
                                 <path d="M5 0H0V5" fill="none" stroke="#46709a" stroke-width=".11" opacity=".26"/>
                             </pattern></defs>
-                            <rect width="100%" height="100%" fill="url(#artboard-grid)"
-                                style:display=move || if studio.with(|s| s.grid) { "inline" } else { "none" } />
-                            {move || selection().map(|(id, [x,y,w,h], [rx,ry], guides)| {
+                             <rect width="100%" height="100%" fill="url(#artboard-grid)"
+                                 style:display=move || if studio.with(|s| s.grid) { "inline" } else { "none" } />
+                             {move || studio.with(|s| s.safe_stock_frame()).map(|[x, y, w, h]| view! {
+                                 <rect class="stock-safe-bounds" x=x y=y width=w height=h vector-effect="non-scaling-stroke"/>
+                             })}
+                            {move || {
+                                let (w, h, _) = page();
+                                studio.with(|s| s.editor.layout_guides().iter().cloned().map(|g| guide_line(g, w, h)).collect_view())
+                            }}
+                            {move || selection().map(|(id, [x,y,w,h], resize, locked, guides)| {
                                 let (p_w, p_h, _) = page();
                                 view! {
                                     <g data-element=id>
                                         <rect class="selection-bounds" x=x y=y width=w height=h vector-effect="non-scaling-stroke"/>
-                                        <circle class="move-handle" data-gesture="move" cx=x cy=y r="1.45" vector-effect="non-scaling-stroke"/>
-                                        <circle class="resize-handle" data-gesture="resize" cx=rx cy=ry r="1.65" vector-effect="non-scaling-stroke"/>
+                                         {(!locked).then(|| view! {
+                                             <circle class="move-handle" data-gesture="move" cx=x cy=y r="1.45" vector-effect="non-scaling-stroke"/>
+                                         })}
+                                         {resize.map(|[rx,ry]| view! {
+                                             <circle class="resize-handle" data-gesture="resize" cx=rx cy=ry r="1.65" vector-effect="non-scaling-stroke"/>
+                                         })}
                                     </g>
                                     {guides.into_iter().map(|guide| guide_line(guide, p_w, p_h)).collect_view()}
                                 }

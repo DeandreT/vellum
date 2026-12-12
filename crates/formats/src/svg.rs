@@ -59,8 +59,8 @@ pub(crate) fn export(scene: &Scene<'_>, html: bool) -> Result<Vec<u8>, FormatErr
             output,
             "<g data-vellum-id=\"{}\" transform=\"translate({} {}) rotate({})\" fill=\"{fill}\"{blend}>",
             escape(&el.id),
-            el.bounds.x.mm(),
-            el.bounds.y.mm(),
+            item.bounds.x.mm(),
+            item.bounds.y.mm(),
             el.rotation.degrees()
         );
         match &item.resolved {

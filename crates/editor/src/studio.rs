@@ -3,6 +3,7 @@
 mod rows;
 mod typography;
 
+use ir::PathOp;
 use std::{collections::BTreeMap, path::Path};
 
 use formats::{
@@ -15,10 +16,13 @@ use ir::{
 };
 use thiserror::Error;
 
-use crate::{EditError, Editor, Guide, Snap};
+use crate::{Axis, EditError, Editor, Guide, Snap};
 
 mod authoring;
+pub mod batch;
 pub mod sheet;
+pub mod stock;
+pub mod styles;
 
 pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length, variable_type_title};
 
@@ -163,6 +167,7 @@ impl Output {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Property {
+    GroupName,
     Name,
     X,
     Y,
@@ -186,9 +191,27 @@ pub enum Property {
     RepeatHeight,
     RepeatCondition,
     RepeatColumns,
+    PathPoints,
+    PathX(usize),
+    PathY(usize),
+}
+
+// Only expose simple open polylines; never reinterpret imported curves or subpaths.
+fn editable_path(path: &[PathOp]) -> bool {
+    (2..=16).contains(&path.len())
+        && matches!(path.first(), Some(PathOp::Move { .. }))
+        && path[1..].iter().all(|op| matches!(op, PathOp::Line { .. }))
 }
 
 impl Property {
+    pub fn label(self) -> String {
+        match self {
+            Self::PathX(i) => format!("Point {} X (mm)", i + 1),
+            Self::PathY(i) => format!("Point {} Y (mm)", i + 1),
+            _ => self.title().into(),
+        }
+    }
+
     pub const fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
@@ -214,6 +237,10 @@ impl Property {
             Self::RepeatHeight => "Row height (mm)",
             Self::RepeatCondition => "Show row when (JSON)",
             Self::RepeatColumns => "Text columns (JSON)",
+            Self::PathPoints => "Points (2–16)",
+            Self::PathX(_) => "Point X (mm)",
+            Self::PathY(_) => "Point Y (mm)",
+            Self::GroupName => "Group name",
         }
     }
 }
@@ -326,6 +353,7 @@ pub struct Studio {
     blank: Option<(String, Draft)>,
     local: LocalDraft,
     inputs: VariableInputs,
+    copied_style: Option<styles::CopiedStyle>,
 }
 
 impl Studio {
@@ -344,6 +372,7 @@ impl Studio {
             blank: None,
             local: LocalDraft::Imported,
             inputs: VariableInputs::default(),
+            copied_style: None,
         })
     }
 
@@ -495,6 +524,31 @@ impl Studio {
         Ok(())
     }
 
+    /// Insert editable SVG geometry without changing the active draft or its stock.
+    pub fn insert_artwork(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<Diagnostic>, StudioError> {
+        let format = InputFormat::from_path(Path::new(name))?;
+        if format != InputFormat::Svg {
+            return Err(StudioError::Input {
+                field: "Artwork".into(),
+                expected: "a local .svg file",
+            });
+        }
+        let imported = formats::import(format, bytes, &ImportOptions::default())?;
+        imported.require_resolved()?;
+        if imported.template.elements.is_empty() {
+            return Err(StudioError::Input {
+                field: "Artwork".into(),
+                expected: "an SVG containing supported editable artwork",
+            });
+        }
+        self.editor.append_artwork(imported.template.elements)?;
+        Ok(imported.diagnostics)
+    }
+
     fn open_local(&mut self, name: String, draft: Draft, local: LocalDraft) {
         self.swap_draft(draft);
         self.sample = None;
@@ -523,6 +577,30 @@ impl Studio {
         self.zoom = zoom.clamp(40, 200);
     }
 
+    pub fn add_guide(&mut self, axis: Axis, text: &str) -> Result<(), StudioError> {
+        let (width, height) = self.editor.template().stock.page_size();
+        let limit = if axis == Axis::X { width } else { height };
+        let coordinate = text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(|mm| Length::new(mm, Unit::Mm).ok())
+            .filter(|value| *value >= Length::ZERO && *value <= limit)
+            .ok_or_else(|| StudioError::Input {
+                field: format!("{axis:?} guide"),
+                expected: "a coordinate on the label in millimetres",
+            })?;
+        let guide = Guide {
+            axis,
+            coordinate,
+            element: None,
+        };
+        if !self.editor.layout_guides.contains(&guide) {
+            self.editor.layout_guides.push(guide);
+        }
+        Ok(())
+    }
+
     pub fn snap(&self) -> Result<Snap, Invalid> {
         Ok(if self.grid {
             Snap {
@@ -543,6 +621,9 @@ impl Studio {
     }
 
     pub fn resize(&mut self, id: &str, dx: f64, dy: f64) -> Result<(), StudioError> {
+        if self.editor.selection().len() != 1 || !self.editor.selection().contains(id) {
+            return Err(StudioError::NoSelection);
+        }
         let el = self
             .editor
             .template()
@@ -579,6 +660,12 @@ impl Studio {
     }
 
     pub fn properties(&self) -> Vec<(Property, String)> {
+        if let Some(name) = self.editor.selected_group() {
+            return vec![(Property::GroupName, name.into())];
+        }
+        if self.editor.selection().len() != 1 {
+            return Vec::new();
+        }
         let Some(el) = self.selected() else {
             return Vec::new();
         };
@@ -605,6 +692,15 @@ impl Studio {
                 }
             }
             Content::RepeatRows { layout } => rows::properties(&mut properties, layout),
+            Content::Vector { path, .. } if editable_path(path) => {
+                properties.push((Property::PathPoints, path.len().to_string()));
+                for (i, op) in path.iter().enumerate() {
+                    if let PathOp::Move { to } | PathOp::Line { to } = op {
+                        properties.push((Property::PathX(i), to.x.mm().to_string()));
+                        properties.push((Property::PathY(i), to.y.mm().to_string()));
+                    }
+                }
+            }
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
                 properties.push((Property::TextSize, style.size.mm().to_string()));
@@ -642,9 +738,12 @@ impl Studio {
     }
 
     pub fn set_property(&mut self, property: Property, text: &str) -> Result<(), StudioError> {
+        if self.editor.selection().len() != 1 && property != Property::GroupName {
+            return Err(StudioError::NoSelection);
+        }
         let mut selected = self.selected().ok_or(StudioError::NoSelection)?.clone();
         let invalid = |expected| StudioError::Input {
-            field: property.title().into(),
+            field: property.label(),
             expected,
         };
         let length = || {
@@ -655,6 +754,37 @@ impl Studio {
             Ok::<_, StudioError>(Length::new(value, Unit::Mm)?)
         };
         match property {
+            Property::PathPoints | Property::PathX(_) | Property::PathY(_) => {
+                let Content::Vector { path, .. } = &mut selected.content else {
+                    return Err(invalid("an open line path"));
+                };
+                if !editable_path(path) {
+                    return Err(invalid("an open line path"));
+                }
+                if let Property::PathX(i) | Property::PathY(i) = property {
+                    let Some(PathOp::Move { to } | PathOp::Line { to }) = path.get_mut(i) else {
+                        return Err(invalid("an existing point"));
+                    };
+                    let (coordinate, limit) = if property == Property::PathX(i) {
+                        (&mut to.x, selected.bounds.width)
+                    } else {
+                        (&mut to.y, selected.bounds.height)
+                    };
+                    let value = length()?;
+                    if value < Length::ZERO || value > limit {
+                        return Err(invalid("a local coordinate within the path bounds"));
+                    }
+                    *coordinate = value;
+                } else {
+                    let count = text
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (2..=16).contains(n))
+                        .ok_or_else(|| invalid("2 to 16 points"))?;
+                    authoring::resize_polyline(path, count)?;
+                }
+            }
             Property::Name => selected.name = text.into(),
             Property::X => selected.bounds.x = length()?,
             Property::Y => selected.bounds.y = length()?,
@@ -704,6 +834,7 @@ impl Studio {
                 _ => return Err(invalid("a barcode with a fixed value")),
             },
             Property::Binding => return self.bind_field(text),
+            Property::GroupName => return Ok(self.editor.rename_group(text)?),
             Property::TextSize => match &mut selected.content {
                 Content::Text { style, .. } | Content::Field { style, .. } => {
                     style.size = length()?
@@ -881,7 +1012,12 @@ impl Studio {
                         return Err(error.into());
                     };
                     let draft = draft.get_or_insert_with(|| self.editor.template().clone());
-                    draft.elements.remove(index);
+                    let omitted = draft.elements.remove(index);
+                    draft.locked_layers.remove(&omitted.id);
+                    draft.groups.retain(|_, members| {
+                        members.remove(&omitted.id);
+                        members.len() >= 2
+                    });
                     issues.push(error.to_string());
                 }
             }

@@ -1,6 +1,6 @@
 use ir::{
-    BarcodeStyle, Bounds, Content, Element, Expr, Length, Point, ShapeStyle, Symbology, TextStyle,
-    Unit, ValueType, Variable,
+    BarcodeStyle, Bounds, Content, Element, Expr, Length, PathOp, Point, ShapeStyle, Symbology,
+    TextStyle, Unit, ValueType, Variable,
 };
 
 use super::{Studio, StudioError};
@@ -31,10 +31,17 @@ pub enum InsertKind {
     Barcode,
     Rectangle,
     Line,
+    Path,
 }
 
 impl InsertKind {
-    pub const ALL: [Self; 4] = [Self::Text, Self::Barcode, Self::Rectangle, Self::Line];
+    pub const ALL: [Self; 5] = [
+        Self::Text,
+        Self::Barcode,
+        Self::Rectangle,
+        Self::Line,
+        Self::Path,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -42,6 +49,7 @@ impl InsertKind {
             Self::Barcode => "barcode",
             Self::Rectangle => "rectangle",
             Self::Line => "line",
+            Self::Path => "path",
         }
     }
 
@@ -51,6 +59,7 @@ impl InsertKind {
             Self::Barcode => "Code 128",
             Self::Rectangle => "Rectangle",
             Self::Line => "Line",
+            Self::Path => "Path",
         }
     }
 }
@@ -67,6 +76,46 @@ pub fn stock_length(field: &str, raw: &str, unit: Unit) -> Result<Length, Studio
             expected: "a positive physical length up to 100000 mm",
         })?;
     Ok(length)
+}
+
+/// Keep both endpoints. Add points along the final segment without changing its shape.
+pub(super) fn resize_polyline(path: &mut Vec<PathOp>, count: usize) -> Result<(), StudioError> {
+    if count <= path.len() {
+        path.drain(count - 1..path.len() - 1);
+        return Ok(());
+    }
+    let [
+        ..,
+        PathOp::Move { to: start } | PathOp::Line { to: start },
+        PathOp::Line { to: end },
+    ] = path.as_slice()
+    else {
+        return Err(StudioError::Input {
+            field: "Points".into(),
+            expected: "an open line path",
+        });
+    };
+    let (start, end) = (*start, *end);
+    let segments = count - path.len() + 1;
+    let last = path.len() - 1;
+    for i in 1..segments {
+        let between = |a: Length, b: Length| {
+            Length::new(
+                a.mm() + (b.mm() - a.mm()) * i as f64 / segments as f64,
+                Unit::Mm,
+            )
+        };
+        path.insert(
+            last + i - 1,
+            PathOp::Line {
+                to: Point {
+                    x: between(start.x, end.x)?,
+                    y: between(start.y, end.y)?,
+                },
+            },
+        );
+    }
+    Ok(())
 }
 
 impl Studio {
@@ -117,6 +166,36 @@ impl Studio {
                     stroke: mm((w.min(h) * 0.02).min(0.5))?,
                 },
             },
+            InsertKind::Path => {
+                bounds.width = mm((w * 0.3).min(24.0))?;
+                bounds.height = mm((h * 0.2).min(10.0))?;
+                Content::Vector {
+                    path: vec![
+                        PathOp::Move {
+                            to: Point {
+                                x: Length::ZERO,
+                                y: bounds.height,
+                            },
+                        },
+                        PathOp::Line {
+                            to: Point {
+                                x: mm(bounds.width.mm() / 2.)?,
+                                y: Length::ZERO,
+                            },
+                        },
+                        PathOp::Line {
+                            to: Point {
+                                x: bounds.width,
+                                y: bounds.height,
+                            },
+                        },
+                    ],
+                    style: ShapeStyle {
+                        fill: false,
+                        stroke: mm((w.min(h) * 0.02).min(0.5))?,
+                    },
+                }
+            }
             InsertKind::Line => {
                 bounds.y = mm(h * 0.43)?;
                 bounds.height = mm((h * 0.02).min(0.5))?;

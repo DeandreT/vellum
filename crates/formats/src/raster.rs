@@ -131,7 +131,7 @@ fn element_transform(item: &Item<'_>) -> Transform {
     let element = item.element;
     let angle = element.rotation.degrees() as f32;
     Transform::from_rotate(angle)
-        .post_translate(element.bounds.x.mm() as f32, element.bounds.y.mm() as f32)
+        .post_translate(item.bounds.x.mm() as f32, item.bounds.y.mm() as f32)
 }
 
 struct Pen<'a> {

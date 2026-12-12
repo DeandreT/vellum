@@ -303,7 +303,7 @@ Build the bridge in a Windows .NET Framework 4.8 developer shell, placing the
 result next to `vellum-integrations.exe`:
 
 ```powershell
-csc.exe /nologo /warnaserror /platform:x64 /r:System.Data.dll /r:System.Web.Extensions.dll /out:Vellum.OleDbBridge.exe integrations/windows-bridge/OleDbBridge.cs
+csc.exe /nologo /warnaserror /platform:x64 /r:System.Data.dll /r:System.Web.Extensions.dll /out:Vellum.OleDbBridge.exe (Get-Item -LiteralPath 'integrations\windows-bridge\OleDbBridge.cs').FullName
 vellum-integrations.exe submit-oledb --server tcp:sql.example.test,1433 --catalog Warehouse --mapping carton-lookup.v1.json --view fulfillment.carton_lookup --key-column carton_id --key CARTON-0042
 ```
 

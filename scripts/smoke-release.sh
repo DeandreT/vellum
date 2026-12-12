@@ -24,11 +24,19 @@ for bundle in "$temp/native" "$temp/site/studio"; do
   test -s "$notices/LICENSES.txt"
 done
 test -s "$temp/site/studio/THIRD-PARTY-NOTICES/trunk-LICENSE-MIT"
+grep -Fq 'The author disclaims copyright' "$temp/native/THIRD-PARTY-NOTICES"/libsqlite3-sys-*/SQLITE-NOTICE.txt
+grep -Fq 'Community Data License Agreement' "$temp/native/THIRD-PARTY-NOTICES"/webpki-roots-*/LICENSE
+test -s "$temp/native/integrations/README.md"
+test -s "$temp/native/integrations/fixtures/wms-cartons.mapping.json"
+env -u VELLUM_FIXTURE_PUBLICATION python3 -X utf8 integrations/tests/wms_contract.py "$temp/native/vellum-integrations"
 (
   cd "$temp/native"
   docs=(RELEASING.md ARCHITECTURE.md)
   if grep -Fq '(PILOT.md)' README.md; then
     docs+=(PILOT.md)
+  fi
+  if grep -Fq '(PRINTING.md)' README.md; then
+    docs+=(PRINTING.md)
   fi
   for doc in "${docs[@]}"; do
     if [[ ! -s $doc ]]; then

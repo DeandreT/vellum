@@ -3,8 +3,7 @@ name: CI
 on:
   push:
     branches: ['**']
-  pull_request:
-    branches: [main]
+  pull_request: {}
 
 permissions:
   contents: read
@@ -32,9 +31,41 @@ jobs:
           bash scripts/ci-tool.sh actionlint "$RUNNER_TEMP/vellum-bin"
           "$RUNNER_TEMP/vellum-bin/actionlint"
           shellcheck scripts/*.sh
+          python3 -B scripts/test-qualify-release.py
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Replay managed capture after lost claim and receipt acknowledgements
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/check-managed-print.py target/debug/vellum
+      - name: Check production integration client
+        run: |
+          cargo fmt --manifest-path integrations/Cargo.toml --check
+          cargo clippy --locked --manifest-path integrations/Cargo.toml --all-targets -- -D warnings
+          cargo build --locked --manifest-path integrations/Cargo.toml --bin vellum-integrations --example workflow_sdk
+          set -eo pipefail
+          unset VELLUM_FIXTURE_PUBLICATION VELLUM_WORKFLOW_EVIDENCE_DIR PYTHONOPTIMIZE
+          client="$PWD/integrations/target/debug/vellum-integrations"
+          export VELLUM_WORKFLOW_VELLUM_BIN="$PWD/target/debug/vellum"
+          export VELLUM_WORKFLOW_SDK_BIN="$PWD/integrations/target/debug/examples/workflow_sdk"
+          for binary in "$client" "$VELLUM_WORKFLOW_VELLUM_BIN" "$VELLUM_WORKFLOW_SDK_BIN"; do
+            [[ -f "$binary" && -x "$binary" ]]
+          done
+          python3 integrations/tests/wms_contract.py "$client"
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          python3 integrations/tests/workflow_contract.py "$client" 2>&1 | tee "$log"
+          for case_name in test_ordered_routes_exact_proof_and_callback_replay \
+              test_workflow_cannot_coerce_scalar_or_nested_input_to_a_table \
+              test_malformed_or_cross_tenant_plan_starts_no_admission \
+              test_lost_stdout_callback_leaves_the_durable_outcomes; do
+            grep -Eq "^$case_name \\(.*WorkflowContract\\.$case_name\\) \\.\\.\\. ok$" "$log"
+          done
+          grep -Fxq OK "$log"
+          python3 -B integrations/tests/conditional_cartons.py "$client" "$VELLUM_WORKFLOW_SDK_BIN" 2>&1 | tee "$log"
+          case_name=test_conditional_routes_exhaustion_and_same_key_recovery
+          grep -Eq "^$case_name \\(.*ConditionalCartons\\.$case_name\\) \\.\\.\\. ok$" "$log"
+          grep -Fxq OK "$log"
 
   packages:
     name: Package and smoke test
@@ -49,3 +80,64 @@ jobs:
           web: 'true'
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
       - run: bash scripts/smoke-release.sh "$RUNNER_TEMP/vellum-dist"
+
+  windows:
+    name: Windows x64 MSVC package and tests
+    # Test the PR merge result, then main after landing. Topic pushes do not
+    # duplicate that build, and Release tests its own Windows archive.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/package-windows
+        with:
+          test-workspace: 'true'
+      - name: Check printerless prepared capture restart
+        shell: bash
+        timeout-minutes: 5
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          set -eo pipefail
+          tests=(
+            managed::journal::restart::prepared_restart
+            managed::journal::restart::prepared_restart_damage
+          )
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p cli --bin vellum \
+            -- --ignored --exact "${tests[@]}" --test-threads=1 --color never --show-output | tee "$log"
+          for test in "${tests[@]}"; do
+            grep -F "test $test ... ok" "$log" > /dev/null
+          done
+          grep -F 'test result: ok. 2 passed;' "$log" > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vellum-windows-dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Capture the packaged Windows studio
+        id: studio
+        if: github.repository == 'DeandreT/vellum' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 2
+        # The VM may not expose an interactive D3D11 desktop. Preserve its
+        # diagnostics, and require actual inspected UI proof before merging.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'vellum-windows-dist') -Filter *.zip
+          $package = Join-Path $env:RUNNER_TEMP 'vellum-windows-studio'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $package
+          ./scripts/smoke-windows-studio.ps1 -PackageRoot $package `
+            -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'vellum-windows-evidence')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.studio.outcome != 'skipped' }}
+        with:
+          name: windows-studio-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vellum-windows-evidence
+          retention-days: 7

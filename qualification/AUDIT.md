@@ -1,0 +1,252 @@
+# Release qualification audit · revision 1
+
+Procedure established 2026-12-11. Use with the [qualification matrix](../QUALIFICATION.md)
+and [fixture definitions](FIXTURES.md).
+
+## Before the run
+
+1. Freeze the candidate commit, matrix/fixture revisions, editions, workflows,
+   profiles and required variants. Identify the owner and evidence location for
+   each case before starting. An unstated environment is not a supported
+   profile. For staged releases distinguish preview identity, tag identity,
+   and the exact public consumer intake.
+2. Write the UTC audit date, source commit, release tag/ref, signing workflow
+   identity, artifact tuple (name, SHA-256, platform), and OCI digests if used.
+   On a clean consumer machine independently verify GitHub Attestations and
+   Cosign per the [release verification guide](../RELEASING.md); demonstrate
+   rejection of a wrong identity and altered bytes. Test only the verified
+   copy. For hosted promotion use the same signed digest in each environment.
+3. Record OS version/edition, CPU, drivers, browser/graphics/device versions,
+   test topology, fixture hashes, and the relevant policy/limits. Use fresh
+   install prefixes and browser profiles; package fixture paths with spaces
+   on Windows. Record the exact Windows client OS build separately from
+   Windows Server or cross-compile CI. Avoid user profiles, real printers
+   and cloud resources unless the particular lane was approved.
+
+## Execute and record
+
+Keep feature checks, artifact/installation checks, native UI operation,
+capture receipts, real hardware/physical evidence, cloud acceptance and
+recoverability in separate cells. For each run record:
+
+```text
+case + fixture revision:
+UTC date and owner:
+release ref, commit, artifact hash:
+profile and input hashes:
+steps or runnable entry point:
+expected result and qualification boundary:
+observed result (pass / fail / not run):
+evidence file or stable reference:
+follow-up or explicit scope ruling:
+```
+
+For 1.1, invoke the cross-platform reference check after verification and
+extraction, with Python 3 and no service account:
+
+```powershell
+py -3 scripts/check-carton-artifact.py --cli 'C:\test slot\vellum.exe' `
+  --examples 'C:\test slot\examples' --version 1.1.0
+```
+
+```bash
+python3 scripts/check-carton-artifact.py --cli /absolute/path/to/vellum \
+  --examples /absolute/path/to/examples --version 1.1.0
+```
+
+Substitute the actual release version. The check covers `F01` CLI in a new
+temporary directory. It does not download, sign, install, start a studio or
+open a printer connection. Run the normal installed desktop and browser entry
+points separately and retain readable screenshots from the real applications.
+Keep file-level web equivalence receipts if reusing an identical runtime
+qualification. For older file compatibility, run the
+[install and rollback procedure](../PILOT.md#verify-an-upgrade-and-rollback)
+against genuine artifacts and fixture files for the named versions.
+
+For connected work, run local fault cases before disposable Azure, staged
+recovery and an approved site/hardware pilot. Once the service lane exists,
+every service PR must pass `13-LOCAL` against disposable, digest-pinned Floci
+and real PostgreSQL through the actual SDK and HTTP role paths. Use
+`service/scripts/test-local.sh` once it lands. Record a failed or unavailable
+dependency as missing/partial, never as a pass. A completion receipt needs
+both success and denial/fault outcomes where named: authorization, repeated
+submission, rollback and restore, and operator reconciliation of ambiguous
+handoffs. Store sensitive staging/hardware evidence in the approved private
+evidence location; publish only sanitized inputs, precise profile boundaries
+and evidence references. Nothing in this procedure authorizes expense,
+deployment, site enrollment or physical device use.
+
+## Candidate and stable
+
+At 1.9 freeze the audit snapshot, cases and evidence. A change in artifact,
+fixtures, environment or behavior invalidates the affected results unless the
+tested bytes/path are proved identical. For 2.0 stable repeat the release
+consumer intake and affected cases across the frozen cells. All mandatory
+cells must qualify; keep missing support visible and resolve it or explicitly
+change scope before release. Retain dated artifact manifests, signing proofs,
+logs, date/profile, actual native/browser screenshots and real cloud/physical
+evidence. Store copies at their designated retention location and confirm
+readback before removing disposable working copies.
+
+## 1.0 evidence baseline
+
+2026-12-10 · [Public v1.0.0](https://github.com/DeandreT/vellum/releases/tag/v1.0.0)
+at `9c6d6c04162a4c30d8b4d88c46ba7f8340afd651` and
+[tag workflow](https://github.com/DeandreT/vellum/actions/runs/48677083223).
+The six anonymous downloads matched published digests. Independent consumer
+acceptance verified both signing systems against the exact tag/commit,
+rejected tampered assets and wrong identities, and reproduced `F01` locally.
+The actual released Linux GPUI rendered the carton and reopened the earlier
+bin on Arch X11/Mesa software Vulkan. The public web runtime matched the
+previously qualified Chromium 158 and Firefox 161 preview bytes. The published
+installation guide was separately exercised with actual 1.0.0 and 0.9.0 tag
+identities, switching the native and web releases together. See the
+[1.0 profile boundary](../PILOT.md#tested-release-environments) and
+[native/web release-preparation evidence](https://github.com/DeandreT/vellum/pull/4).
+This establishes no native Windows client, physical printer/RFID, connected
+service, or 2.0 qualification.
+
+## Landed evidence · 2026-12-11
+
+### Windows Server artifact rehearsal
+
+[PR #5](https://github.com/DeandreT/vellum/pull/5) landed at
+`c183d84c474ce506956a22886eee6d2fec57a0b7`. The
+[Server 2025 Windows x64 MSVC ZIP job](https://github.com/DeandreT/vellum/actions/runs/48850984953)
+ran the extracted CLI and captured the
+[actual studio window](https://github.com/user-attachments/assets/2302c571-affc-4031-892b-40e3e550cf66).
+The [nonpublishing signed rehearsal](https://github.com/DeandreT/vellum/actions/runs/48851188001)
+verified GitHub provenance and Cosign against its exact ref and source tree;
+the Windows ZIP reproduced the exact 544-byte carton. Signed Linux and web
+rehearsal archives also passed the consumer checks. This is not a public Windows
+release, clean Windows 11 run, or two-version Windows upgrade/rollback.
+
+### Editable migration CLI
+
+[PR #8](https://github.com/DeandreT/vellum/pull/8) landed at
+`88f05ca66c5f20458b9870478f651bf071ca319d`. An independent decoder read
+`00001234` and `00005678` from the reviewed Linux CLI's renders at 203 and
+300 dpi. The CLI kept the original and reopened the prior carton package
+with exact reference ZPL. It refused to write on missing live counter
+mapping or on explicit barcode overflow in physical or dot-rounded
+geometry. Fitting explicit and legacy auto-sized barcodes rendered as
+SVG, PDF and PNG.
+
+[PR #72](https://github.com/DeandreT/vellum/pull/72) landed at
+`c91b2df20ef663223f0c1d0317823491109e7109`. Its joined CLI check reproduced
+identical raster output after relocating an explicitly mapped SVG package.
+Direct and indirect PDF image types follow the same policy: supported
+1-bit artwork is placed and unsupported required artwork refuses before
+writing. Neither receipt establishes studio operation, other asset or font
+profiles, live counter continuation, or paper output.
+
+### Synthetic print station fixtures
+
+[PR #69](https://github.com/DeandreT/vellum/pull/69) landed at
+`d1936df932f1cf2289a7595353ffe99f9602a17a`. The
+[station fixtures](../examples/print-qualification/README.md) cover 203/300/600
+dpi reference renders and synthetic SSCC-96 target, adjacent and interrupted
+cases. Reference ZPL preserved all three expected identifiers; the readback
+procedure pairs each printed item to its own tag. No printer, scanner, CUPS
+daemon or RFID reader was qualified.
+
+[PR #88](https://github.com/DeandreT/vellum/pull/88) landed at
+`ba95e105a98a9b04817837ae833e23d94499e469`. Its offline CLI prepared all
+three SSCC-96 expectations and kept the reference carton bytes unchanged.
+The match receipt identifies the observations as synthetic; adjacent and
+interrupted readback stayed quarantined without authorizing another encode.
+The linked capture journal remained unchanged.
+
+### Synthetic WMS client
+
+[PR #7](https://github.com/DeandreT/vellum/pull/7) landed at
+`a5957d6688a602ccfd87272781f40b3a03bc3118`. Its Linux client and
+[loopback contract fixture](../integrations/tests/wms_contract.py) exercise
+mixed valid and invalid rows, exact leading zeros, admission of genuine
+records only, and stable job keys across retry and a lost response. This
+does not qualify the hosted API, service-to-agent job, live WMS, or hardware.
+
+### Controlled-release policy
+
+[PR #32](https://github.com/DeandreT/vellum/pull/32) landed at
+`c30aae02c1d280b2624919290bd251dc20f6a11f`. The
+[library fixture](../crates/release-policy/tests/carton.rs) checks segregated
+release decisions, exact retained package comparison, publication lifecycle
+rules, and selecting historical records by their original identity. This
+does not qualify hosted approval or external identity enforcement.
+
+### Linux managed agent
+
+[PR #14](https://github.com/DeandreT/vellum/pull/14) landed at
+`1a4dab9cdee52455a4eb8254c9d0e93da7bd577c`, identical to the joined tree
+tested with the Linux CLI and spooler. The
+[loopback fixture](../scripts/check-managed-print.py) reproduced the exact
+carton, preserved claim/receipt identity across lost responses, denied
+corrupt payloads and bounded a slow handoff. An interrupted handoff stayed
+uncertain without a second printer connection. The joined tests also
+covered the migrated CLI entry points and the printing guide's packaging
+contract. This is not the combined service stack, Windows runtime, a live
+CUPS backend, or physical output.
+
+### Windows installation helper
+
+[PR #75](https://github.com/DeandreT/vellum/pull/75) landed at
+`1b6278d7557e2898c74d58e6d7d51ef612400156`. PowerShell on Linux verified the
+actual signed Windows rehearsal ZIP before staging, preserved retained
+data, and denied tampered input and unavailable rollback. This does not
+establish Windows execution or upgrade/rollback between two released
+Windows versions.
+
+### Synthetic production sources
+
+[PR #74](https://github.com/DeandreT/vellum/pull/74) landed at
+`2071b1a7173c8eba93898ffb21b88ba418f79f2f`. The [integration fixture](../integrations/tests/wms_contract.py)
+exercises read-only parameterized SQLite joins and local mapped jobs.
+JSON Lines rejects unsupported shapes, out-of-range integer tokens and
+nonfinite decimal tokens without submitting those records. Later genuine
+records, both signed integer boundaries and finite decimals are accepted.
+The SQLite client refuses a query containing an embedded NUL before SQLite
+opens the database. This covers synthetic adapters only, not real ERP/WMS/MES
+connections, production drivers or the combined service path.
+
+[PR #79](https://github.com/DeandreT/vellum/pull/79) landed at
+`b293e4bca132e5626fe8d438347d3d9e63cc3530`. The local HTTP CSV fixture
+retained a complete bounded snapshot before admission, refused incomplete
+responses and redirects, and replayed the retained records without a
+refetch. [PR #82](https://github.com/DeandreT/vellum/pull/82) landed at
+`c2876255952b2c95e4b33b00825edff82b4a6f18`. The typed TSV and flat XML
+fixture preserved text IDs, dates, Unicode and meaningful whitespace inside
+fields while rejecting malformed or conflicting records. JSON Lines is a
+separate input path from an ordinary JSON document.
+
+### Local carton service
+
+[PR #13](https://github.com/DeandreT/vellum/pull/13) landed at
+`41df0859c8fa3f33db0da4cbb6788a4bdba0c49a`. The
+[joined service fixture](../service/tests/carton.rs) used disposable PostgreSQL
+and storage emulation. It checked SDK conflicts, exact carton bytes, durable
+attempts and receipts, and no regrant of unsafe restored jobs. The synthetic
+WMS CLI admitted two valid rows, returned the same job IDs on replay,
+rejected the two invalid rows individually, and reported the reference
+544-byte digest through job status. This covers the local service and WMS
+paths; the full browser/agent workflow, broader recovery and live Azure
+remain separate.
+
+### Software thermal profiles
+
+[PR #90](https://github.com/DeandreT/vellum/pull/90) landed at
+`774a27c481f084f3c202ca8333fa6d82f795948b`. The
+[thermal fixture](../scripts/check-thermal-profiles.py) captured explicit
+native and raster payloads for ZPL, EPL, TSPL and CPCL. It verified
+normalized raster equality, ZPL font/graphic/form download and variable
+recall bytes, and refusal for missing or changed assets and unsupported
+glyphs. A valid TrueType subset lacking printable ASCII was refused before
+writing a download.
+
+[PR #93](https://github.com/DeandreT/vellum/pull/93) landed at
+`cf65bd085fcf1cdfb775caec0e2f3f5ed1d19352`. The
+[media fixture](../crates/cli/tests/thermal_media.rs) compared compiled
+payloads with file capture for gap/tear-off, continuous/cutter, mark/peel
+and gap/rewind at 203/300/600 dpi. With no media request, `F01` stayed
+exact. These commands and coordinates do not establish physical sensor
+behavior, registration, finishing, stock compatibility or grade.

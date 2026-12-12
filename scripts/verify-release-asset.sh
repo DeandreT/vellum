@@ -19,4 +19,6 @@ gh attestation verify "$asset" --repo "$repo" \
   --source-ref "$ref" --source-digest "$sha" --deny-self-hosted-runners \
   --predicate-type https://slsa.dev/provenance/v1
 cosign verify-blob --bundle "$asset.sigstore.json" \
-  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$asset"
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
+  --certificate-github-workflow-repository "$repo" \
+  --certificate-github-workflow-ref "$ref" --certificate-github-workflow-sha "$sha" "$asset"

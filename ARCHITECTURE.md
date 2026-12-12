@@ -61,6 +61,61 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   logistics AIs and supported measure AIs. Check digits, field lengths,
   characters, calendar dates and non-predefined-length separators are checked.
   This is an application-identifier subset, with errors for unrecognized AIs.
+- GS1 DataMatrix (`gs1_data_matrix`) is a distinct ECC200 trade-item symbol.
+  Its profile requires GTIN `(01)` and supports lot `(10)`, production date
+  `(11)`, packaging date `(13)`, best-before `(15)`, expiry `(17)` and serial
+  `(21)`. The encoder preserves the supplied AI order and text, emits leading
+  FNC1 and inserts ASCII GS after non-predefined fields when another field
+  follows. The shared renderer reserves a one-module quiet zone and sends
+  exact modules as a monochrome graphic for thermal formats. Plain `data_matrix`
+  retains its existing meaning; older readers may reject the new variant.
+  The [trade-item fixture](examples/gs1-datamatrix.vellum) has an independent
+  PNG and ZPL-graphic decode check: with ZXingReader 3.2 on `PATH`, run
+  `cargo test --locked -p cli --test gs1_datamatrix -- --include-ignored`.
+
+- GS1 Digital Link QR (`gs1_digital_link_qr`) accepts a bounded
+  [uncompressed Digital Link URI](https://ref.gs1.org/standards/digital-link/uri-syntax/1.7.0):
+  ASCII HTTPS and `/01/<GTIN>` with the check digit, optional path qualifiers
+  `(22)`, `(10)`, `(21)` in that order, and date query attributes `(11)`, `(13)`,
+  `(15)`, `(17)`. This profile requires the URL parser's canonical spelling,
+  including a lowercase DNS hostname, with no path prefix or trailing slash.
+  Qualifier values must use Vellum's supported GS1 character set, which excludes
+  parentheses even when percent-escaped. The QR symbol retains the exact URI
+  bytes, including percent escapes and leading zeros. An optional caption shows
+  the decoded AIs.
+  The shared renderer reserves four QR modules of quiet zone and uses a
+  monochrome graphic for thermal output. The studio never contacts the URI.
+  With ZXingReader 3.2 on `PATH`, the [fixture](examples/gs1-digital-link.vellum)
+  can be decoded with `cargo test --locked -p cli --test gs1_digital_link -- --include-ignored`.
+- Standard PDF417 (`pdf417`) accepts up to 384 UTF-8 bytes without control
+  characters. It uses UTF-8 ECI 26, four data columns, 3-module-tall rows,
+  error correction level 2, and a 2-module quiet zone on each side. Those
+  dimensions round with the selected `module` width at the requested DPI.
+  The [UTF-8 fixture](examples/pdf417-utf8.vellum) can be independently decoded
+  with `cargo test --locked -p cli --test pdf417 -- --include-ignored`
+  with ZXingReader 3.2 on `PATH`.
+- GS1 DataBar Omnidirectional and Limited take one `(01)` GTIN with its check
+  digit. Limited accepts only indicator 0 or 1. DataBar Expanded starts with
+  `(01)` and can encode additional supported AIs up to its capacity, preserving
+  AI order, group separators and leading zeros. The shared renderer enforces
+  33X, 10X and 34X minimum bar heights respectively, with X the rendered module
+  width, and reserves a 1X white margin on either side. Thermal formats print
+  the validated geometry as a graphic.
+- `gs1_data_bar_omni_composite_a` requires exactly `(01)` GTIN followed by
+  `(17)` expiration date. The date goes in the four-column CC-A component,
+  above the one-module separator and linked 33X Omnidirectional component.
+  Three two-module CC-A rows carry eight data codewords and four parity
+  codewords. The shared renderer uses the exact stacked geometry, a one-module
+  white margin on every side, and both fields in the optional caption.
+- `usps_intelligent_mail` takes a 20-digit tracking string and an optional
+  hyphen followed by 0, 5, 9 or 11 routing digits. Bind both fields as text
+  to preserve leading zeros; the barcode identifier's second digit is 0–4.
+  The encoder derives the 11-bit frame check sequence from the data. The
+  renderer uses 65 four-state bars at 22 bars/inch, 3.683 mm full height and
+  1.27 mm tracker height with the selected bar width. It keeps physical white
+  space around the symbol and rounds each bar's position individually for
+  raster/thermal output. This validates symbol data and geometry; it does not
+  validate USPS assignments, mailpiece placement or mailing eligibility.
 
 ## Revision and print contracts
 

@@ -1,5 +1,9 @@
 mod export;
 mod lines;
+mod media;
+mod profile;
+mod resident;
+mod resident_lines;
 mod zpl;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +20,11 @@ use crate::{
 };
 
 pub(crate) use export::compile;
+pub use media::{ZplFinishing, ZplMedia, ZplMediaMode, ZplSensor};
+pub use profile::{
+    LineResident, Provisioning, ResidentDialect, ResidentFont, ResidentInventory, ThermalOutput,
+    ThermalProfile, ZplResident,
+};
 
 pub(crate) fn import(
     format: InputFormat,

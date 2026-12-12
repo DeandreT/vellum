@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use editor::{
     SearchTarget,
-    studio::{Output, Property, Sample, Studio},
+    studio::{InsertKind, Output, Property, Sample, Studio, VARIABLE_TYPES, stock_length},
 };
 use formats::{Diagnostic, Severity};
-use ir::{Dpi, ValueType};
+use ir::{Dpi, Unit, ValueType};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, HtmlInputElement, KeyboardEvent};
@@ -17,6 +17,8 @@ use crate::{
 
 type Status = RwSignal<Option<String>>;
 type State = RwSignal<Studio>;
+
+mod sheet;
 
 pub fn app() -> impl IntoView {
     match from_url() {
@@ -30,6 +32,8 @@ pub fn app() -> impl IntoView {
 fn studio_view(studio: State) -> impl IntoView {
     let status = RwSignal::new(None::<String>);
     let drawer = RwSignal::new(false);
+    let new_label = RwSignal::new(false);
+    let sheet = RwSignal::new(false);
     let digest = Memo::new(move |_| {
         studio.with(|state| {
             state
@@ -39,8 +43,12 @@ fn studio_view(studio: State) -> impl IntoView {
         })
     });
     let keyboard = move |event: KeyboardEvent| {
-        if event.key() == "Escape" && drawer.get_untracked() {
+        if event.key() == "Escape"
+            && (drawer.get_untracked() || new_label.get_untracked() || sheet.get_untracked())
+        {
             drawer.set(false);
+            new_label.set(false);
+            sheet.set(false);
             return;
         }
         if event
@@ -87,8 +95,19 @@ fn studio_view(studio: State) -> impl IntoView {
                         title="Ctrl+Z" on:click=move |_| mutate(studio, status, |s| s.history(false))>"Undo"</button>
                     <button disabled=move || studio.with(|s| !s.editor.can_redo())
                         title="Ctrl+Shift+Z" on:click=move |_| mutate(studio, status, |s| s.history(true))>"Redo"</button>
-                    <button class="primary" aria-expanded=move || drawer.get().to_string()
-                        on:click=move |_| drawer.update(|open| *open = !*open)>"Import label"</button>
+                    <button aria-expanded=move || drawer.get().to_string()
+                        on:click=move |_| {
+                            new_label.set(false);
+                            sheet.set(false);
+                            drawer.update(|open| *open = !*open);
+                        }>"Import label"</button>
+                    <button class="primary" aria-expanded=move || new_label.get().to_string()
+                        on:click=move |_| {
+                            drawer.set(false);
+                            sheet.set(false);
+                            status.set(None);
+                            new_label.update(|open| *open = !*open);
+                        }>"New label"</button>
                 </div>
             </header>
             <div class="workspace">
@@ -96,7 +115,7 @@ fn studio_view(studio: State) -> impl IntoView {
                 {canvas(studio, status)}
                 <aside class="right" aria-label="Inspector">
                     {inspector(studio, status)}
-                    {outputs(studio, status)}
+                    {outputs(studio, status, sheet)}
                 </aside>
             </div>
             <footer class="statusbar">
@@ -109,7 +128,67 @@ fn studio_view(studio: State) -> impl IntoView {
                 </span>
             </footer>
             {import_drawer(studio, status, drawer)}
+            <Show when=move || new_label.get()>
+                {move || new_label_form(studio, status, new_label)}
+            </Show>
+            <Show when=move || sheet.get()>
+                {move || sheet::dialog(studio, status, sheet)}
+            </Show>
         </main>
+    }
+}
+
+fn new_label_form(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
+    let name = RwSignal::new("Untitled label".to_owned());
+    let width = RwSignal::new("101.6".to_owned());
+    let height = RwSignal::new("50.8".to_owned());
+    let unit = RwSignal::new(Unit::Mm);
+    let update_unit = move |event| {
+        let old = unit.get_untracked();
+        let new = if event_target_value(&event) == "in" {
+            Unit::In
+        } else {
+            Unit::Mm
+        };
+        for dimension in [width, height] {
+            if let Ok(length) = stock_length("Stock", &dimension.get_untracked(), old) {
+                dimension.set(length.in_unit(new).to_string());
+            }
+        }
+        unit.set(new);
+    };
+    view! {
+        <div class="drawer-screen" on:click=move |_| open.set(false)></div>
+        <form class="drawer" aria-label="New label" on:submit=move |event| {
+            event.prevent_default();
+            mutate(studio, status, |s| {
+                s.create_blank(&name.get_untracked(), &width.get_untracked(),
+                    &height.get_untracked(), unit.get_untracked())?;
+                open.set(false);
+                Ok(())
+            });
+        }>
+            <div class="drawer-head"><div><span class="eyebrow">"DESIGN"</span><h2>"New blank label"</h2></div>
+                <button type="button" on:click=move |_| open.set(false)>"Close"</button>
+            </div>
+            <label><span>"Label name"</span><input required prop:value=move || name.get()
+                on:input=move |event| name.set(event_target_value(&event)) /></label>
+            <label><span>"Units"</span><select on:change=update_unit>
+                <option value="mm">"Millimetres (mm)"</option>
+                <option value="in">"Inches (in)"</option>
+            </select></label>
+            <div class="property-grid">
+                <label><span>"Width"</span><input required inputmode="decimal" prop:value=move || width.get()
+                    on:input=move |event| width.set(event_target_value(&event)) /></label>
+                <label><span>"Height"</span><input required inputmode="decimal" prop:value=move || height.get()
+                    on:input=move |event| height.set(event_target_value(&event)) /></label>
+            </div>
+            <Show when=move || studio.with(|s| s.blank_source().is_some())>
+                <p class="muted small">"This replaces the previous blank draft. Save that draft first to keep it."</p>
+            </Show>
+            <p class="import-error" role="status">{move || status.get()}</p>
+            <button type="submit" class="primary">"Create label"</button>
+        </form>
     }
 }
 
@@ -172,7 +251,7 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                     </button>
                 }).collect_view()}
                 {move || studio.with(|s| s.imported_source().map(str::to_owned)).map(|source| view! {
-                    <button class="sample" aria-pressed=move || studio.with(|s| s.sample.is_none().to_string())
+                    <button class="sample" aria-pressed=move || studio.with(|s| s.is_imported().to_string())
                         on:click=move |_| {
                             query.set(String::new());
                             mutate(studio, status, |s| { s.open_imported(); Ok(()) });
@@ -181,6 +260,27 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                         <span><strong>"Imported draft"</strong><small>{source}</small></span>
                     </button>
                 })}
+                {move || studio.with(|s| s.blank_source().map(str::to_owned)).map(|source| view! {
+                    <button class="sample" aria-pressed=move || studio.with(|s| s.is_blank().to_string())
+                        on:click=move |_| {
+                            query.set(String::new());
+                            mutate(studio, status, |s| { s.open_blank(); Ok(()) });
+                        }>
+                        <span class="sample-symbol" aria-hidden="true">"□"</span>
+                        <span><strong>"Blank draft"</strong><small>{source}</small></span>
+                    </button>
+                })}
+            </div>
+            <div class="author-tools">
+                <span class="eyebrow">"ADD LAYER"</span>
+                <div class="action-row">
+                    {InsertKind::ALL.into_iter().map(|kind| view! {
+                        <button on:click=move |_| {
+                            query.set(String::new());
+                            mutate(studio, status, |s| s.insert(kind));
+                        }>{kind.title()}</button>
+                    }).collect_view()}
+                </div>
             </div>
             <div class="panel-head layer-head">
                 <span class="eyebrow">"DOCUMENT"</span>
@@ -219,6 +319,11 @@ fn content_name(content: &ir::Content) -> &'static str {
     match content {
         Text { .. } => "Text",
         Field { .. } => "Bound text",
+        ShapedText {
+            value: ir::Expr::Literal(_),
+            ..
+        } => "OpenType text",
+        ShapedText { .. } => "Bound OpenType text",
         Barcode { .. } => "Barcode",
         Rectangle { .. } => "Rectangle",
         Line { .. } => "Line",
@@ -261,6 +366,7 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                     |(id, fields)| view! {
                         <p class="selected-name">{id}</p>
                         <div class="property-grid">{fields.into_iter().map(|(key, value)| property(studio,status,key,value)).collect_view()}</div>
+                        <button class="remove-layer" on:click=move |_| mutate(studio, status, |s| Ok(s.editor.delete_selection()?))>"Remove layer"</button>
                     }.into_any(),
                 )}
             </details>
@@ -271,25 +377,129 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                         on:change=move |e| mutate(studio, status, |s| { s.save_defaults = event_target_checked(&e); Ok(()) }) />
                     "Save edits as draft defaults"
                 </label>
+                {preview_data_controls(studio, status)}
                 <div class="data-grid">
                     <For each=move || variables.get() key=|(name,kind)| (name.clone(), *kind as u8)
                         children=move |(name,kind)| data_field(studio,status,name,kind) />
                 </div>
+                {add_field(studio, status)}
             </details>
         </section>
     }
 }
 
 fn property(studio: State, status: Status, key: Property, value: String) -> impl IntoView {
+    if key == Property::Binding {
+        let names = Memo::new(move |_| {
+            studio.with(|s| {
+                s.editor
+                    .template()
+                    .variables
+                    .iter()
+                    .filter(|(_, variable)| variable.kind != ValueType::LookupTable)
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>()
+            })
+        });
+        return view! {
+            <label class="wide">
+                <span>{key.title()}</span>
+                <select disabled=move || names.with(Vec::is_empty) on:change=move |e| {
+                    mutate(studio, status, |s| s.set_property(key, &event_target_value(&e)));
+                }>
+                    <option value="" selected=value.is_empty() disabled>
+                        {move || if names.with(Vec::is_empty) { "Add a variable first" } else { "Choose a variable" }}
+                    </option>
+                    {move || names.get().into_iter().map(|name| {
+                        let selected = name == value;
+                        let option = name.clone();
+                        view! { <option value=option selected=selected>{name}</option> }
+                    }).collect_view()}
+                </select>
+            </label>
+        }.into_any();
+    }
     view! {
-        <label class:wide=matches!(key, Property::Name | Property::Text)>
+        <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue | Property::Expression)>
             <span>{key.title()}</span>
             <input prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
         </label>
+    }.into_any()
+}
+
+fn add_field(studio: State, status: Status) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let kind = RwSignal::new(ValueType::Text);
+    view! {
+        <form class="add-field" on:submit=move |event| {
+            event.prevent_default();
+            mutate(studio, status, |s| {
+                s.add_variable(&name.get_untracked(), kind.get_untracked())?;
+                name.set(String::new());
+                Ok(())
+            });
+        }>
+            <div class="property-grid">
+                <label><span>"Field name"</span><input required placeholder="item_id" prop:value=move || name.get()
+                    on:input=move |event| name.set(event_target_value(&event)) /></label>
+                <label><span>"Field type"</span><select on:change=move |event| {
+                    if let Ok(index) = event_target_value(&event).parse::<usize>()
+                        && let Some(value) = VARIABLE_TYPES.get(index) {
+                        kind.set(*value);
+                    }
+                }>
+                    {VARIABLE_TYPES.into_iter().enumerate().map(|(index, kind)| view! {
+                        <option value=index.to_string()>{editor::studio::variable_type_title(kind)}</option>
+                    }).collect_view()}
+                </select></label>
+            </div>
+            <button type="submit">"Add variable"</button>
+        </form>
+    }
+}
+
+fn preview_data_controls(studio: State, status: Status) -> impl IntoView {
+    let pending = RwSignal::new(None::<LocalFile>);
+    let generation = RwSignal::new(0_u64);
+    let loading = RwSignal::new(false);
+    view! {
+        <label>
+            <span>"Preview record (typed JSON)"</span>
+            <input aria-label="Preview record (typed JSON)" type="file" accept=".json,application/json"
+                on:change=move |event| {
+                    let input = event_target::<HtmlInputElement>(&event);
+                    read_file(input.files().and_then(|files| files.get(0)), pending, generation, loading, status);
+                } />
+        </label>
+        <div class="action-row">
+            <button disabled=move || loading.get() || pending.with(Option::is_none) on:click=move |_| {
+                pending.with_untracked(|value| {
+                    if let Some(file) = value {
+                        mutate(studio, status, |s| s.load_preview_data(&file.bytes));
+                    }
+                });
+            }>"Load preview data"</button>
+            <button disabled=move || studio.with(|s| s.editor.preview_record().is_empty())
+                on:click=move |_| mutate(studio, status, |s| s.load_preview_data(b"{}"))>
+                "Clear preview data"
+            </button>
+        </div>
     }
 }
 
 fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> impl IntoView {
+    if kind == ValueType::LookupTable {
+        let field = name.clone();
+        return view! {
+            <div class="muted small">
+                <span>{name} " · Lookup table · "</span>
+                {move || studio.with(|s| {
+                    let rows = s.variable_text(&field);
+                    if rows.is_empty() { "Load a preview record".into() } else { format!("{rows} · Preview only") }
+                })}
+            </div>
+        }.into_any();
+    }
     let read = name.clone();
     let edit = name.clone();
     let check = name.clone();
@@ -304,10 +514,10 @@ fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> i
                 prop:value=move || studio.with(|s| s.variable_text(&read))
                 on:input=move |e| mutate(studio, status, |s| s.set_variable(&edit, &event_target_value(&e))) />
         </label>
-    }
+    }.into_any()
 }
 
-fn outputs(studio: State, status: Status) -> impl IntoView {
+fn outputs(studio: State, status: Status, sheet: RwSignal<bool>) -> impl IntoView {
     let artifact = Memo::new(move |_| {
         studio.with(|s| {
             s.artifact()
@@ -364,6 +574,10 @@ fn outputs(studio: State, status: Status) -> impl IntoView {
             <div class="action-row">
                 <button class="primary" disabled=move || artifact.with(Result::is_err) on:click=save>"Download"</button>
                 <button disabled=move || artifact.with(|a| a.as_ref().ok().and_then(|a| a.text(format())).is_none()) on:click=copy>"Copy text"</button>
+                <button aria-expanded=move || sheet.get().to_string() on:click=move |_| {
+                    status.set(None);
+                    sheet.set(true);
+                }>"Sheet PDF"</button>
             </div>
         </section>
     }
@@ -377,11 +591,72 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
     }
 }
 
+#[derive(Clone, Copy)]
+struct ImportFile {
+    file: RwSignal<Option<LocalFile>>,
+    generation: RwSignal<u64>,
+    loading: RwSignal<bool>,
+    selected: RwSignal<bool>,
+    error: Status,
+}
+
+impl ImportFile {
+    fn new() -> Self {
+        Self {
+            file: RwSignal::new(None),
+            generation: RwSignal::new(0),
+            loading: RwSignal::new(false),
+            selected: RwSignal::new(false),
+            error: RwSignal::new(None),
+        }
+    }
+
+    fn blocked(self) -> bool {
+        self.loading.get() || self.selected.get() && self.file.with(Option::is_none)
+    }
+
+    fn control(
+        self,
+        label: &'static str,
+        accept: &'static str,
+        clear: &'static str,
+    ) -> impl IntoView {
+        let node = NodeRef::<leptos::html::Input>::new();
+        view! {
+            <label><span>{label}</span>
+                <input type="file" node_ref=node accept=accept on:change=move |event| {
+                    let input = event_target::<HtmlInputElement>(&event);
+                    let file = input.files().and_then(|files| files.get(0));
+                    self.selected.set(file.is_some());
+                    self.error.set(None);
+                    read_file(file, self.file, self.generation, self.loading, self.error);
+                } />
+            </label>
+            <Show when=move || self.selected.get()>
+                <button type="button" on:click=move |_| {
+                    if let Some(input) = node.get() {
+                        input.set_value("");
+                    }
+                    self.selected.set(false);
+                    self.error.set(None);
+                    read_file(None, self.file, self.generation, self.loading, self.error);
+                }>{clear}</button>
+            </Show>
+            <Show when=move || self.error.with(Option::is_some)>
+                <p class="import-error" role="status">{move || self.error.get()}</p>
+            </Show>
+        }
+    }
+}
+
 fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl IntoView {
     let pending = RwSignal::new(None::<LocalFile>);
     let pending_id = RwSignal::new(0_u64);
     let fallback = RwSignal::new(None::<LocalFile>);
     let fallback_id = RwSignal::new(0_u64);
+    let mapping = ImportFile::new();
+    let png = ImportFile::new();
+    let png_reference = RwSignal::new(String::new());
     let pending_loading = RwSignal::new(false);
     let fallback_loading = RwSignal::new(false);
     let tokens = RwSignal::new(String::new());
@@ -390,8 +665,21 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
             if let Some(file) = file {
                 let fallback =
                     fallback.with_untracked(|file| file.as_ref().map(|f| f.bytes.clone()));
-                mutate(studio, status, |s| {
-                    s.import(&file.name, &file.bytes, &tokens.get_untracked(), fallback)
+                let reference = png_reference.get_untracked();
+                mapping.file.with_untracked(|mapping| {
+                    png.file.with_untracked(|png| {
+                        mutate(studio, status, |s| {
+                            s.import_with_mappings(
+                                &file.name,
+                                &file.bytes,
+                                &tokens.get_untracked(),
+                                fallback,
+                                mapping.as_ref().map(|file| file.bytes.as_slice()),
+                                png.as_ref()
+                                    .map(|file| (reference.as_str(), file.bytes.as_slice())),
+                            )
+                        });
+                    });
                 });
             }
         });
@@ -424,7 +712,14 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                         read_file(input.files().and_then(|files| files.get(0)), fallback, fallback_id, fallback_loading, status);
                     } />
                 </label>
-                <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get() || fallback_loading.get()
+                {mapping.control("Import mapping · optional JSON", ".json,application/json", "Clear mapping")}
+                <label><span>"Linked SVG image reference"</span>
+                    <input type="text" placeholder="Exact reference from the diagnostic"
+                        on:input=move |event| png_reference.set(event_target_value(&event)) />
+                </label>
+                {png.control("Replacement PNG · optional local file", ".png,image/png", "Clear PNG")}
+                <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get()
+                    || fallback_loading.get() || mapping.blocked() || png.blocked()
                     on:click=submit>{move || if studio.with(|s| s.imported_source().is_some()) {
                         "Replace imported draft"
                     } else { "Import into draft" }}</button>
@@ -457,7 +752,7 @@ fn diagnostic_list(items: Vec<Diagnostic>) -> impl IntoView {
     view! {
         <ul class="diagnostics">
             {items.into_iter().map(|item| {
-                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported" };
+                let name = match item.severity { Severity::Warning => "Warning", Severity::Unsupported => "Unsupported", Severity::Info => "Info" };
                 view! { <li><strong>{name}</strong><code>{item.location}</code><span>{item.message}</span></li> }
             }).collect_view()}
         </ul>

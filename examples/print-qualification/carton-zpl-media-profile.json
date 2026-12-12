@@ -1,0 +1,12 @@
+{
+  "format": "zpl",
+  "dpi": 203,
+  "output": { "mode": "native" },
+  "media": {
+    "device": "f08-zpl-ii-software-capture",
+    "supported": [
+      { "sensor": "gap_web", "finishing": "tear_off" }
+    ],
+    "request": { "sensor": "gap_web", "finishing": "tear_off" }
+  }
+}

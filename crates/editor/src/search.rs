@@ -76,7 +76,10 @@ pub(super) fn find_hits(template: &Template, preview: &Record, query: &str) -> V
         properties(
             &mut fields,
             "preview",
-            preview.get(name).and_then(|v| serde_json::to_value(v).ok()),
+            preview
+                .get(name)
+                .filter(|value| !matches!(value, ir::Value::LookupTable(_)))
+                .and_then(|v| serde_json::to_value(v).ok()),
         );
         append(
             &mut hits,

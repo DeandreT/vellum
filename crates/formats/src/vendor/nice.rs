@@ -32,7 +32,7 @@ pub(super) fn import(bytes: &[u8], options: &ImportOptions) -> Result<Imported, 
             {
                 return Ok(result);
             }
-            let diagnostic = Diagnostic::warning("nicelabel_fallback", "layout", GUIDANCE);
+            let diagnostic = Diagnostic::warning("migration_capture_guidance", "layout", GUIDANCE);
             if options.nicelabel_fallback.is_none() {
                 result.diagnostics.push(diagnostic);
                 return Ok(result);
@@ -129,7 +129,6 @@ fn read(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
                 "Actions",
                 "Functions",
                 "Database",
-                "PrinterCounter",
             ],
         )
     }) {
@@ -141,6 +140,12 @@ fn read(source: &str, dpi: Dpi) -> Result<Imported, FormatError> {
                 "Vendor script, counter, data source or action was not evaluated.",
             );
         }
+    }
+    for node in label
+        .descendants()
+        .filter(|node| is(*node, &["Counter", "SerialCounter", "PrinterCounter"]))
+    {
+        builder.require_counter_mapping(super::name(node));
     }
     if let Some(variables) = child(label, &["Variables", "DataSources"]) {
         for node in variables.children().filter(Node::is_element) {
@@ -174,8 +179,9 @@ fn nice_variable(builder: &mut Builder, node: Node<'_, '_>) -> Result<(), Format
         return Ok(());
     }
     let data_type = property(node, &["DataType", "type"]).unwrap_or("Text");
-    let kind = match data_type.to_ascii_lowercase().as_str() {
-        "0" | "text" | "string" => ValueType::Text,
+    let data_type_key = data_type.to_ascii_lowercase();
+    let kind = match data_type_key.as_str() {
+        "0" | "text" | "string" | "counter" | "serialcounter" => ValueType::Text,
         "integer" | "int" => ValueType::Integer,
         "decimal" | "numeric" | "number" => ValueType::Decimal,
         "boolean" | "bool" => ValueType::Boolean,
@@ -188,16 +194,17 @@ fn nice_variable(builder: &mut Builder, node: Node<'_, '_>) -> Result<(), Format
             ValueType::Text
         }
     };
-    let dynamic = property(node, &["IsDynamicValue"]).is_some_and(is_true)
+    let dynamic = matches!(data_type_key.as_str(), "counter" | "serialcounter")
+        || property(node, &["IsDynamicValue"]).is_some_and(is_true)
         || property(node, &["IncrementType"]).is_some_and(|v| !matches!(v, "0" | "None" | "none"));
     if dynamic {
-        builder.unsupported(
-            name,
-            "Dynamic value and counter behavior was replaced with an explicit data binding.",
-        );
+        builder.require_counter_mapping(name);
     }
-    let raw =
-        property(node, &["default", "DefaultValue", "InitialValue"]).filter(|v| !v.is_empty());
+    let raw = if dynamic {
+        None
+    } else {
+        property(node, &["default", "DefaultValue", "InitialValue"]).filter(|v| !v.is_empty())
+    };
     let default = raw
         .and_then(|raw| match kind {
             ValueType::Text => Some(Value::Text(raw.into())),
@@ -209,6 +216,7 @@ fn nice_variable(builder: &mut Builder, node: Node<'_, '_>) -> Result<(), Format
                 "false" | "0" => Some(Value::Boolean(false)),
                 _ => None,
             },
+            ValueType::LookupTable => None,
         })
         .filter(Value::valid);
     if raw.is_some() && default.is_none() {

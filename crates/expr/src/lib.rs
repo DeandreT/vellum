@@ -2,7 +2,7 @@
 
 pub mod gs1;
 
-use ir::{Expr, Filter, Record, Schema, Value, ValueType};
+use ir::{ArithmeticOp, DateMask, Expr, Filter, Record, Schema, TableError, Value, ValueType};
 use thiserror::Error;
 
 use gs1::{Gs1Data, Gs1Error, check_digit};
@@ -23,6 +23,28 @@ pub enum BindingError {
     },
     #[error("invalid value for variable {0}")]
     Invalid(String),
+    #[error("invalid lookup table {table}: {source}")]
+    Table {
+        table: String,
+        #[source]
+        source: TableError,
+    },
+    #[error("lookup {0} requires a table variable and a text key")]
+    LookupType(String),
+    #[error("lookup table {table} has no row with key {key:?}")]
+    LookupKey { table: String, key: String },
+    #[error("lookup table {table} must declare column {column} as {expected:?}")]
+    LookupColumn {
+        table: String,
+        column: String,
+        expected: ValueType,
+    },
+    #[error("a lookup table must be used through a lookup expression")]
+    ScalarRequired,
+    #[error("integer arithmetic requires two integer operands")]
+    ArithmeticType,
+    #[error("integer arithmetic overflow")]
+    ArithmeticOverflow,
     #[error("invalid input to filter {0:?}")]
     Filter(Filter),
     #[error("expression depth, operation count or text size exceeded")]
@@ -49,8 +71,15 @@ impl<'a> Bindings<'a> {
                     actual: value.kind(),
                 });
             }
-            if !value.valid() {
-                return Err(BindingError::Invalid(name.clone()));
+            match value {
+                Value::LookupTable(table) => {
+                    table.validate().map_err(|source| BindingError::Table {
+                        table: name.clone(),
+                        source,
+                    })?;
+                }
+                _ if !value.valid() => return Err(BindingError::Invalid(name.clone())),
+                _ => (),
             }
         }
         Ok(Self { schema, record })
@@ -58,8 +87,18 @@ impl<'a> Bindings<'a> {
 
     pub fn evaluate(&self, expression: &Expr) -> Result<String, BindingError> {
         let mut operations = 4096;
-        self.eval(expression, 0, &mut operations)
-            .map(|value| display(&value))
+        display(&self.eval(expression, 0, &mut operations)?)
+    }
+
+    fn input(&self, name: &str) -> Result<&Value, BindingError> {
+        let definition = self
+            .schema
+            .get(name)
+            .ok_or_else(|| BindingError::Unknown(name.to_owned()))?;
+        self.record
+            .get(name)
+            .or(definition.default.as_ref())
+            .ok_or_else(|| BindingError::Missing(name.to_owned()))
     }
 
     fn eval(
@@ -74,21 +113,18 @@ impl<'a> Bindings<'a> {
         *operations -= 1;
         let value = match expression {
             Expr::Literal(text) => Value::Text(text.clone()),
+            Expr::Integer(number) => Value::Integer(*number),
             Expr::Field(name) => {
-                let definition = self
-                    .schema
-                    .get(name)
-                    .ok_or_else(|| BindingError::Unknown(name.clone()))?;
-                self.record
-                    .get(name)
-                    .or(definition.default.as_ref())
-                    .cloned()
-                    .ok_or_else(|| BindingError::Missing(name.clone()))?
+                let value = self.input(name)?;
+                if matches!(value, Value::LookupTable(_)) {
+                    return Err(BindingError::ScalarRequired);
+                }
+                value.clone()
             }
             Expr::Concat(inputs) => {
                 let mut text = String::new();
                 for input in inputs {
-                    text.push_str(&display(&self.eval(input, depth + 1, operations)?));
+                    text.push_str(&display(&self.eval(input, depth + 1, operations)?)?);
                     if text.len() > MAX_TEXT {
                         return Err(BindingError::Limit);
                     }
@@ -109,15 +145,74 @@ impl<'a> Bindings<'a> {
                     .iter()
                     .map(|field| {
                         let value = self.eval(&field.input, depth + 1, operations)?;
-                        Ok((field.ai.clone(), display(&value)))
+                        Ok((field.ai.clone(), display(&value)?))
                     })
                     .collect::<Result<_, BindingError>>()?;
                 Value::Text(Gs1Data::new(values)?.hri())
+            }
+            Expr::Lookup {
+                table,
+                key,
+                column,
+                column_type,
+            } => {
+                let key = self.eval(key, depth + 1, operations)?;
+                self.lookup(table, key, column, *column_type)?
+            }
+            Expr::Arithmetic { op, left, right } => {
+                let left = self.eval(left, depth + 1, operations)?;
+                let right = self.eval(right, depth + 1, operations)?;
+                arithmetic(*op, left, right)?
             }
         };
         check_size(&value)?;
         Ok(value)
     }
+
+    fn lookup(
+        &self,
+        name: &str,
+        key: Value,
+        column: &str,
+        expected: ValueType,
+    ) -> Result<Value, BindingError> {
+        let (Value::LookupTable(table), Value::Text(key)) = (self.input(name)?, key) else {
+            return Err(BindingError::LookupType(name.to_owned()));
+        };
+        let invalid_column = || BindingError::LookupColumn {
+            table: name.to_owned(),
+            column: column.to_owned(),
+            expected,
+        };
+        if table.columns.get(column) != Some(&expected) {
+            return Err(invalid_column());
+        }
+        let Some(row) = table
+            .rows
+            .iter()
+            .find(|row| matches!(row.get(&table.key), Some(Value::Text(value)) if value == &key))
+        else {
+            return Err(BindingError::LookupKey {
+                table: name.to_owned(),
+                key,
+            });
+        };
+        row.get(column).cloned().ok_or_else(invalid_column)
+    }
+}
+
+fn arithmetic(op: ArithmeticOp, left: Value, right: Value) -> Result<Value, BindingError> {
+    let (Value::Integer(left), Value::Integer(right)) = (left, right) else {
+        return Err(BindingError::ArithmeticType);
+    };
+    let result = match op {
+        ArithmeticOp::Add => left.checked_add(right),
+        ArithmeticOp::Subtract => left.checked_sub(right),
+        ArithmeticOp::Multiply => left.checked_mul(right),
+    };
+    result
+        .map(Value::Integer)
+        .ok_or(BindingError::ArithmeticOverflow)
 }
 
 fn check_size(value: &Value) -> Result<(), BindingError> {
@@ -127,23 +222,24 @@ fn check_size(value: &Value) -> Result<(), BindingError> {
     Ok(())
 }
 
-fn display(value: &Value) -> String {
-    match value {
+fn display(value: &Value) -> Result<String, BindingError> {
+    Ok(match value {
         Value::Text(v) | Value::Date(v) => v.clone(),
         Value::Boolean(v) => v.to_string(),
         Value::Integer(v) => v.to_string(),
         Value::Decimal(v) => v.to_string(),
-    }
+        Value::LookupTable(_) => return Err(BindingError::ScalarRequired),
+    })
 }
 
 fn apply(value: Value, filter: &Filter) -> Result<Value, BindingError> {
     let invalid = || BindingError::Filter(filter.clone());
     let result = match filter {
-        Filter::Trim => display(&value).trim().to_owned(),
-        Filter::Upper => display(&value).to_uppercase(),
-        Filter::Lower => display(&value).to_lowercase(),
+        Filter::Trim => display(&value)?.trim().to_owned(),
+        Filter::Upper => display(&value)?.to_uppercase(),
+        Filter::Lower => display(&value)?.to_lowercase(),
         Filter::ZeroPad { width } => {
-            let text = display(&value);
+            let text = display(&value)?;
             if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(invalid());
             }
@@ -158,12 +254,30 @@ fn apply(value: Value, filter: &Filter) -> Result<Value, BindingError> {
                 _ => return Err(invalid()),
             }
         }
-        Filter::DateYyMmDd => match value {
-            Value::Date(date) if Value::Date(date.clone()).valid() => date[2..].replace('-', ""),
+        Filter::IntegerRange { min, max } => match value {
+            Value::Integer(number) if (*min..=*max).contains(&number) => return Ok(value),
             _ => return Err(invalid()),
         },
+        Filter::DateYyMmDd | Filter::DateMask { .. } => {
+            let Value::Date(date) = value else {
+                return Err(invalid());
+            };
+            if !Value::Date(date.clone()).valid() {
+                return Err(invalid());
+            }
+            let mask = match filter {
+                Filter::DateMask { mask } => *mask,
+                _ => DateMask::Short,
+            };
+            match mask {
+                DateMask::Iso => date,
+                DateMask::Compact => date.replace('-', ""),
+                DateMask::DayFirst => format!("{}/{}/{}", &date[8..], &date[5..7], &date[..4]),
+                DateMask::Short => date[2..].replace('-', ""),
+            }
+        }
         Filter::Gs1CheckDigit => {
-            let mut text = display(&value);
+            let mut text = display(&value)?;
             text.push(char::from(b'0' + check_digit(&text).ok_or_else(invalid)?));
             text
         }

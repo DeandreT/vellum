@@ -250,7 +250,11 @@ fn catalog(studio: State, status: Status) -> impl IntoView {
                             } else {
                                 el.name.clone()
                             },
-                            content_name(&el.content).to_owned(),
+                            if el.show_when.is_some() {
+                                format!("{} · Conditional", content_name(&el.content))
+                            } else {
+                                content_name(&el.content).to_owned()
+                            },
                         )
                     })
                     .collect::<Vec<_>>()
@@ -506,6 +510,18 @@ fn property(
             </label>
         }
         .into_any();
+    }
+    if key == Property::ShowWhen {
+        return view! {
+            <label class="wide">
+                <span>{key.title()}</span>
+                <input readonly=locked prop:value=value list="visibility-fields" placeholder="Always"
+                    on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
+                <datalist id="visibility-fields">{move || studio.with(|s| s.editor.template().variables.iter()
+                    .filter(|(_, variable)| variable.kind == ValueType::Boolean)
+                    .map(|(name, _)| view! { <option value=name.clone()></option> }).collect_view())}</datalist>
+            </label>
+        }.into_any();
     }
     if key == Property::Binding {
         let names = Memo::new(move |_| {

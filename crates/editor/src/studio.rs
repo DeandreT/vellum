@@ -192,6 +192,7 @@ pub enum Property {
     RunUnderline(usize),
     Module,
     Expression,
+    ShowWhen,
     RepeatTable,
     RepeatHeight,
     RepeatCondition,
@@ -245,6 +246,7 @@ impl Property {
             Self::RunUnderline(_) => "Underline (yes/no)",
             Self::Module => "Module (mm)",
             Self::Expression => "Binding expression (JSON)",
+            Self::ShowWhen => "Show layer when (boolean field; blank = always)",
             Self::RepeatTable => "Repeat from table",
             Self::RepeatHeight => "Row height (mm)",
             Self::RepeatCondition => "Show row when (JSON)",
@@ -671,6 +673,27 @@ impl Studio {
             .find(|el| el.id == *id)
     }
 
+    /// Canvas hit targets must not intercept clicks through an unpainted layer.
+    /// The layer list still selects the original editable object.
+    pub fn hidden_layers(&self) -> std::collections::BTreeSet<String> {
+        let template = self.editor.template();
+        let mut bindings = None;
+        template
+            .elements
+            .iter()
+            .filter_map(|element| {
+                let condition = element.show_when.as_ref()?;
+                let inputs = bindings.get_or_insert_with(|| {
+                    expr::Bindings::new(&template.variables, self.editor.preview_record()).ok()
+                });
+                let visible = inputs
+                    .as_ref()
+                    .and_then(|b| b.evaluate_boolean(condition).ok());
+                (visible != Some(true)).then(|| element.id.clone())
+            })
+            .collect()
+    }
+
     pub fn properties(&self) -> Vec<(Property, String)> {
         if let Some(name) = self.editor.selected_group() {
             return vec![(Property::GroupName, name.into())];
@@ -690,6 +713,21 @@ impl Studio {
             (Property::Height, b.height.mm().to_string()),
             (Property::Rotation, el.rotation.degrees().to_string()),
         ];
+        if !matches!(el.content, Content::RepeatRows { .. })
+            && self
+                .editor
+                .template()
+                .variables
+                .values()
+                .any(|v| matches!(v.kind, ValueType::Boolean | ValueType::LookupTable))
+        {
+            let condition = match &el.show_when {
+                None => String::new(),
+                Some(Expr::Field(name)) => name.clone(),
+                Some(expr) => serde_json::to_string(expr).expect("validated lookup expression"),
+            };
+            properties.push((Property::ShowWhen, condition));
+        }
         match &el.content {
             Content::RichText { spans, style } => {
                 rich_text::properties(self.editor.template(), &mut properties, spans);
@@ -840,6 +878,22 @@ impl Studio {
                 property,
                 text,
             )?,
+            Property::ShowWhen => {
+                selected.show_when = if text.trim().is_empty() {
+                    None
+                } else if self.editor.template().variables.contains_key(text) {
+                    Some(Expr::Field(text.to_owned()))
+                } else if text.trim_start().starts_with('{') {
+                    Some(serde_json::from_str(text)?)
+                } else {
+                    Some(Expr::Field(text.trim().to_owned()))
+                };
+            }
+            Property::RepeatTable if selected.show_when.is_some() && !text.trim().is_empty() => {
+                return Err(invalid(
+                    "clear Show layer when before converting to repeating rows",
+                ));
+            }
             Property::RepeatTable
             | Property::RepeatHeight
             | Property::RepeatCondition

@@ -133,11 +133,26 @@ pub(super) fn require_inventory(
     Ok(())
 }
 
+pub(super) fn require_static_layers(template: &Template) -> Result<(), FormatError> {
+    if let Some(layer) = template
+        .elements
+        .iter()
+        .find(|layer| layer.show_when.is_some())
+    {
+        return Err(FormatError::render(
+            &layer.id,
+            "resident forms cannot switch conditional layers; use native or raster output",
+        ));
+    }
+    Ok(())
+}
+
 fn prepare<'a>(
     template: &Template,
     profile: &'a ZplResident,
     dpi: Dpi,
 ) -> Result<Assets<'a>, FormatError> {
+    require_static_layers(template)?;
     check_name(&profile.form, "ZPL")?;
     let mut inventory = ResidentInventory::default();
     if let Some(font) = &profile.font {

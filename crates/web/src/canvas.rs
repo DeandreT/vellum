@@ -145,9 +145,13 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
             }
         });
     };
+    let hidden = Memo::new(move |_| studio.with(Studio::hidden_layers));
     let selection = move || {
         studio.with(|state| {
             let element = state.selected()?;
+            if hidden.with(|ids| state.editor.selection().is_subset(ids)) {
+                return None;
+            }
             let mut rect = state.placed_selection_frame()?;
             let locked = state.editor.has_locked_selection();
             let mut handle = if state.editor.selection().len() == 1 && !locked {

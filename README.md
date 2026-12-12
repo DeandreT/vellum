@@ -84,6 +84,17 @@ objects. Enter the value under **Variable data**. **Draft defaults** change
 the template revision; **Preview only** values change the rendered label
 without changing the saved design. Rendered outputs use the current record.
 
+To print a mark only on some labels, add a **Boolean** variable such as
+`fragile`. Select a rectangle or text layer and enter `fragile` in **Show
+layer when**. Try `true` with item `000042` and `false` with `000107` in
+**Preview only**. The mark disappears without moving the bound barcode.
+Select the conditional layer in the layer list to change its field or clear
+the condition to show it on every label. A missing value without a default
+or the wrong type blocks rendering. A boolean lookup expression also works
+with a text field or literal key. **Show row when** is separate: clear the
+layer condition before converting text to repeating rows. Use dynamic
+output rather than a stored printer form for conditional labels.
+
 Choose **Canonical .vellum** or **Revision package** in **Output** to save
 an editable design with its saved defaults. Preview-only values are excluded.
 Use **Import label** to reopen it. The current blank

@@ -103,6 +103,12 @@ impl<'a> Scene<'a> {
         for element in &template.elements {
             let bounds = template.placed_bounds(element.bounds)?;
             charge(element.id.len().saturating_mul(2).saturating_add(256))?;
+            let visible = match &element.show_when {
+                None => true,
+                Some(condition) => bindings.evaluate_boolean(condition).map_err(|source| {
+                    FormatError::render(&element.id, format!("layer visibility: {source}"))
+                })?,
+            };
             let bind = |expression| {
                 bindings
                     .evaluate(expression)
@@ -201,6 +207,10 @@ impl<'a> Scene<'a> {
                     &element.id,
                     "text contains unsupported control characters",
                 ));
+            }
+            // A hidden layer still undergoes binding, geometry, font and work checks.
+            if !visible {
+                continue;
             }
             scene.items.push(Item {
                 element,

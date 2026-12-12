@@ -505,7 +505,7 @@ impl Desktop {
                     field(
                         Field::Property(key),
                         value,
-                        if key == Property::Binding {
+                        if matches!(key, Property::Binding | Property::ShowWhen) {
                             "Enter variable name"
                         } else {
                             "Enter to apply"

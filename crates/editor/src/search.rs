@@ -46,6 +46,13 @@ pub(super) fn find_hits(template: &Template, preview: &Record, query: &str) -> V
         );
         properties(&mut fields, "ink", serde_json::to_value(element.ink).ok());
         fields.push(("reverse".into(), element.reverse.to_string()));
+        if let Some(condition) = &element.show_when {
+            properties(
+                &mut fields,
+                "show_when",
+                serde_json::to_value(condition).ok(),
+            );
+        }
         match &element.content {
             Content::Raster { width, height, .. } => {
                 fields.extend([

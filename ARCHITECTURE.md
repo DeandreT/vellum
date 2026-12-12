@@ -101,6 +101,12 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   33X, 10X and 34X minimum bar heights respectively, with X the rendered module
   width, and reserves a 1X white margin on either side. Thermal formats print
   the validated geometry as a graphic.
+- `gs1_data_bar_omni_composite_a` requires exactly `(01)` GTIN followed by
+  `(17)` expiration date. The date goes in the four-column CC-A component,
+  above the one-module separator and linked 33X Omnidirectional component.
+  Three two-module CC-A rows carry eight data codewords and four parity
+  codewords. The shared renderer uses the exact stacked geometry, a one-module
+  white margin on every side, and both fields in the optional caption.
 
 ## Revision and print contracts
 

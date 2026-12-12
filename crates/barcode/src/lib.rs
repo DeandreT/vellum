@@ -88,6 +88,7 @@ pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
         Symbology::Gs1DataBarOmnidirectional
         | Symbology::Gs1DataBarLimited
         | Symbology::Gs1DataBarExpanded => [0, 1, 0, 1],
+        Symbology::Gs1DataBarOmniCompositeA => [1; 4],
         _ => [0, 10, 0, 10],
     }
 }
@@ -146,10 +147,8 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
         }
         Symbology::Gs1DataBarOmnidirectional
         | Symbology::Gs1DataBarLimited
-        | Symbology::Gs1DataBarExpanded => {
-            let (bits, hri) = databar::encode(symbology, data)?;
-            (bits.len(), 1, bits, hri)
-        }
+        | Symbology::Gs1DataBarExpanded
+        | Symbology::Gs1DataBarOmniCompositeA => return databar::encode(symbology, data),
         _ => {
             let (data, hri) = linear::encode(symbology, data)?;
             (

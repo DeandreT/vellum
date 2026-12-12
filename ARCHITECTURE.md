@@ -94,6 +94,13 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   The [UTF-8 fixture](examples/pdf417-utf8.vellum) can be independently decoded
   with `cargo test --locked -p cli --test pdf417 -- --include-ignored`
   with ZXingReader 3.2 on `PATH`.
+- GS1 DataBar Omnidirectional and Limited take one `(01)` GTIN with its check
+  digit. Limited accepts only indicator 0 or 1. DataBar Expanded starts with
+  `(01)` and can encode additional supported AIs up to its capacity, preserving
+  AI order, group separators and leading zeros. The shared renderer enforces
+  33X, 10X and 34X minimum bar heights respectively, with X the rendered module
+  width, and reserves a 1X white margin on either side. Thermal formats print
+  the validated geometry as a graphic.
 
 ## Revision and print contracts
 

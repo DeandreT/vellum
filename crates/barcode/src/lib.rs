@@ -1,5 +1,6 @@
 //! Deterministic module matrices, kept independent of any renderer or device.
 
+mod databar;
 mod digital_link;
 mod linear;
 mod pdf417;
@@ -84,6 +85,9 @@ pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
         Symbology::Upca => [0, 9, 0, 9],
+        Symbology::Gs1DataBarOmnidirectional
+        | Symbology::Gs1DataBarLimited
+        | Symbology::Gs1DataBarExpanded => [0, 1, 0, 1],
         _ => [0, 10, 0, 10],
     }
 }
@@ -139,6 +143,12 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
         Symbology::Pdf417 => {
             let (width, height, bits) = pdf417::encode(data)?;
             (width, height, bits, data.to_owned())
+        }
+        Symbology::Gs1DataBarOmnidirectional
+        | Symbology::Gs1DataBarLimited
+        | Symbology::Gs1DataBarExpanded => {
+            let (bits, hri) = databar::encode(symbology, data)?;
+            (bits.len(), 1, bits, hri)
         }
         _ => {
             let (data, hri) = linear::encode(symbology, data)?;

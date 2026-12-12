@@ -294,6 +294,12 @@ pub(crate) fn layout_barcode<'a>(
     } else {
         module
     };
+    let min_bar_height = match style.symbology {
+        Symbology::Gs1DataBarOmnidirectional => 33.0 * module,
+        Symbology::Gs1DataBarLimited => 10.0 * module,
+        Symbology::Gs1DataBarExpanded => 34.0 * module,
+        _ => 0.0,
+    };
     let height = if linear {
         bounds.height.mm()
     } else {
@@ -303,7 +309,10 @@ pub(crate) fn layout_barcode<'a>(
     // Account for up to half a nanometre per module plus the bound itself.
     let longest_axis = (modules.width() + ql + qr).max(modules.height() + qt + qb);
     let slack = (longest_axis as f64 + 1.0) * 0.000_000_5 + f64::EPSILON;
-    if width > bounds.width.mm() + slack || height > bounds.height.mm() + slack || bar_height <= 0.0
+    if width > bounds.width.mm() + slack
+        || height > bounds.height.mm() + slack
+        || bar_height <= 0.0
+        || bar_height + slack < min_bar_height
     {
         return Err(FormatError::render(
             location,

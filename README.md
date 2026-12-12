@@ -85,6 +85,20 @@ Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
 original design. To make a single-label copy for 1.0.0, explicitly **Remove
 preset** and save the resulting design under a different name.
 
+### Operator carton test station
+
+Open the built web app with `?mode=operator` on a loopback Vellum fixture.
+Place the API's `{revision_id, sha256}` publication receipt for the packaged
+example carton next to `index.html` as `operator-publication.json`. The digest
+must match the published `.vpack` package, including its manifest. Serve the v1
+job routes on the same origin through the fixture's authenticated operator
+gateway; the web bundle and receipt contain no credentials.
+
+Scan `SO-482613` to preview and submit one 203 dpi label to `carton-capture`.
+Refreshing status reads the existing job. If submission was interrupted,
+retry in the same tab: the tab keeps its request ID across reloads. The test
+station uses a fixed synthetic tenant, order and capture printer.
+
 ## CLI
 
 Build or install the `vellum` executable from `crates/cli`:

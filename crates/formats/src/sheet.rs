@@ -210,11 +210,10 @@ mod tests {
             if number == 1 {
                 first_page.extend_from_slice(&images[..4]);
             }
-            assert!(
-                images
-                    .chunks_exact(4)
-                    .all(|cell| cell == first_page.as_slice())
-            );
+            let (cells, _) = images.as_chunks::<4>();
+            for cell in cells {
+                assert_eq!(cell.as_slice(), first_page.as_slice());
+            }
         }
         assert_eq!(first_page[0], first_page[1]);
         assert_ne!(first_page[1], first_page[2]);

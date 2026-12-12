@@ -364,4 +364,4 @@ pub fn compile(
     })
 }
 
-pub use typography::validate_font;
+pub use typography::{span_boundaries, validate_font, validate_span_boundaries};

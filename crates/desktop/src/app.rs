@@ -53,6 +53,7 @@ pub struct Desktop {
     pub mappings: Entity<InputLine>,
     pub png_reference: Entity<InputLine>,
     pub png_path: Entity<InputLine>,
+    pub text_font: Entity<InputLine>,
     pub fallback: Entity<InputLine>,
     pub tokens: Entity<InputLine>,
     pub dpi_field: Entity<InputLine>,
@@ -98,6 +99,7 @@ impl Desktop {
             guide_position: box_field("12.5", cx),
             dpi_field,
             properties: Vec::new(),
+            text_font: box_field("Path to a .ttf or .otf file", cx),
             variables: Vec::new(),
             input: box_field("Local label file path", cx),
             mappings: box_field("Optional local mapping JSON path", cx),
@@ -660,6 +662,42 @@ impl Desktop {
                         view.notice = error.to_string();
                         view.import_error = Some(view.notice.clone());
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn embed_text_font(&mut self, cx: &mut Context<Self>) {
+        if self.busy || !self.studio.can_embed_text_font() {
+            return;
+        }
+        let path = PathBuf::from(self.text_font.read(cx).text().trim());
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            self.notice = "Enter a TTF or OTF file path.".into();
+            cx.notify();
+            return;
+        };
+        let selection = self.studio.selected().cloned();
+        self.busy = true;
+        let load = cx
+            .background_executor()
+            .spawn(async move { io::read_label(&path) });
+        cx.spawn(async move |entity, cx| {
+            let result = load.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok(bytes)
+                        if view.studio.can_embed_text_font()
+                            && view.studio.selected() == selection.as_ref() =>
+                    {
+                        view.edit(cx, |studio| studio.embed_text_font(&name, bytes));
+                    }
+                    Ok(_) => view.notice = "Layer changed. Select the text and try again.".into(),
+                    Err(error) => view.notice = error.to_string(),
                 }
                 cx.notify();
             });

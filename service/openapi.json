@@ -361,8 +361,8 @@
             "properties": {
               "package_version": {"type": "integer", "enum": [1, 2]},
               "template_schema_version": {
-                "type": "integer", "enum": [1, 2, 3],
-                "description": "repeat_rows requires template schema 3, not package version 3. Table declarations alone do not require schema 3. A repeating region binds an external table in source order, with 1–16 styled columns and at most 256 visible rows that must fit. Form-bearing packages must embed the full font chain for each row column too."
+                "type": "integer", "enum": [1, 2, 3, 4],
+                "description": "repeat_rows requires template schema 3 or later. Table declarations alone do not require schema 3. A repeating region binds an external table in source order, with 1–16 styled columns and at most 256 visible rows that must fit. Schema 4 adds rich_text: 1–128 nonempty single-line literal spans per line, at most 16 KiB total UTF-8 text, with optional underline and font digest. Both package versions require all explicit span fonts embedded (at most eight distinct per line). Package 2 also requires the base and all fallback fonts for every rich line and row column, even if unused. The package version remains 1 without a form or 2 with a form."
               },
               "template_sha256": {"$ref": "#/components/schemas/Digest"},
               "template_bytes": {"$ref": "#/components/schemas/Length"}

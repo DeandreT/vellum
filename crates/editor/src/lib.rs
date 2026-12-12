@@ -259,6 +259,8 @@ impl Editor {
             Ok(Some(bindings.evaluate(expression)?))
         } else if let Content::Text { text, .. } = &element.content {
             Ok(Some(text.clone()))
+        } else if let Content::RichText { spans, .. } = &element.content {
+            Ok(Some(spans.iter().map(|span| span.text.as_str()).collect()))
         } else {
             Ok(None)
         }
@@ -298,8 +300,11 @@ impl Editor {
         fonts: &[EmbeddedFont],
     ) -> Result<(), EditError> {
         self.require_unlocked(&element.id)?;
-        let needs_version = matches!(element.content, Content::RepeatRows { .. })
-            && self.template.schema_version < ir::REPEATING_ROWS_SCHEMA_VERSION;
+        let required = match element.content {
+            Content::RichText { .. } => ir::RICH_TEXT_SCHEMA_VERSION,
+            Content::RepeatRows { .. } => ir::REPEATING_ROWS_SCHEMA_VERSION,
+            _ => ir::SCHEMA_VERSION,
+        };
         let mut changes = vec![Mutation::Replace(Box::new(element))];
         changes.extend(
             fonts
@@ -310,8 +315,8 @@ impl Editor {
                     asset: Some(font.clone()),
                 }),
         );
-        if needs_version {
-            changes.push(Mutation::SchemaVersion(ir::REPEATING_ROWS_SCHEMA_VERSION));
+        if self.template.schema_version < required {
+            changes.push(Mutation::SchemaVersion(required));
         }
         self.commit(changes, self.selection.clone())
     }

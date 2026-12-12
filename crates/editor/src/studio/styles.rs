@@ -34,7 +34,12 @@ impl Studio {
             Some(Content::RepeatRows { layout }) => {
                 (0..layout.columns.len()).map(StyleSlot::Column).collect()
             }
-            Some(Content::Text { .. } | Content::Field { .. } | Content::ShapedText { .. }) => {
+            Some(
+                Content::Text { .. }
+                | Content::Field { .. }
+                | Content::ShapedText { .. }
+                | Content::RichText { .. },
+            ) => {
                 vec![StyleSlot::Text]
             }
             _ => Vec::new(),
@@ -54,7 +59,10 @@ impl Studio {
             (Content::Text { style, .. } | Content::Field { style, .. }, StyleSlot::Text) => {
                 CopiedStyle::Legacy(*style)
             }
-            (Content::ShapedText { style, .. }, StyleSlot::Text) => self.copy_typography(style)?,
+            (
+                Content::ShapedText { style, .. } | Content::RichText { style, .. },
+                StyleSlot::Text,
+            ) => self.copy_typography(style)?,
             (Content::RepeatRows { layout }, StyleSlot::Column(index)) => {
                 let column = layout.columns.get(index).ok_or_else(incompatible)?;
                 self.copy_typography(&column.style)?
@@ -111,7 +119,7 @@ impl Studio {
                     style: source,
                     fonts,
                 },
-                Content::ShapedText { style, .. },
+                Content::ShapedText { style, .. } | Content::RichText { style, .. },
                 StyleSlot::Text,
             ) => {
                 style.clone_from(source);

@@ -14,6 +14,14 @@ pub(super) fn properties(
     if let Expr::Literal(text) = value {
         fields.push((Property::ShapedLiteral, text.clone()));
     }
+    style_properties(template, fields, style);
+}
+
+pub(super) fn style_properties(
+    template: &Template,
+    fields: &mut Vec<(Property, String)>,
+    style: &TypographyStyle,
+) {
     fields.extend([
         (Property::ShapedSize, style.size.mm().to_string()),
         (Property::ShapedFont, font_label(template, &style.font)),
@@ -65,8 +73,16 @@ pub(super) fn edit(
         field: property.title().into(),
         expected,
     };
-    let Content::ShapedText { value, style } = content else {
-        return Err(invalid("an OpenType text element"));
+    let style = match content {
+        Content::ShapedText {
+            value: Expr::Literal(text),
+            ..
+        } if property == Property::ShapedLiteral => {
+            *text = input.into();
+            return Ok(());
+        }
+        Content::ShapedText { style, .. } | Content::RichText { style, .. } => style,
+        _ => return Err(invalid("an OpenType text element")),
     };
     let text = input.trim();
     let font = |value: &str| {
@@ -74,9 +90,6 @@ pub(super) fn edit(
             .ok_or_else(|| invalid("an unambiguous embedded font name or lowercase SHA-256"))
     };
     match property {
-        Property::ShapedLiteral if matches!(value, Expr::Literal(_)) => {
-            *value = Expr::Literal(input.into())
-        }
         Property::ShapedSize => {
             let mm = text
                 .parse()
@@ -122,7 +135,7 @@ pub(super) fn edit(
     Ok(())
 }
 
-fn resolve_font(template: &Template, value: &str) -> Option<Sha256Digest> {
+pub(super) fn resolve_font(template: &Template, value: &str) -> Option<Sha256Digest> {
     if let Ok(digest) = Sha256Digest::try_from(value.to_owned()) {
         return Some(digest);
     }
@@ -134,7 +147,7 @@ fn resolve_font(template: &Template, value: &str) -> Option<Sha256Digest> {
     matches.next().is_none().then(|| digest.clone())
 }
 
-fn font_label(template: &Template, digest: &Sha256Digest) -> String {
+pub(super) fn font_label(template: &Template, digest: &Sha256Digest) -> String {
     if let Some(asset) = template.fonts.get(digest) {
         let name = asset.name();
         if name.trim() == name

@@ -365,6 +365,7 @@ fn content_name(content: &ir::Content) -> &'static str {
             ..
         } => "OpenType text",
         ShapedText { .. } => "Bound OpenType text",
+        RichText { .. } => "Rich text",
         RepeatRows { .. } => "Repeating rows",
         Barcode { .. } => "Barcode",
         Rectangle { .. } => "Rectangle",
@@ -427,6 +428,7 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                     |(title, count, group, locked, fields)| view! {
                         <p class="selected-name">{title}</p>
                         <div class="property-grid">{fields.into_iter().map(|(key, value)| property(studio,status,key,value,locked)).collect_view()}</div>
+                        {studio.with_untracked(Studio::can_embed_text_font).then(|| font_control(studio, status))}
                         {studio.with_untracked(Studio::style_slots).into_iter().map(|slot| view! {
                             <div class="action-row">
                                 <span class="muted small">{slot.title()}</span>
@@ -536,7 +538,7 @@ fn property(
         }.into_any();
     }
     view! {
-        <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue | Property::Expression)>
+        <label class:wide=matches!(key, Property::Name | Property::Text | Property::BarcodeValue | Property::Expression | Property::Emphasize | Property::RunText(_))>
             <span>{key.label()}</span>
             <input readonly=locked prop:value=value on:change=move |e| mutate(studio, status, |s| s.set_property(key, &event_target_value(&e))) />
         </label>
@@ -571,6 +573,32 @@ fn add_field(studio: State, status: Status) -> impl IntoView {
             </div>
             <button type="submit">"Add variable"</button>
         </form>
+    }
+}
+
+fn font_control(studio: State, status: Status) -> impl IntoView {
+    let selection = studio.with_untracked(|s| s.selected().cloned());
+    let pending = RwSignal::new(None::<LocalFile>);
+    let loading = RwSignal::new(false);
+    let generation = RwSignal::new(0_u64);
+    view! {
+        <label>
+            <span>"Rich text · font file"</span>
+            <input type="file" accept=".ttf,.otf" on:change=move |event| {
+                let input = event_target::<HtmlInputElement>(&event);
+                read_file(input.files().and_then(|files| files.get(0)), pending, generation, loading, status);
+            }/>
+        </label>
+        <button disabled=move || loading.get() || pending.with(Option::is_none) on:click=move |_| {
+            if let Some(file) = pending.get_untracked() {
+                mutate(studio, status, |s| {
+                    if !s.can_embed_text_font() || s.selected() != selection.as_ref() {
+                        return Err(editor::studio::StudioError::NoSelection);
+                    }
+                    s.embed_text_font(&file.name, file.bytes)
+                });
+            }
+        }>"Embed font"</button>
     }
 }
 

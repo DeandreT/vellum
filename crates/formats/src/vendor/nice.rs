@@ -216,6 +216,7 @@ fn nice_variable(builder: &mut Builder, node: Node<'_, '_>) -> Result<(), Format
                 "false" | "0" => Some(Value::Boolean(false)),
                 _ => None,
             },
+            ValueType::LookupTable => None,
         })
         .filter(Value::valid);
     if raw.is_some() && default.is_none() {

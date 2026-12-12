@@ -42,6 +42,32 @@ Create environments explicitly and allow only protected `main` deployments. Requ
 
 Register required Azure resource providers through the approved subscription administrator. Review capabilities for the approved location, network address ranges (`10.24.0.0/22` in `modules/network.bicep`), region/SKU availability, ACA ACR ARM-audience tokens, private DNS, monitor routing, and RBAC propagation in the real target. Use an approved tag name rather than a generic cross-tenant search. If environment protection or scoped roles are unavailable, stop before deploying.
 
+## Production pilot and expansion
+
+`release-print` checks two protected records before dispatching the fence job.
+In `VELLUM_PRINT_APPROVAL` name the current `cohort` and its exact `sites`
+array (`id`, `hardware`, `printerGroup`). The fence is instance-wide: reviewers
+must verify actual enrollment and isolation separately before approving it.
+
+In `VELLUM_STAGE_APPROVAL`, bind `instance`, `region`, `image`, `operations`,
+`source`, `epoch`, `qualifiedIn: staging`, UTC `expiresOn`, HTTPS `evidence`
+and `canaryObserved: true`. Require successful `checks` for `identityTls`,
+`backup`, `rollback`, `workerDrain`, `agentCompatibility`, `restore`, `telemetry`
+and `budget`. Repeat the same instance, region and artifact pins in `pilot`,
+each ordered `cohorts` entry and its `acceptance`. The approved `pilot` has
+`cohortCount: 1`, HTTPS evidence and one `site`. Start with exactly that site.
+Each approved cohort has a unique `id`, new `sites`, and a `supportOwner`.
+Its `acceptance` records `accepted`, `rollback`, HTTPS evidence, `cohort`,
+`sites` and `measuredIn`: staging for the first site's scope, then production
+measurements of the immediately preceding cohort before each expansion.
+
+Set protected `targets` for `rpoSeconds`, `rtoSeconds`, `budget` (maximum),
+`load`, `retentionDays` (minimum), `service`, `support` and any additional
+approved metrics. Each has `unit`, `direction` (`min` or `max`) and numeric
+`target`. Supply matching `measurements` with `unit` and numeric `observed`
+in each acceptance. No defaults apply. See `test-cohort-gate.sh` for the
+synthetic record shape; these examples do not qualify a site or set policy.
+
 ## Signed rollout and rollback
 
 1. Dispatch **Azure service image** from protected `main` after service and studio code are present. Record both `vellum-service` and `vellum-operations` digest references and the source commit. The workflow records SLSA GitHub provenance and a separate keyless Cosign signature for each exact registry digest. Deploy verifies both against the workflow path, protected `main`, source SHA and GitHub OIDC issuer. No placeholder revision or mutable tag is used by ACA. The `what-if` deploy operation runs ARM validation and what-if with the verified service digest without mutating the target.
@@ -61,7 +87,16 @@ Register required Azure resource providers through the approved subscription adm
    ```
 
 2. Reapply foundation in `recovered` mode with `recoveredPostgresName`; it checks the restored server is private and uses the approved subnet. Use its new server FQDN, database principals and versioned Key Vault URLs. While disconnected verify PostgreSQL TLS/configuration, then run `begin-restore` from the fence environment with the current restored snapshot epoch and a fresh target-only epoch. This atomically closes grants, rotates the epoch and blocks new submissions for recovery; do not use ordinary rotation here. No apps, site DNS cutover, or worker connection during this phase. Compute the complete Blob reference set from the restored database and run `SOURCE_STORAGE=<authorized-backup-account> bash infra/restore-blobs.sh` from the authorized private data-plane path with source reader and destination writer roles. It verifies referenced bytes by SHA-256, checks the destination copy without overwrite, and emits a manifest hash and count without object or label content. Restore authorized prior Blob versions if current objects are missing; never substitute different bytes.
-3. Dispatch **Azure isolated job recovery** with `prepare-restore` for the exact closed target epoch. It creates a durable default hold for every unattempted outstanding job, including jobs already ready in the snapshot. Reconcile surviving agent journals, including later handoffs. Use `hold-restored-job` for possible post-snapshot output and keep all missing journal coverage held. Use `recover-job` only after independent journal evidence rules out a grant/output for that exact job. Supply the job UUID, target epoch, verified payload digest, operator UUID, and opaque evidence reference. The service clears only that hold, repairs readiness when eligible, and records the operation without republishing a message or creating a synthetic attempt/receipt. Leave failed/poison and unknown output intact.
+3. Dispatch **Azure isolated job recovery** with `prepare-restore` for the exact closed target epoch. It creates a durable default hold for every unattempted outstanding job, including jobs already ready in the snapshot. Use `hold-restored-job` for possible post-snapshot output and keep all missing journal coverage held.
+   Before proposing a clear, copy the requested payload from the restored Blob target and record `instance`, `restoredHost`, `sourceEpoch`, `closedEpoch`, `job`, `payloadSha256`, and `payloadBytes` from the isolated target and its DB. Independently confirm that the source is fenced and that the retained journals cover every gateway that could have claimed the job, including after the snapshot. Record that review as `sourceFenced: true`, `completeJournalCoverage: true`, and a `gateways` array of `{id, endpoint, sha256}` entries. The digest pins the original retained `<id>.jsonl`; an empty journal alone cannot establish coverage. Keep the inventory and copies private.
+
+   ```bash
+   python3 infra/restore-preflight.py --agent /trusted/vellum \
+     --evidence /private/inventory.json --journals /private/retained-journals \
+     --payload /private/restored-payload
+   ```
+
+   The check reads ordinary v1 journals using the normal agent. A witnessed start, unresolved claim, torn/missing/mismatched journal, or wrong payload leaves the hold in place. Prepared v2 journals require separate qualification: retain both journal and its bound ledger, and keep the job held. Preflight success proposes a nonsecret JSON record. After independent review, the recovery environment custodian adds `approved: true` and installs that one record as `VELLUM_RECOVERY_JOB_APPROVAL`. Dispatch `recover-job` with its `journalRef`, job UUID, closed epoch, verified payload digest, and operator UUID. The runner binds the record to the target and job before dispatch. The service still verifies the closed epoch, job eligibility, restored revision and payload before clearing that hold. It repairs readiness when eligible without republishing a message or creating a synthetic attempt/receipt. Preflight does not set print approval; failed/poison or unknown output stays held.
 4. Record verified references, source fencing, queue isolation, journal and readiness disposition, measured RPO/RTO and the private evidence record. Set `VELLUM_RECOVERY_APPROVAL` on the protected deploy environment (`instance`, `restoredHost`, `referencesSha256`, `sourceEpoch`, `closedEpoch`, `journalsReconciled` or `unavailableJournalsHeld`, `readinessReconciled`, `sourceFenceClosed`, `previousQueuesIsolated`). For initial recovered rollout use the prepared target-only epoch in **both** epoch inputs; do not rotate it. API and agent ingress stay private for verification. Separately approve `release-print` (use the same epoch and declare the journal disposition). The SQL fence checks the exact preparation receipt and authority for every restored job, then atomically ends restore mode and reopens new claims; per-job holds persist. Only the successful restore release can hand the target instance/epoch to the protected deployment job that reattaches external ingress and records the activation on the API. Subsequent upgrades and incident reopens use normal controls only with the recorded activation for that foundation host and instance, backed by its exact SQL receipt. The restored server and holds stay in place. If a `begin-restore` result was lost, retry the original request; only the exact target epoch already closed and in restore mode is considered successful.
 
 ## Evidence and operations

@@ -66,6 +66,24 @@ an editable design with its saved defaults. Preview-only values are excluded.
 Use **Import label** to reopen it. The current blank
 draft, latest imported draft and sample drafts are kept separately while the
 studio is open. Save the blank draft before starting another one.
+See [Typed author data](AUTHOR-DATA.md) for lookup tables, formulas, and preview
+records that stay out of saved revisions.
+
+### Partial label sheets
+
+Open **Sheet PDF** to set the sheet size, first cell's top-left origin, grid
+size, and pitch in millimetres. Pitch is the distance between neighboring cell
+origins. **Save preset** stores the grid with your editable design. Supply a
+JSON array of typed records and, optionally, a one-based `row,column` start
+cell and used cells such as `1,1; 2,2`. The export fills unused cells in row
+order and starts at the top-left on the next page. The used cells and start
+cell apply only to this export. Normal PDF output still renders one label.
+If the records file exceeds 4 MiB or the sheet export reaches its size limit,
+split the records into smaller batches or simplify the artwork.
+
+Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
+original design. To make a single-label copy for 1.0.0, explicitly **Remove
+preset** and save the resulting design under a different name.
 
 ## CLI
 
@@ -81,6 +99,37 @@ vellum print carton.vpack --data examples/carton-data.json --dry-run
 ```
 
 In PowerShell, use `vellum.exe` and enter each command on one line.
+
+### Review a portable release
+
+`vellum package` embeds the label’s raster pixels, vector paths and font files.
+To include an ordered, read-only operator form, pass a JSON file such as
+`{"title":"Confirm carton","fields":[{"variable":"order","label":"Order number"}]}`.
+It can name only distinct variables already on the label. It cannot supply
+values, select a site or printer, or set a quantity. The form becomes part of
+the editable label inside the package; no companion file is needed to reopen it.
+
+```sh
+vellum package carton.vpack --operator-form form.json -o candidate.vpack
+vellum review candidate.vpack --against carton.vpack
+vellum review retained.vpack --expected-sha256 "$RECORDED_PACKAGE_SHA256"
+```
+
+Before approving, compare the reported **package SHA-256** with the controlled
+revision, not the inner `template_sha256`. Review shows the old and new forms,
+their content digests, artwork and font revisions, and changed label fields and
+layers. For a controlled comparison supply `--expected-sha256` for the candidate
+and `--against-sha256` for the earlier package. Supply the retained package bytes and their original recorded digest
+for a historical check. A match verifies content; it does not authenticate an
+approver or authorize printing a withdrawn revision.
+
+Form-bearing packages use version 2, require the entire declared font chain,
+and are limited to 2 MiB including the package envelope. Allow room for the
+other fields in a controlled submission, which has its own 2 MiB request limit.
+Repackaging preserves the embedded form unless explicitly replaced. Labels
+without a form retain the version 1 encoding and fallback behavior.
+
+### Rendering and importing
 
 `compile` also supports `epl`, `tspl`, `cpcl`, `svg`, `html`, `pdf`, and `png`.
 `print --tcp HOST[:PORT]` submits a compiled thermal payload (port 9100 by
@@ -120,6 +169,15 @@ replacement that puts any object bounds outside the stock is refused
 before output. The new
 stock and built-in text can reopen in a normal Vellum package; keep the
 source and conversion report for font and stock provenance.
+
+In either Studio's import drawer, select an optional local import-mapping
+JSON with `fields`, `fonts`, `stock`, or `assets`. The first three use the
+same data as `--field-map`, `--font-map`, and `--stock-map`. The `assets`
+object maps exact SVG references to standard base64 PNG bytes, without a
+`data:` prefix. For a single image, enter the exact SVG reference shown in the
+diagnostic and select a local replacement PNG directly. A drawing or mapping
+value cannot open a path or fetch a URL.
+Import errors are shown in the drawer and leave the existing draft intact.
 
 For an external merge with supported text and barcode fields, pass
 `--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every

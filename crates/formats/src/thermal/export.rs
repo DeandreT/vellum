@@ -205,6 +205,7 @@ pub(super) fn emit_native(
                 _ => return Ok(None),
             };
         }
+        Resolved::ShapedText(..) => return Ok(None),
         Resolved::Barcode { value, .. } => {
             let (Content::Barcode { style, .. }, Some(layout)) = (&el.content, barcode_layout)
             else {
@@ -285,7 +286,19 @@ pub(super) fn emit_native(
                 }
             }
             if layout.caption.is_some()
-                || matches!(style.symbology, Symbology::Qr | Symbology::DataMatrix)
+                || matches!(
+                    style.symbology,
+                    Symbology::Qr
+                        | Symbology::Gs1DigitalLinkQr
+                        | Symbology::DataMatrix
+                        | Symbology::Gs1DataMatrix
+                        | Symbology::Pdf417
+                        | Symbology::Gs1DataBarOmnidirectional
+                        | Symbology::Gs1DataBarLimited
+                        | Symbology::Gs1DataBarExpanded
+                        | Symbology::Gs1DataBarOmniCompositeA
+                        | Symbology::UspsIntelligentMail
+                )
             {
                 return Ok(None);
             }

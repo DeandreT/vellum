@@ -33,17 +33,37 @@ try {
         cargo test --locked --release --workspace --exclude web --target $target
     }
     cargo build --locked --release -p cli -p desktop --target $target
+    cargo build --locked --release --manifest-path integrations/Cargo.toml `
+        --bin vellum-integrations --target $target --target-dir target
 
     $stage = New-Item -ItemType Directory -Path (Join-Path $temp.FullName 'stage')
-    foreach ($exe in 'vellum.exe', 'vellum-desktop.exe') {
-        $binary = Join-Path "target\$target\release" $exe
+    $bridge = Join-Path $temp.FullName 'Vellum.OleDbBridge.exe'
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
+    if (-not (Test-Path -LiteralPath $csc -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $framework 'System.Web.Extensions.dll') -PathType Leaf)) {
+        throw 'Packaging the OLE DB bridge requires the x64 .NET Framework compiler and 4.8 reference assemblies.'
+    }
+    & $csc /nologo /warnaserror /platform:x64 "/lib:$framework" `
+        /r:System.Data.dll /r:System.Web.Extensions.dll "/out:$bridge" integrations/windows-bridge/OleDbBridge.cs
+
+    $binaries = 'vellum.exe', 'vellum-desktop.exe', 'vellum-integrations.exe' |
+        ForEach-Object { Join-Path "target\$target\release" $_ }
+    foreach ($binary in $binaries + $bridge) {
+        $exe = Split-Path -Leaf $binary
         $headers = llvm-readobj --file-headers --coff-imports $binary
         if (-not ($headers -match 'Machine: IMAGE_FILE_MACHINE_AMD64')) {
             throw "$exe is not a Windows x64 executable."
         }
         $imports = $headers | Select-String '^\s*Name:\s+(\S+\.dll)\s*$' |
             ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
-        if (-not $imports) {
+        # A managed x64 PE can use its CLR header without a native import table.
+        if ($exe -ceq 'Vellum.OleDbBridge.exe') {
+            if (-not ($headers -match '^\s*CLRRuntimeHeaderRVA: 0x[1-9A-Fa-f][0-9A-Fa-f]*$')) {
+                throw "$exe is missing its .NET Framework runtime header."
+            }
+        }
+        elseif (-not $imports) {
             throw "No PE imports read for $exe."
         }
         Write-Host "${exe} imports: $($imports -join ', ')"
@@ -65,7 +85,10 @@ try {
         Copy-Item -LiteralPath PRINTING.md -Destination $stage.FullName
     }
     Copy-Item examples -Destination $stage.FullName -Recurse
-    bash scripts/package-licenses.sh (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES') $target cli desktop
+    $integrationDocs = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'integrations')
+    Copy-Item integrations/README.md, integrations/fixtures -Destination $integrationDocs.FullName -Recurse
+    bash scripts/package-licenses.sh (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES') `
+        $target cli desktop integrations/Cargo.toml
 
     $zip = Join-Path $output.FullName "vellum-v$version-windows-x86_64.zip"
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage.FullName, $zip)
@@ -74,7 +97,9 @@ try {
 
     Push-Location $expanded
     try {
-        foreach ($file in 'vellum-desktop.exe', 'LICENSE', 'README.md', 'RELEASING.md', 'ARCHITECTURE.md',
+        foreach ($file in 'vellum-desktop.exe', 'vellum-integrations.exe', 'Vellum.OleDbBridge.exe',
+            'LICENSE', 'README.md', 'RELEASING.md', 'ARCHITECTURE.md',
+            'integrations\README.md', 'integrations\fixtures\wms-cartons.mapping.json',
             'THIRD-PARTY-NOTICES\LICENSES.txt', 'THIRD-PARTY-NOTICES\rust-standard-library\COPYRIGHT-library.html') {
             if ((Get-Item -LiteralPath $file).Length -eq 0) {
                 throw "Empty release file: $file"
@@ -116,6 +141,27 @@ try {
             throw 'The extracted CLI dry run did not match the compiled carton.'
         }
         Write-Host "Windows x64 ZIP: vellum $version compiled and dry-ran the 544-byte 203 dpi carton ($hash)."
+        $sqliteNotices = Get-ChildItem -Path 'THIRD-PARTY-NOTICES\libsqlite3-sys-*\SQLITE-NOTICE.txt' -File
+        if (-not ($sqliteNotices | Select-String -SimpleMatch 'The author disclaims copyright')) {
+            throw 'The packaged integration client is missing the bundled SQLite notice.'
+        }
+        $rootLicenses = Get-ChildItem -Path 'THIRD-PARTY-NOTICES\webpki-roots-*\LICENSE' -File
+        if (-not ($rootLicenses | Select-String -SimpleMatch 'Community Data License Agreement')) {
+            throw 'The packaged integration client is missing the bundled root certificate license.'
+        }
+        if (Test-Path Env:VELLUM_FIXTURE_PUBLICATION) {
+            throw 'Release smoke tests require the synthetic integration fixture.'
+        }
+        python -X utf8 "$PSScriptRoot/../integrations/tests/wms_contract.py" `
+            (Join-Path $expanded 'vellum-integrations.exe')
+        & {
+            # This argument is rejected before the bridge can read a request or contact a provider.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $diagnostic = (.\Vellum.OleDbBridge.exe '--package-check' 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 1 -or $diagnostic -cne 'the OLE DB bridge accepts only the private stdin request') {
+                throw "The extracted OLE DB bridge did not start and reject unsupported arguments: $diagnostic"
+            }
+        }
         $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host "Windows x64 ZIP SHA-256: $zipHash"
     }

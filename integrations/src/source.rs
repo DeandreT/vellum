@@ -12,17 +12,20 @@ use crate::{Client, Mapping, MappingError, SourceValue};
 
 mod database;
 mod json;
+mod mes;
 mod sqlite;
 mod workflow;
 mod xlsx;
 mod xml;
 
 pub use database::{ReadCommand, submit_odbc, submit_oledb};
-pub use json::{submit_json, submit_json_lines};
+pub use json::{submit_json, submit_json_event, submit_json_lines};
+pub use mes::{MesError, MesMqtt, MesReceipt, replay_mes_event, submit_mes_mqtt};
 pub use sqlite::submit_sqlite;
 pub use workflow::{Workflow, WorkflowProof, WorkflowReport, WorkflowRoute};
 pub use xlsx::submit_xlsx;
-pub use xml::submit_xml;
+pub use xml::{SoapResponse, SoapVersion, submit_soap_xml, submit_xml};
+pub(crate) use xml::{has_soap_operation, parse_xml, read_xml};
 
 const MAX_ROW_BYTES: usize = 64 * 1024;
 

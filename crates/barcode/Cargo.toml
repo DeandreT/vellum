@@ -6,9 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+anyd = { version = "=0.3.1", default-features = false, features = ["alloc", "encode", "databar", "pdf417", "postal"] }
 barcoders = { version = "2", default-features = false }
 datamatrix = "0.3"
+percent-encoding = "2.3"
 qrcodegen = "1.8"
+url = "2.5"
 thiserror.workspace = true
 ir.workspace = true
 expr.workspace = true

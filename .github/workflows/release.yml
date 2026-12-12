@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+      attestations: read
     outputs:
       raw-id: ${{ steps.upload.outputs.artifact-id }}
       version: ${{ steps.version.outputs.version }}
@@ -57,6 +58,16 @@ jobs:
             fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require reviewed freeze or signed candidate closure
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v2.0.0')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF_NAME == v2.0.0 ]]; then
+            bash scripts/ci-tool.sh cosign "$RUNNER_TEMP/vellum-bin"
+            export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          fi
+          python3 scripts/qualify-release.py preflight "$GITHUB_REF_NAME"
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
       - run: bash scripts/smoke-release.sh "$RUNNER_TEMP/vellum-dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -154,17 +165,20 @@ jobs:
           path: dist
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.ref == 'refs/tags/v2.0.0' && 30 || 7 }}
 
   publish:
     name: Publish verified release
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, sign]
+    outputs:
+      decision: ${{ steps.release.outputs.decision }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
       attestations: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,22 +186,30 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign.outputs.signed-id }}
-          path: dist
+          path: ${{ runner.temp }}/dist
       - name: Verify and publish
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
+          SIGNED_ID: ${{ needs.sign.outputs.signed-id }}
+          QUALIFIED_STABLE_SHA256: ${{ vars.QUALIFIED_STABLE_SHA256 }}
         run: |
           channel=$(bash scripts/release-version.sh --channel "$VERSION" "$GITHUB_REF_NAME")
           bash scripts/ci-tool.sh cosign "$RUNNER_TEMP/vellum-bin"
           export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          python3 scripts/qualify-release.py publish "$GITHUB_REF_NAME" \
+            --directory "$RUNNER_TEMP/dist" --artifact-id "$SIGNED_ID"
+          if [[ $GITHUB_REF_NAME == v2.0.0 ]]; then
+            echo "decision=$QUALIFIED_STABLE_SHA256" >> "$GITHUB_OUTPUT"
+          fi
           files=()
           for asset in "vellum-v$VERSION-linux-x86_64.tar.gz" "vellum-v$VERSION-web.tar.gz" \
             "vellum-v$VERSION-windows-x86_64.zip" SHA256SUMS; do
-            bash scripts/verify-release-asset.sh "dist/$asset" "$GITHUB_REF" "$GITHUB_SHA"
-            files+=("dist/$asset" "dist/$asset.sigstore.json")
+            bash scripts/verify-release-asset.sh "$RUNNER_TEMP/dist/$asset" "$GITHUB_REF" "$GITHUB_SHA"
+            files+=("$RUNNER_TEMP/dist/$asset" "$RUNNER_TEMP/dist/$asset.sigstore.json")
           done
-          (cd dist && sha256sum --check --strict SHA256SUMS)
+          (cd "$RUNNER_TEMP/dist" && sha256sum --check --strict SHA256SUMS)
           [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha) == "$GITHUB_SHA" ]]
           release_flags=()
           if [[ $channel == prerelease ]]; then
@@ -195,3 +217,29 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vellum $GITHUB_REF_NAME" \
             --notes-from-tag "${release_flags[@]}" "${files[@]}"
+
+  consume:
+    name: Independently verify public GA downloads against qualified bytes
+    needs: publish
+    if: github.ref == 'refs/tags/v2.0.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFIED_STABLE_SHA256: ${{ needs.publish.outputs.decision }}
+        run: |
+          bash scripts/ci-tool.sh cosign "$RUNNER_TEMP/vellum-bin"
+          export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          python3 scripts/qualify-release.py consume "$GITHUB_REF_NAME" > "$RUNNER_TEMP/consumption.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-consumption-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consumption.json
+          if-no-files-found: error

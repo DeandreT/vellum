@@ -28,6 +28,108 @@ Use a calibrated linear verifier for a printed GS1-128 grade; record aperture,
 wavelength, calibration identity/date and the applicable grade threshold.
 A scanner's decoded value is independent evidence of the data, not a grade.
 
+## Retail, small item, manufacturing and postal jobs
+
+| Fixture | Exact expected symbol and readable data | Nominal label size |
+| --- | --- | --- |
+| [Retail UPC-A](retail-upc-a.vellum), [record](retail-upc-a.json) | UPC-A `036000291452`, including the leading zero and check digit. Software decoders reporting the EAN-13 representation see `0036000291452`. | 50.8 × 50.8 mm |
+| [Small item Data Matrix](small-item-datamatrix.vellum), [F02 records](../../qualification/fixtures/item-records.json) | Data Matrix ECC 200 `000042` or `000107`, without GS1 framing; the same text is visible beside the symbol. This compact sample reuses the F02 records. | 38.1 × 19.05 mm |
+| [Manufacturing asset Code 39](manufacturing-asset-code39.vellum), [F02 records](../../qualification/fixtures/item-records.json) | Code 39 `ASSET-000042` or `ASSET-000107`; start and stop are not part of the displayed data. | 76.2 × 38.1 mm |
+| [Postal Intelligent Mail](postal-imb.svg), [USPS-B-3200 Rev H, Appendix C, Example 4](https://postalpro.usps.com/node/2190) | 65 fixed bars encoding tracking `01234567094987654321` and routing `01234567891`. Readable line: `01 234 567094 987654321 01234 5678 91`. This is pre-encoded test artwork, without a runtime postal encoder. | 101.6 × 50.8 mm |
+
+Compile one label per record. From the repository root, prepare output files
+without selecting a print destination:
+
+```sh
+set -eu
+work=$(mktemp -d)
+fixtures=examples/print-qualification
+records=qualification/fixtures/item-records.json
+jq -e '.[0]' "$records" > "$work/000042.json"
+jq -e '.[1]' "$records" > "$work/000107.json"
+for dpi in 203 300 600; do
+  for format in png zpl; do
+    vellum compile "$fixtures/retail-upc-a.vellum" \
+      --data "$fixtures/retail-upc-a.json" --dpi "$dpi" --format "$format" \
+      --output "$work/retail-$dpi.$format"
+    for item in 000042 000107; do
+      for label in small-item-datamatrix manufacturing-asset-code39; do
+        vellum compile "$fixtures/$label.vellum" --data "$work/$item.json" \
+          --dpi "$dpi" --format "$format" --output "$work/$label-$item-$dpi.$format"
+      done
+    done
+  done
+done
+vellum import "$fixtures/postal-imb.svg" --strict --output "$work/postal-imb.vellum"
+vellum compile "$work/postal-imb.vellum" --format pdf --output "$work/postal-imb.pdf"
+```
+
+Decode the retail, small item and manufacturing PNGs with an independent
+reader such as ZXing-C++. Compare the format, exact data and visible text
+with the table. The expected PNG dimensions at 203, 300 and 600 dpi are
+406 × 406, 600 × 600 and 1200 × 1200 for retail; 305 × 152, 450 × 225
+and 900 × 450 for small items; and 609 × 305, 900 × 450 and 1800 × 900
+for manufacturing assets.
+
+Rasterize the postal PDF at 600 dpi and read the upper, middle and lower
+tracks of each bar from left to right. Compare to the published Example 4
+sequence (`A` ascender, `D` descender, `F` full, `T` tracker):
+
+```text
+AADTFFDFTDADTAADAATFDTDDAAADDTDTTDAFADADDDTFFFDDTTTADFAAADFTDAADA
+```
+
+The postal artwork uses nominal 0.508 mm bars, 22 bars per inch, 3.683 mm
+full height and 1.27 mm tracker height. Use the PDF at actual size for
+geometry; the test artwork conveys no mailing authorization or postal
+equipment qualification.
+
+### Station measurements
+
+These inputs freeze software data and nominal geometry. Before using the
+jobs physically, name the station, queue or device and firmware; assign each
+required stock, print method, resolution, sensor and finishing variant under
+F08; and approve the print count, registration tolerance and any minimum
+grade. Measure and record the actual count, stock dimensions, registration,
+scanned data and any required grade on that station. Software decodes and
+dimensions do not provide those measurements or exclude variants.
+
+## Resident thermal fixtures
+
+Use [`resident-graphic.vellum`](resident-graphic.vellum) with the
+[TSPL2 BASIC](resident-tspl2.json) or [EPL2 page-mode](resident-epl2.json)
+profile. Use [`resident-text.vellum`](resident-text.vellum) with the
+[CPCL format-file](resident-cpcl.json) profile. The two
+[records](resident-records.json) contain `000042`/`01` and `000107`/`02`.
+The 203-dpi layouts are 203 × 203 dots, with fields at `(16,24)` and `(16,48)`;
+the TSPL2 and EPL2 graphic is an 8 × 2-dot mark at `(16,96)`.
+
+For an offline example using TSPL2, run from the repository root with a
+fresh, private work directory:
+
+```sh
+set -eu
+work=$(mktemp -d)
+fixtures=examples/print-qualification
+vellum thermal-provision "$fixtures/resident-graphic.vellum" \
+  --thermal-profile "$fixtures/resident-tspl2.json" \
+  --output "$work/provision.tspl" > "$work/expected-inventory.json"
+for index in 0 1; do
+  jq -e --argjson index "$index" '.[$index]' "$fixtures/resident-records.json" \
+    > "$work/$index.json"
+  vellum compile "$fixtures/resident-graphic.vellum" --format tspl \
+    --thermal-profile "$fixtures/resident-tspl2.json" \
+    --resident-inventory "$work/expected-inventory.json" --data "$work/$index.json" \
+    --output "$work/recall-$index.tspl"
+done
+```
+
+The expected inventory is used here as a software test input. On a physical
+station, use independently confirmed inventory and record the named firmware
+and route. The existing [`check-thermal-profiles.py`](../../scripts/check-thermal-profiles.py)
+fixture checks the download and recall bytes and captures both jobs for each
+dialect without printing.
+
 ## F08-RFID-SSCC96
 
 [`carton-sscc96.json`](carton-sscc96.json) fixes the printed identifier and the

@@ -27,6 +27,8 @@ use vellum_service::{
     worker,
 };
 
+#[path = "carton/faults.rs"]
+mod faults;
 #[path = "carton/restore.rs"]
 mod restore;
 
@@ -855,8 +857,20 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         },
     )
     .await;
+    let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
+    faults::verify(faults::Fixture {
+        app: &app,
+        db: &db,
+        storage: &storage,
+        worker_db: &worker_db,
+        worker_url: &worker_url,
+        operator,
+        other_agent,
+        jobs_path: &submit,
+        request: &request,
+    })
+    .await;
     if let Some(hook) = env::var_os("VELLUM_FIXTURE_HOOK") {
-        let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
         let _worker = Process(
             Command::new(env!("CARGO_BIN_EXE_vellum-service"))
                 .arg("worker")

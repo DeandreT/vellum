@@ -12,9 +12,10 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, ReadCommand, Workflow, fetch_csv_snapshot, fetch_sftp_snapshot,
-    retain_file_snapshot, submit_csv, submit_json, submit_json_lines, submit_odbc, submit_oledb,
-    submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
+    Client, JetStreamInput, Mapping, Outcome, ReadCommand, SoapResponse, SoapVersion, Workflow,
+    fetch_csv_snapshot, fetch_sftp_snapshot, fetch_soap_snapshot, retain_file_snapshot, submit_csv,
+    submit_jetstream_one, submit_json, submit_json_event, submit_json_lines, submit_odbc,
+    submit_oledb, submit_soap_xml, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -74,6 +75,25 @@ enum JobsCommand {
         mapping: PathBuf,
         input: PathBuf,
     },
+    /// Submit one complete JSON event, including a previously retained delivery
+    SubmitEvent {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Handle one delivery from an existing durable JetStream consumer
+    SubmitJetstream {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long, env = "VELLUM_EVENT_BROKER", hide_env_values = true)]
+        broker: String,
+        #[arg(long)]
+        stream: String,
+        #[arg(long)]
+        consumer: String,
+        #[arg(long)]
+        archive: PathBuf,
+    },
     /// Submit a read-only SQLite query, binding source keys as text
     SubmitSqlite {
         #[arg(long)]
@@ -132,6 +152,51 @@ enum JobsCommand {
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
     },
+    /// Request a SOAP export, retain the envelope and submit its records
+    SubmitSoap {
+        #[command(flatten)]
+        response: SoapOptions,
+        #[arg(long)]
+        action: String,
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
+    },
+    /// Submit a retained SOAP response without repeating the export request
+    SubmitSoapSnapshot {
+        #[command(flatten)]
+        response: SoapOptions,
+        snapshot: PathBuf,
+    },
+    /// Process one work-order release from a dedicated MES MQTT session
+    #[command(name = "submit-mes-mqtt")]
+    SubmitMesMqtt {
+        #[arg(long, env = "VELLUM_MQTT_BROKER", hide_env_values = true)]
+        broker: String,
+        #[arg(long)]
+        client_id: String,
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        ca: Option<PathBuf>,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=30))]
+        wait_seconds: u64,
+    },
+    /// Replay a retained manufacturing event without contacting its broker
+    ReplayMesEvent {
+        #[arg(long)]
+        report: PathBuf,
+        archive: PathBuf,
+    },
     /// Admit a routed workflow and durably report each outcome in order
     SubmitWorkflow {
         #[command(flatten)]
@@ -185,6 +250,44 @@ impl Lookup {
         let command = ReadCommand::new(&self.view, &self.key_column, &self.key)?;
         let mapping = Mapping::from_reader(File::open(self.mapping)?)?;
         Ok((mapping, command))
+    }
+}
+
+#[derive(Args)]
+struct SoapOptions {
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long, default_value = "1.2", value_parser = parse_soap_version)]
+    soap_version: SoapVersion,
+    #[arg(long)]
+    response_namespace: String,
+    #[arg(long)]
+    response_element: String,
+}
+
+impl SoapOptions {
+    fn profile(&self) -> SoapResponse<'_> {
+        SoapResponse {
+            version: self.soap_version,
+            namespace: &self.response_namespace,
+            element: &self.response_element,
+        }
+    }
+}
+
+fn parse_soap_version(value: &str) -> Result<SoapVersion, &'static str> {
+    match value {
+        "1.1" => Ok(SoapVersion::V11),
+        "1.2" => Ok(SoapVersion::V12),
+        _ => Err("expected SOAP version 1.1 or 1.2"),
+    }
+}
+
+fn source_token() -> Result<Option<String>, env::VarError> {
+    match env::var("VELLUM_SOURCE_TOKEN") {
+        Ok(token) => Ok(Some(token)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -242,6 +345,42 @@ fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json_lines(&client, &mapping, open_input(&input)?, report)?
         }
+        JobsCommand::SubmitEvent { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_json_event(&client, &mapping, open_input(&input)?, report)?
+        }
+        JobsCommand::SubmitJetstream {
+            mapping,
+            broker,
+            stream,
+            consumer,
+            archive,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let token = env::var("VELLUM_EVENT_TOKEN")
+                .map_err(|_| "VELLUM_EVENT_TOKEN must contain a broker token")?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let result = runtime
+                .block_on(submit_jetstream_one(
+                    client,
+                    mapping,
+                    JetStreamInput {
+                        broker: &broker,
+                        token: &token,
+                        stream: &stream,
+                        consumer: &consumer,
+                        archive: &archive,
+                    },
+                ))
+                .map_err(|error| -> Box<dyn Error> { error })?;
+            let Some(event) = result else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            write_json_line(&mut output, &event)?;
+            matches!(event.item.outcome, Outcome::Submitted { .. })
+        }
         JobsCommand::SubmitSqlite {
             mapping,
             query,
@@ -282,12 +421,7 @@ fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn
             source,
         } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
-            let source_token = match env::var("VELLUM_SOURCE_TOKEN") {
-                Ok(token) => Some(token),
-                Err(env::VarError::NotPresent) => None,
-                Err(error) => return Err(error.into()),
-            };
-            let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
+            let input = fetch_csv_snapshot(&source, source_token()?.as_deref(), &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
         JobsCommand::SubmitFile {
@@ -310,6 +444,78 @@ fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
+        }
+        JobsCommand::SubmitSoap {
+            response,
+            action,
+            request,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
+            let input = fetch_soap_snapshot(
+                &source,
+                source_token()?.as_deref(),
+                response.soap_version,
+                &action,
+                File::open(request)?,
+                &snapshot,
+            )?;
+            submit_soap_xml(&client, &mapping, input, response.profile(), report)?
+        }
+        JobsCommand::SubmitSoapSnapshot { response, snapshot } => {
+            let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
+            submit_soap_xml(
+                &client,
+                &mapping,
+                File::open(snapshot)?,
+                response.profile(),
+                report,
+            )?
+        }
+        JobsCommand::SubmitMesMqtt {
+            broker,
+            client_id,
+            topic,
+            ca,
+            user,
+            mapping,
+            archive,
+            wait_seconds,
+        } => {
+            let password = user
+                .as_ref()
+                .map(|_| env::var("VELLUM_MQTT_PASSWORD"))
+                .transpose()?;
+            let report = vellum_integrations::submit_mes_mqtt(
+                &client,
+                vellum_integrations::MesMqtt {
+                    broker: &broker,
+                    client_id: &client_id,
+                    topic: &topic,
+                    ca: ca.as_deref(),
+                    credentials: user.as_deref().zip(password.as_deref()),
+                    mapping: &mapping,
+                    archive: &archive,
+                    wait: std::time::Duration::from_secs(wait_seconds),
+                },
+            )?;
+            let Some(report) = report else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            write_json_line(&mut output, &report)?;
+            matches!(
+                report.item.outcome,
+                vellum_integrations::Outcome::Submitted { .. }
+            )
+        }
+        JobsCommand::ReplayMesEvent { report, archive } => {
+            let receipt = vellum_integrations::replay_mes_event(&client, &archive, &report)?;
+            write_json_line(&mut output, &receipt)?;
+            matches!(
+                receipt.item.outcome,
+                vellum_integrations::Outcome::Submitted { .. }
+            )
         }
         JobsCommand::SubmitWorkflow { workflow, reports } => {
             let (admitted, mut receipts) =

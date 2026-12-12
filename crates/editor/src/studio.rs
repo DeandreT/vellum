@@ -1,9 +1,12 @@
 //! Toolkit-independent studio actions, output choices and draft preview state.
 
+mod typography;
+
 use std::{collections::BTreeMap, path::Path};
 
 use formats::{
-    CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
+    CompileOptions, Compiled, Diagnostic, FormatError, ImportMappings, ImportOptions, InputFormat,
+    OutputFormat,
 };
 use ir::{
     Content, Dpi, Element, Expr, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
@@ -14,7 +17,9 @@ use thiserror::Error;
 use crate::{EditError, Editor, Guide, Snap};
 
 mod authoring;
-pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length};
+pub mod sheet;
+
+pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length, variable_type_title};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sample {
@@ -167,7 +172,15 @@ pub enum Property {
     BarcodeValue,
     Binding,
     TextSize,
+    ShapedLiteral,
+    ShapedSize,
+    ShapedFont,
+    ShapedFallback,
+    ShapedDirection,
+    ShapedOverflow,
+    ShapedAlignment,
     Module,
+    Expression,
 }
 
 impl Property {
@@ -183,7 +196,15 @@ impl Property {
             Self::BarcodeValue => "Barcode value",
             Self::Binding => "Source field",
             Self::TextSize => "Font size (mm)",
+            Self::ShapedLiteral => "Text",
+            Self::ShapedSize => "Font size (mm)",
+            Self::ShapedFont => "Primary font (name or SHA-256)",
+            Self::ShapedFallback => "Fallback fonts (comma-separated)",
+            Self::ShapedDirection => "Direction (auto, ltr, rtl)",
+            Self::ShapedOverflow => "Overflow (error, shrink)",
+            Self::ShapedAlignment => "Alignment (left, center, right)",
             Self::Module => "Module (mm)",
+            Self::Expression => "Binding expression (JSON)",
         }
     }
 }
@@ -203,6 +224,10 @@ pub enum StudioError {
     PreviewLimit,
     #[error("{0}")]
     PendingVariable(String),
+    #[error(
+        "Clear preview data before test printing. Use a revision and a separate data record for production."
+    )]
+    PreviewOnlyPrint,
     #[error(transparent)]
     Editor(#[from] EditError),
     #[error(transparent)]
@@ -211,6 +236,8 @@ pub enum StudioError {
     Format(#[from] FormatError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Invalid import mapping JSON: {0}")]
+    MappingJson(serde_json::Error),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +284,17 @@ struct VariableInputs {
 struct Draft {
     editor: Editor,
     inputs: VariableInputs,
+    save_defaults: bool,
+}
+
+impl Draft {
+    fn new(editor: Editor) -> Self {
+        Self {
+            editor,
+            inputs: VariableInputs::default(),
+            save_defaults: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -306,10 +344,7 @@ impl Studio {
         }
         let next = match self.drafts.remove(&sample) {
             Some(editor) => editor,
-            None => Draft {
-                editor: sample.open()?,
-                inputs: VariableInputs::default(),
-            },
+            None => Draft::new(sample.open()?),
         };
         self.swap_draft(next);
         self.sample = Some(sample);
@@ -375,14 +410,7 @@ impl Studio {
             gap: Length::ZERO,
         };
         let editor = Editor::new(Template::new(name, stock))?;
-        self.open_local(
-            name.into(),
-            Draft {
-                editor,
-                inputs: VariableInputs::default(),
-            },
-            LocalDraft::Blank,
-        );
+        self.open_local(name.into(), Draft::new(editor), LocalDraft::Blank);
         self.blank = None;
         Ok(())
     }
@@ -394,17 +422,47 @@ impl Studio {
         tokens: &str,
         fallback: Option<Vec<u8>>,
     ) -> Result<(), StudioError> {
+        self.import_with_mappings(name, bytes, tokens, fallback, None, None)
+    }
+
+    pub fn import_with_mappings(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        tokens: &str,
+        fallback: Option<Vec<u8>>,
+        mapping_json: Option<&[u8]>,
+        png: Option<(&str, &[u8])>,
+    ) -> Result<(), StudioError> {
         let path = Path::new(name);
-        if bytes.len() > formats::MAX_INPUT_BYTES {
+        if bytes.len() > formats::MAX_INPUT_BYTES
+            || mapping_json.is_some_and(|mapping| mapping.len() > formats::MAX_INPUT_BYTES)
+        {
             return Err(FormatError::InputTooLarge.into());
         }
+        let mappings: ImportMappings = mapping_json
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(StudioError::MappingJson)?
+            .unwrap_or_default();
         let package = path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("vpack"));
         let next = if package {
             let package: RevisionPackage = serde_json::from_slice(bytes)?;
-            Editor::new(package.verify()?)?
+            if png.is_some() {
+                return Err(StudioError::Input {
+                    field: "A linked PNG".into(),
+                    expected: "the original SVG layout",
+                });
+            }
+            let template = package.verify()?;
+            if mapping_json.is_some() {
+                Editor::from_import(mappings.import_template(template)?)?
+            } else {
+                Editor::new(template)?
+            }
         } else {
             let format = InputFormat::from_path(path)?;
             if format == InputFormat::Btw {
@@ -416,21 +474,14 @@ impl Studio {
                 nicelabel_fallback: fallback,
                 ..Default::default()
             };
-            Editor::from_import(formats::import(format, bytes, &options)?)?
+            Editor::from_import(mappings.import(format, bytes, &options, png)?)?
         };
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(name)
             .to_owned();
-        self.open_local(
-            name,
-            Draft {
-                editor: next,
-                inputs: VariableInputs::default(),
-            },
-            LocalDraft::Imported,
-        );
+        self.open_local(name, Draft::new(next), LocalDraft::Imported);
         self.imported = None;
         Ok(())
     }
@@ -446,6 +497,7 @@ impl Studio {
         let previous = Draft {
             editor: std::mem::replace(&mut self.editor, next.editor),
             inputs: std::mem::replace(&mut self.inputs, next.inputs),
+            save_defaults: std::mem::replace(&mut self.save_defaults, next.save_defaults),
         };
         if let Some(sample) = self.sample {
             self.drafts.insert(sample, previous);
@@ -531,6 +583,9 @@ impl Studio {
             (Property::Rotation, el.rotation.degrees().to_string()),
         ];
         match &el.content {
+            Content::ShapedText { value, style } => {
+                typography::properties(self.editor.template(), &mut properties, value, style);
+            }
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
                 properties.push((Property::TextSize, style.size.mm().to_string()));
@@ -556,6 +611,13 @@ impl Studio {
                 }
             }
             _ => (),
+        }
+        if let Some(expression) = el.content.expression() {
+            if let Ok(json) = serde_json::to_string(expression) {
+                properties.push((Property::Expression, json));
+            }
+        } else if matches!(el.content, Content::Text { .. }) {
+            properties.push((Property::Expression, String::new()));
         }
         properties
     }
@@ -595,6 +657,18 @@ impl Studio {
                     _ => return Err(invalid("0, 90, 180 or 270 degrees")),
                 }
             }
+            Property::ShapedLiteral
+            | Property::ShapedSize
+            | Property::ShapedFont
+            | Property::ShapedFallback
+            | Property::ShapedDirection
+            | Property::ShapedOverflow
+            | Property::ShapedAlignment => typography::edit(
+                self.editor.template(),
+                &mut selected.content,
+                property,
+                text,
+            )?,
             Property::Text => match &mut selected.content {
                 Content::Text { text: content, .. } => *content = text.into(),
                 _ => return Err(invalid("a literal text element")),
@@ -617,6 +691,16 @@ impl Studio {
                 Content::Barcode { style, .. } => style.module = length()?,
                 _ => return Err(invalid("a barcode element")),
             },
+            Property::Expression => {
+                let value: Expr = serde_json::from_str(text)?;
+                selected.content = match selected.content {
+                    Content::Text { style, .. } | Content::Field { style, .. } => {
+                        Content::Field { value, style }
+                    }
+                    Content::Barcode { style, .. } => Content::Barcode { value, style },
+                    _ => return Err(invalid("a text or barcode layer")),
+                };
+            }
         }
         if self.selected() != Some(&selected) {
             self.editor.replace(selected)?;
@@ -642,11 +726,24 @@ impl Studio {
                 Value::Integer(v) => v.to_string(),
                 Value::Decimal(v) => v.to_string(),
                 Value::Boolean(v) => v.to_string(),
+                Value::LookupTable(table) => format!("{} rows", table.rows.len()),
             })
     }
 
     pub fn variable_error(&self, name: &str) -> Option<&str> {
         self.inputs.errors.get(name).map(String::as_str)
+    }
+
+    /// Swap this draft's preview snapshot after the complete record validates.
+    pub fn load_preview_data(&mut self, bytes: &[u8]) -> Result<(), StudioError> {
+        if bytes.len() > formats::MAX_INPUT_BYTES {
+            return Err(FormatError::InputTooLarge.into());
+        }
+        self.editor
+            .set_preview_record(serde_json::from_slice(bytes)?)?;
+        self.inputs = VariableInputs::default();
+        self.save_defaults = false;
+        Ok(())
     }
 
     pub fn set_variable(&mut self, name: &str, text: &str) -> Result<(), StudioError> {
@@ -715,6 +812,13 @@ impl Studio {
             .compile_preview(format, CompileOptions { dpi: self.dpi })?)
     }
 
+    pub fn render_for_print(&self, format: OutputFormat) -> Result<Compiled, StudioError> {
+        if !self.editor.preview_record().is_empty() {
+            return Err(StudioError::PreviewOnlyPrint);
+        }
+        self.render(format)
+    }
+
     /// Draft previews may omit individually invalid elements; printable output always uses `render`.
     pub fn preview(&self, format: OutputFormat, dpi: Dpi) -> Result<Preview, StudioError> {
         let options = CompileOptions { dpi };
@@ -724,6 +828,15 @@ impl Studio {
             let template = draft.as_ref().unwrap_or_else(|| self.editor.template());
             match formats::compile(template, self.editor.preview_record(), format, options) {
                 Ok(output) => {
+                    for code in ["font_unavailable", "text_shrunk", "font_substitution"] {
+                        issues.extend(
+                            output
+                                .diagnostics
+                                .iter()
+                                .filter(|d| d.code == code)
+                                .map(|d| format!("{}: {}", d.location, d.message)),
+                        );
+                    }
                     return Ok(Preview {
                         bytes: output.bytes,
                         issues,
@@ -801,13 +914,13 @@ pub fn token_map(text: &str) -> Result<BTreeMap<String, String>, StudioError> {
 }
 
 fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, StudioError> {
-    if raw.is_empty() && kind != ValueType::Text {
-        return Ok(None);
-    }
     let invalid = |expected| StudioError::Input {
         field: name.into(),
         expected,
     };
+    if raw.is_empty() && !matches!(kind, ValueType::Text | ValueType::LookupTable) {
+        return Ok(None);
+    }
     let value = match kind {
         ValueType::Text => Value::Text(raw.into()),
         ValueType::Integer => Value::Integer(raw.parse().map_err(|_| invalid("an integer"))?),
@@ -818,6 +931,7 @@ fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, 
             _ => return Err(invalid("true or false")),
         },
         ValueType::Date => Value::Date(raw.into()),
+        ValueType::LookupTable => return Err(invalid("a lookup table in a preview record file")),
     };
     if !value.valid() {
         return Err(invalid(if kind == ValueType::Date {

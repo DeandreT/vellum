@@ -11,6 +11,7 @@ use ir::{Dpi, Unit, ValueType};
 use crate::{
     input::{FieldEvent, InputLine},
     io, panels,
+    sheet_panel::{self, SheetPanel},
     stage::{self, Drag},
 };
 
@@ -35,6 +36,7 @@ pub enum SidePanel {
     Inspector,
     NewLabel,
     Import,
+    Sheet,
 }
 
 pub struct Desktop {
@@ -43,12 +45,16 @@ pub struct Desktop {
     pub properties: Vec<(Property, Entity<InputLine>)>,
     pub variables: Vec<(String, Entity<InputLine>)>,
     pub input: Entity<InputLine>,
+    pub mappings: Entity<InputLine>,
+    pub png_reference: Entity<InputLine>,
+    pub png_path: Entity<InputLine>,
     pub fallback: Entity<InputLine>,
     pub tokens: Entity<InputLine>,
     pub dpi_field: Entity<InputLine>,
     pub export: Entity<InputLine>,
     pub printer: Entity<InputLine>,
     pub panel: SidePanel,
+    pub sheet: Option<SheetPanel>,
     pub label_name: Entity<InputLine>,
     pub label_width: Entity<InputLine>,
     pub label_height: Entity<InputLine>,
@@ -58,6 +64,7 @@ pub struct Desktop {
     pub variable_kind: ValueType,
     pub query: String,
     pub notice: String,
+    pub import_error: Option<String>,
     pub focus: FocusHandle,
     pub image: Option<Arc<RenderImage>>,
     pending_image: Option<Option<Arc<RenderImage>>>,
@@ -84,11 +91,15 @@ impl Desktop {
             properties: Vec::new(),
             variables: Vec::new(),
             input: box_field("Local label file path", cx),
+            mappings: box_field("Optional local mapping JSON path", cx),
+            png_reference: box_field("Exact SVG image reference", cx),
+            png_path: box_field("Optional local PNG file path", cx),
             fallback: box_field("Optional .zpl / .prn path", cx),
             tokens: box_field("JSON token map or TOKEN=variable", cx),
             export: box_field("Local export path", cx),
             printer: box_field("Host or IP[:9100]", cx),
             panel: SidePanel::Inspector,
+            sheet: None,
             label_name: cx.new(|cx| InputLine::new("Untitled label".into(), "Label name", cx)),
             label_width: cx.new(|cx| InputLine::new("101.6".into(), "Width", cx)),
             label_height: cx.new(|cx| InputLine::new("50.8".into(), "Height", cx)),
@@ -98,6 +109,7 @@ impl Desktop {
             variable_kind: ValueType::Text,
             query: String::new(),
             notice: String::new(),
+            import_error: None,
             focus: cx.focus_handle(),
             image: None,
             pending_image: None,
@@ -231,6 +243,10 @@ impl Desktop {
 
     fn changed_document(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
+        if self.panel == SidePanel::Sheet {
+            self.panel = SidePanel::Inspector;
+        }
+        self.sheet = None;
         self.query.clear();
         self.search
             .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -238,6 +254,72 @@ impl Desktop {
         self.rebuild_fields(cx);
         self.refresh(cx);
         self.notice.clear();
+    }
+
+    pub fn open_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.panel == SidePanel::Sheet {
+            self.panel = SidePanel::Inspector;
+            self.sheet = None;
+        } else {
+            match self.studio.sheet_form() {
+                Ok(preset) => {
+                    self.sheet = Some(SheetPanel::new(preset, cx));
+                    self.panel = SidePanel::Sheet;
+                    self.notice.clear();
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.sheet else {
+            return;
+        };
+        let fields = panel.text(cx);
+        match self
+            .studio
+            .configure_sheet(|property| fields[property as usize].clone())
+        {
+            Ok(()) => {
+                if let Some(preset) = self.studio.editor.template().sheet {
+                    panel.sync(preset, cx);
+                }
+                self.refresh(cx);
+                self.notice = "Sheet preset applied. Save the design to retain it.".into();
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub fn remove_sheet(&mut self, cx: &mut Context<Self>) {
+        self.edit(cx, |s| Ok(s.editor.set_sheet_preset(None)?));
+    }
+
+    pub fn export_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.sheet else {
+            return;
+        };
+        if self.busy || !panel.saved(&self.studio, cx) {
+            return;
+        }
+        let request = match panel.request(self.studio.editor.template(), cx) {
+            Ok(request) => request,
+            Err(error) => {
+                self.notice = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        self.busy = true;
+        self.notice = "Writing sheet PDF…".into();
+        let task = cx.background_executor().spawn(async move { request.run() });
+        finish_task(task, cx);
     }
 
     pub fn select(&mut self, id: Option<&str>, cx: &mut Context<Self>) -> bool {
@@ -292,7 +374,9 @@ impl Desktop {
             .editor
             .template()
             .variables
-            .keys()
+            .iter()
+            .filter(|(_, variable)| variable.kind != ValueType::LookupTable)
+            .map(|(name, _)| name)
             .eq(self.variables.iter().map(|(name, _)| name))
         {
             for (name, input) in &self.variables {
@@ -315,8 +399,9 @@ impl Desktop {
             .editor
             .template()
             .variables
-            .keys()
-            .map(|name| {
+            .iter()
+            .filter(|(_, variable)| variable.kind != ValueType::LookupTable)
+            .map(|(name, _)| {
                 let input = field(
                     Field::Variable(name.clone()),
                     self.studio.variable_text(name),
@@ -404,12 +489,17 @@ impl Desktop {
             return;
         }
         let path = PathBuf::from(self.input.read(cx).text().trim());
+        self.import_error = None;
         if path.as_os_str().is_empty() {
             self.notice = "Enter the path of a local label file.".into();
+            self.import_error = Some(self.notice.clone());
             cx.notify();
             return;
         }
         let fallback = self.fallback.read(cx).text().trim().to_owned();
+        let mappings = self.mappings.read(cx).text().trim().to_owned();
+        let png_reference = self.png_reference.read(cx).text().to_owned();
+        let png_path = self.png_path.read(cx).text().trim().to_owned();
         let tokens = self.tokens.read(cx).text().to_owned();
         let Some(dpi) = self
             .dpi_field
@@ -421,6 +511,7 @@ impl Desktop {
             .and_then(|v| Dpi::try_from(v).ok())
         else {
             self.notice = "DPI must be a whole number in 1–4800.".into();
+            self.import_error = Some(self.notice.clone());
             cx.notify();
             return;
         };
@@ -428,26 +519,50 @@ impl Desktop {
         self.notice = "Reading label file…".into();
         let load = cx.background_executor().spawn(async move {
             if formats::InputFormat::from_path(&path).ok() == Some(formats::InputFormat::Btw) {
-                return Ok((path, Vec::new(), None));
+                return Ok((path, Vec::new(), None, None, None));
             }
             let bytes = io::read_label(&path)?;
             let fallback = (!fallback.is_empty())
                 .then(|| io::read_label(&PathBuf::from(fallback)))
                 .transpose()?;
-            Ok::<_, std::io::Error>((path, bytes, fallback))
+            let mappings = (!mappings.is_empty())
+                .then(|| {
+                    io::read_label(&PathBuf::from(mappings)).map_err(|error| {
+                        std::io::Error::new(
+                            error.kind(),
+                            format!("Could not read import mapping: {error}"),
+                        )
+                    })
+                })
+                .transpose()?;
+            let png = (!png_path.is_empty())
+                .then(|| {
+                    io::read_label(&PathBuf::from(png_path)).map_err(|error| {
+                        std::io::Error::new(
+                            error.kind(),
+                            format!("Could not read linked PNG: {error}"),
+                        )
+                    })
+                })
+                .transpose()?;
+            Ok::<_, std::io::Error>((path, bytes, fallback, mappings, png))
         });
         cx.spawn(async move |entity, cx| {
             let result = load.await;
             let _ = entity.update(cx, |view, cx| {
                 view.busy = false;
                 match result {
-                    Ok((name, bytes, fallback)) => {
+                    Ok((name, bytes, fallback, mappings, png)) => {
                         let previous = view.studio.dpi;
                         view.studio.dpi = dpi;
-                        match view
-                            .studio
-                            .import(&name.to_string_lossy(), &bytes, &tokens, fallback)
-                        {
+                        match view.studio.import_with_mappings(
+                            &name.to_string_lossy(),
+                            &bytes,
+                            &tokens,
+                            fallback,
+                            mappings.as_deref(),
+                            png.as_deref().map(|bytes| (png_reference.as_str(), bytes)),
+                        ) {
                             Ok(()) => {
                                 view.changed_document(cx);
                                 view.notice = "Imported into the draft.".into();
@@ -455,10 +570,54 @@ impl Desktop {
                             Err(error) => {
                                 view.studio.dpi = previous;
                                 view.notice = error.to_string();
+                                view.import_error = Some(view.notice.clone());
                             }
                         }
                     }
-                    Err(error) => view.notice = error.to_string(),
+                    Err(error) => {
+                        view.notice = error.to_string();
+                        view.import_error = Some(view.notice.clone());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn load_preview_data(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let path = PathBuf::from(self.input.read(cx).text().trim());
+        if path.as_os_str().is_empty() {
+            self.notice = "Enter the path of a typed JSON record.".into();
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.notice = "Reading preview data…".into();
+        let load = cx
+            .background_executor()
+            .spawn(async move { io::read_label(&path) });
+        cx.spawn(async move |entity, cx| {
+            let result = load.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                let result = result.map_err(|error| error.to_string()).and_then(|bytes| {
+                    view.studio
+                        .load_preview_data(&bytes)
+                        .map_err(|error| error.to_string())
+                });
+                match result {
+                    Ok(()) => {
+                        view.panel = SidePanel::Inspector;
+                        view.sync_fields(cx);
+                        view.refresh(cx);
+                        view.notice = "Loaded for preview only.".into();
+                    }
+                    Err(error) => view.notice = error,
                 }
                 cx.notify();
             });
@@ -504,7 +663,7 @@ impl Desktop {
         if !format.is_thermal() {
             return;
         }
-        let compiled = match self.studio.render(format) {
+        let compiled = match self.studio.render_for_print(format) {
             Ok(value) => value,
             Err(error) => {
                 self.notice = error.to_string();
@@ -645,6 +804,10 @@ impl Render for Desktop {
                         SidePanel::Inspector => panels::inspector(self, cx).into_any_element(),
                         SidePanel::NewLabel => panels::new_label(self, cx).into_any_element(),
                         SidePanel::Import => panels::import_panel(self, cx).into_any_element(),
+                        SidePanel::Sheet => match &self.sheet {
+                            Some(panel) => sheet_panel::render(self, panel, cx).into_any_element(),
+                            None => panels::inspector(self, cx).into_any_element(),
+                        },
                     }),
             )
             .child(panels::status(self))

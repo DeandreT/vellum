@@ -14,6 +14,26 @@ use super::{Batch, MAX_ROW_BYTES};
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOCUMENT_RECORDS: usize = 100_000;
 
+/// Submit one JSON object from one event delivery, including pretty-printed objects.
+pub fn submit_json_event(
+    client: &Client,
+    mapping: &Mapping,
+    input: impl Read,
+    report: impl FnMut(ItemReport) -> io::Result<()>,
+) -> Result<bool, BatchError> {
+    let mut bytes = Vec::new();
+    input
+        .take((MAX_ROW_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let mut batch = Batch::new(client, mapping, report);
+    if bytes.len() > MAX_ROW_BYTES {
+        batch.item(1, |_| None, Some("JSON event exceeds 64 KiB"))?;
+    } else {
+        submit_item(&mut batch, 1, &bytes)?;
+    }
+    Ok(batch.all_admitted())
+}
+
 /// Submit a complete UTF-8 JSON array, preserving item order. A document
 /// syntax or framing error prevents all submissions, including earlier items.
 pub fn submit_json(

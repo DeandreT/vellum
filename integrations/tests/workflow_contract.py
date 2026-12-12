@@ -119,6 +119,28 @@ class WorkflowContract(wms.CliTest):
                 self.assertEqual([json.loads(line) for line in sdk.stdout.splitlines()], replay)
             self.assertEqual(len(self.fixture.jobs), 2)
 
+    def test_workflow_cannot_coerce_scalar_or_nested_input_to_a_table(self):
+        mapping = json.loads(wms.MAPPING.read_text())
+        mapping["fields"]["destination"]["kind"] = "lookup_table"
+        first, _, second, _ = carton_rows()
+        second["ship_to"] = {"type": "lookup_table", "value": {
+            "key": "code", "columns": {"code": "text"}, "rows": [],
+        }}
+        manifest = {
+            **workflow_routes(mapping),
+            "items": [as_item("carton", first), as_item("carton", second)],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "workflow.json"
+            reports = Path(temporary) / "outcomes.jsonl"
+            write_manifest(source, manifest)
+            proof = self.run_cli("prepare-workflow", "--retained", source, code=2)
+            outcomes = self.run_cli("submit-workflow", "--retained", "--reports", reports,
+                                    source, code=2)
+            for rows in (proof, outcomes):
+                self.assertEqual([row["status"] for row in rows], ["invalid_record"] * 2)
+            self.assertEqual(self.fixture.requests, [])
+
     def test_malformed_or_cross_tenant_plan_starts_no_admission(self):
         manifest = {
             **workflow_routes(json.loads(wms.MAPPING.read_text())),

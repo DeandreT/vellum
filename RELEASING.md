@@ -105,6 +105,13 @@ version is never overwritten.
 
 ## Rehearse or release
 
+**For the 1.9 milestone (`v2.0.0-rc.N`) and `v2.0.0` only**, follow the
+[qualification and held publication procedure](qualification/RELEASE.md)
+before tagging. Stable publication intentionally stops for evidence on the
+signed workflow artifact. Resume **Publish verified release only**; the
+general rebuild advice below does not apply to a qualified hold. A successful
+public download comparison is required to finish GA qualification.
+
 CI packages and smoke-tests the Linux and web archives on pushes and pull
 requests, and the Windows ZIP on pull-request merge results and pushes to
 `main`. An authorized maintainer can rehearse the full signing pipeline

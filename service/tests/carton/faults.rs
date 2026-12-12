@@ -124,6 +124,7 @@ pub(super) async fn verify(fixture: Fixture<'_>) {
         .unwrap();
     assert_eq!(state(retry).await, "ready");
     println!("fault_case=dispatch_retry job={retry} failures=1 outcome=ready");
+    verify_dispatch_ceiling(&fixture, &request, &unavailable).await;
 
     // Fail the real dispatch transaction at commit, after its Queue send.
     // The next dispatch replays the send for the same job.
@@ -293,6 +294,81 @@ pub(super) async fn verify(fixture: Fixture<'_>) {
     let later = submit().await;
     ready(async || (state(later).await == "ready").then_some(())).await;
     println!("fault_case=idle_wake sentinel={sentinel} job={later} outcome=ready");
+}
+
+async fn verify_dispatch_ceiling(f: &Fixture<'_>, request: &Value, unavailable: &Storage) {
+    let key = Uuid::new_v4();
+    let submit = async |expected| {
+        let response = f
+            .app
+            .request(
+                Method::POST,
+                f.jobs_path,
+                f.operator,
+                Some(key),
+                Some(request),
+            )
+            .await;
+        let body = json_value(response, expected).await;
+        serde_json::from_value::<Uuid>(body["job_id"].clone()).unwrap()
+    };
+    let job = submit(StatusCode::CREATED).await;
+    let path = format!("{}/{job}", f.jobs_path);
+    let check = async |failures: i32| {
+        let exhausted = failures == 8;
+        let actual: (i32, bool, bool) = sqlx::query_as(
+            "SELECT failures, sent_at IS NULL, failed_at IS NOT NULL FROM outbox WHERE job_id=$1",
+        )
+        .bind(job)
+        .fetch_one(f.worker_db)
+        .await
+        .unwrap();
+        assert_eq!(actual, (failures, true, exhausted));
+        let status = json_value(
+            f.app
+                .request(Method::GET, &path, f.operator, None, None)
+                .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(status["job_id"], json!(job));
+        assert_eq!(
+            status["state"],
+            if exhausted { "queue_failed" } else { "pending" }
+        );
+    };
+
+    // Advance only this job's clock, including after failure eight: the terminal
+    // fence, not the backoff, must prevent a send to the restored queue.
+    for failures in 0..=8 {
+        check(failures).await;
+        sqlx::query("UPDATE outbox SET due_at = now() WHERE job_id = $1")
+            .bind(job)
+            .execute(f.worker_db)
+            .await
+            .unwrap();
+        if failures < 8 {
+            assert!(worker::dispatch(f.worker_db, unavailable).await.unwrap());
+        }
+    }
+    assert_eq!(submit(StatusCode::OK).await, job);
+    assert!(!worker::dispatch(f.worker_db, f.storage).await.unwrap());
+    assert!(worker::receive(f.storage, 1).await.unwrap().is_empty());
+    check(8).await;
+    let retained: Vec<(Uuid, bool, i64, i64)> = sqlx::query_as(
+        "SELECT id, ready_at IS NULL,
+            (SELECT count(*) FROM attempts WHERE job_id=j.id),
+            (SELECT count(*) FROM audit WHERE object_id=j.id AND action='job_submitted')
+         FROM jobs j WHERE request_key=$1",
+    )
+    .bind(key)
+    .fetch_all(f.db)
+    .await
+    .unwrap();
+    assert_eq!(retained, [(job, true, 0, 1)]);
+    println!(
+        "fault_case=dispatch_ceiling job={job} failures=8 outcome=queue_failed replay=same_job attempts=0"
+    );
 }
 
 fn check_rejected_write(error: anyhow::Error) {

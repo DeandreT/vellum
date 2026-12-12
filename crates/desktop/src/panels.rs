@@ -610,12 +610,18 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(label("Source / output DPI",view.dpi_field.clone()))
         .child(label("Capture token mapping",view.tokens.clone()))
         .child(label("NiceLabel fallback capture",view.fallback.clone()))
+        .child(label("Import mapping · optional JSON",view.mappings.clone()))
+        .child(label("Linked SVG image reference",view.png_reference.clone()))
+        .child(label("Replacement PNG · optional local file",view.png_path.clone()))
         .child(primary("import-run",if view.studio.imported_source().is_some() { "Replace imported draft" } else { "Import into draft" }).when(view.busy,|button| button.opacity(0.45))
             .on_click(cx.listener(|view,_,_,cx| view.import(cx))))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
             "BarTender .btw: use a Zebra ZPL driver and Print to File, then import the resulting .prn or .zpl."
         ))
         .child(heading("RESULT","Import diagnostics"))
+        .children(view.import_error.iter().map(|message| {
+            div().p(px(6.0)).text_size(px(11.0)).text_color(rgb(ACCENT)).child(message.clone())
+        }))
         .child(div().flex().flex_col().gap(px(6.0)).children(view.studio.editor.import_diagnostics().iter().map(diagnostic)))
 }
 

@@ -241,8 +241,7 @@ fn step(
     let mut journal = Journal::open(path)?;
     journal.require_scope(scope)?;
     if let Some(job_id) = journal.active_job.clone() {
-        journal.finish_interrupted(&job_id)?;
-        acknowledge(&mut journal, client, job_id)?;
+        recover(&mut journal, client, job_id)?;
         return Ok(true);
     }
 
@@ -303,6 +302,29 @@ fn step(
     )?;
     acknowledge(&mut journal, client, job_id)?;
     Ok(true)
+}
+
+#[cfg(test)]
+pub(super) fn loopback_receipt(journal: &mut Journal, port: u16) -> Result<()> {
+    let mut token = tempfile::NamedTempFile::new()?;
+    token.write_all(b"synthetic-restart")?;
+    let connection = Connection {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        agent_id: "restart-test".into(),
+        token_file: token.path().to_owned(),
+        cert: None,
+        key: None,
+        curl_path: None,
+        allow_insecure_loopback: true,
+    };
+    journal.require_scope(&connection.scope())?;
+    let job = journal.active_job.clone().expect("pending test attempt");
+    recover(journal, &Client::new(&connection)?, job)
+}
+
+fn recover(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Result<()> {
+    journal.finish_interrupted(&job_id)?;
+    acknowledge(journal, client, job_id)
 }
 
 fn acknowledge(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Result<()> {

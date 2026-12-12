@@ -268,7 +268,7 @@ def check_line_profiles(root, cli, compile_label):
         stale = write_json(root / f"stale-{lang}.json", {"assets": dict(expected, **{form: "f"*64})})
         compile_label(f"{lang}-stale", lang, template, record, profile, "--resident-inventory",
                       stale, error="resident asset SHA-256 differs")
-        for case, value in (("command", "00\r\nP1"), ("short", "0042")):
+        for case, value in (("command", '0"00X1'), ("line-break", "000\nP1"), ("short", "0042")):
             bad = write_json(root / f"{lang}-{case}.record", dict(records[0], dock={
                 "type": "text", "value": value,
             }))
@@ -284,6 +284,18 @@ def check_line_profiles(root, cli, compile_label):
         "--thermal-profile", RESIDENT / "resident-cpcl.json", "-o", root / "unsupported.out",
         error="CPCL resident graphics are unsupported")
     assert not (root / "unsupported.out").exists()
+    for case, changes, error in (
+        ("dpi", {"dpi": 300}, "requires 203 dpi"),
+        ("dialect", {"format": "epl"}, "dialect does not match"),
+        ("startup", {"form": "AUTOEXEC.FMT"}, "automatic startup names are reserved"),
+    ):
+        policy = json.loads((RESIDENT / "resident-cpcl.json").read_text())
+        target = policy["output"] if "form" in changes else policy
+        target.update(changes)
+        invalid = write_json(root / f"{case}.profile", policy)
+        cli(f"unsupported-{case}", "thermal-provision", RESIDENT / "resident-text.vellum",
+            "--thermal-profile", invalid, "-o", root / "unsupported.out", error=error)
+        assert not (root / "unsupported.out").exists()
 
 
 def main():

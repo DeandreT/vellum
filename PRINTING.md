@@ -293,7 +293,7 @@ Command references: the [TSC TSPL/TSPL2 manual](https://fs.tscprinters.com/syste
 (Define Format and Use Format).
 
 Run `scripts/check-thermal-profiles.py` against a built CLI and an approved test
-TTF to retain four-language payloads and the ZPL download and recall fixtures.
+TTF to retain four-language payloads, provisioning files and recall captures.
 Use [F08](qualification/FIXTURES.md#f08--hardware-station-and-physical-evidence)
 to confirm the commands, object readback, media and physical output on each
 supported firmware.

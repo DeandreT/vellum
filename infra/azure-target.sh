@@ -39,6 +39,19 @@ foundation_output() {
     --query "properties.outputs.$1.value" -o tsv
 }
 
+monitor_environment_id() {
+  printf '/subscriptions/%s/resourceGroups/%s/providers/Microsoft.App/managedEnvironments/%s-apps\n' \
+    "$AZURE_SUBSCRIPTION_ID" "$GROUP" "$VELLUM_NAME"
+}
+
+environment_diagnostics() {
+  local id
+  id=$(monitor_environment_id)
+  az rest --method get --url "$id/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview" \
+    --only-show-errors -o json |
+    jq -ce 'select(.nextLink == null) | .value | arrays | select(all(.[]; .name | type == "string"))'
+}
+
 # Stored on the API by the deployment job that follows the successful
 # restore-only fence operation. Keep it scoped to this database and custody ID.
 restore_activation_epoch() {
@@ -81,6 +94,19 @@ verify_artifact() {
     --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/azure-image.yml@refs/heads/main" \
     --certificate-github-workflow-sha "$SOURCE_COMMIT" \
     --certificate-github-workflow-ref refs/heads/main "$IMAGE" >/dev/null
+}
+
+# Stable is a separate signed subject, not an unverified residual weight.
+verified_incumbent_image() {
+  set -e
+  local stable_image SOURCE_COMMIT IMAGE
+  stable_image=$(az containerapp revision show -g "$GROUP" -n "$VELLUM_NAME-$1" \
+    --revision "$2" --only-show-errors -o json |
+    jq -er '.properties.template.containers | select(length == 1) | .[0].image') || exit 1
+  SOURCE_COMMIT=${3:?Pin the incumbent source independently}
+  verify_artifact vellum-service "${stable_image##*@}" >&2
+  [[ $stable_image == "$IMAGE" ]] || fail 'Stable revision does not use the signed service image.'
+  printf '%s\n' "$IMAGE"
 }
 
 run_job() {

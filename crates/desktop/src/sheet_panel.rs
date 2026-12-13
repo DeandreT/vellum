@@ -97,7 +97,7 @@ impl SheetExport {
         let artifact = sheet_artifact(&self.template, &records, &self.selection)
             .map_err(|error| error.to_string())?;
         io::export(&self.output, &artifact.bytes).map_err(|error| error.to_string())?;
-        let saved = format!("Saved {}", self.output.display());
+        let saved = io::saved_notice(&self.output);
         Ok(match artifact.diagnostics.first() {
             Some(diagnostic) => {
                 format!("{saved} · {} · {}", diagnostic.location, diagnostic.message)

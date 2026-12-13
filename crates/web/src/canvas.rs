@@ -43,8 +43,10 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
     };
     let page_css = move || {
         let (w, h, z) = page();
-        let factor = (540.0 / h).min(500.0 / w) * z;
-        format!("width:{:.3}px;height:{:.3}px", w * factor, h * factor)
+        format!(
+            "aspect-ratio:{w}/{h};width:calc(min(100cqw - 40px, (100cqh - 68px) * {}) * {z})",
+            w / h
+        )
     };
     let down = move |event: PointerEvent| {
         if event.button() != 0 || gesture.get_untracked().is_some() {
@@ -202,6 +204,7 @@ pub fn canvas(studio: RwSignal<Studio>, notice: RwSignal<Option<String>>) -> imp
                     <button title="Reset zoom" aria-label="Reset zoom"
                         on:click=move |_| mutate(studio, notice, |s| { s.set_zoom(100); Ok(()) })>{move || studio.with(|s| format!("{}%", s.zoom))}</button>
                     <button aria-label="Zoom in" on:click=move |_| mutate(studio, notice, |s| { s.set_zoom(s.zoom + 10); Ok(()) })>"+"</button>
+                    <button on:click=move |_| mutate(studio, notice, |s| { s.set_zoom(100); Ok(()) })>"Fit"</button>
                 </div>
             </div>
             <div class="stage-scroll">

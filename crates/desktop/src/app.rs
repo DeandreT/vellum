@@ -1,29 +1,31 @@
+mod refresh;
+
 use std::{path::PathBuf, sync::Arc};
 
 use editor::studio::{Artifact, Output, Property, Sample, Studio, StudioError, stock_length};
-use formats::OutputFormat;
 use gpui::{
-    ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent, Render,
-    RenderImage, Window, div, prelude::*, px, rgb,
+    ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, Render, RenderImage, Window, div,
+    prelude::*, px, rgb,
 };
 use ir::{Dpi, Unit, ValueType};
 
 use crate::{
-    batch_panel::{self, BatchPanel},
+    batch_panel::BatchPanel,
+    everyday::{self, Screen},
     input::{FieldEvent, InputLine},
-    io, panels,
-    sheet_panel::{self, SheetPanel},
+    io,
+    sheet_panel::SheetPanel,
     stage::{self, Drag},
-    stock_panel::{self, StockPanel},
+    stock_panel::StockPanel,
 };
 
-pub(crate) const SURFACE: u32 = 0x181e27;
-pub(crate) const BASE: u32 = 0x11161d;
-pub(crate) const BORDER: u32 = 0x2e3b4c;
-pub(crate) const TEXT: u32 = 0xe7edf5;
-pub(crate) const MUTED: u32 = 0xa6b7ca;
+pub(crate) const SURFACE: u32 = 0xffffff;
+pub(crate) const BASE: u32 = 0xf8f8f5;
+pub(crate) const BORDER: u32 = 0xcbd3da;
+pub(crate) const TEXT: u32 = 0x182434;
+pub(crate) const MUTED: u32 = 0x546577;
 pub(crate) const ACCENT: u32 = 0xf1bf6a;
-pub(crate) const BLUE: u32 = 0x82bbef;
+pub(crate) const BLUE: u32 = 0x145aba;
 
 #[derive(Clone)]
 enum Field {
@@ -44,6 +46,8 @@ pub enum SidePanel {
 }
 
 pub struct Desktop {
+    pub ui: everyday::Workspace,
+    pub list: Option<everyday::list::WorkingList>,
     pub studio: Studio,
     pub search: Entity<InputLine>,
     pub guide_position: Entity<InputLine>,
@@ -77,6 +81,7 @@ pub struct Desktop {
     pub focus: FocusHandle,
     pub image: Option<Arc<RenderImage>>,
     pending_image: Option<Option<Arc<RenderImage>>>,
+    live: refresh::Live,
     pub preview_issues: Vec<String>,
     pub artifact: Result<Artifact, String>,
     pub digest: String,
@@ -94,6 +99,8 @@ impl Desktop {
         );
         let dpi_field = field(Field::Dpi, studio.dpi.get().to_string(), "203", cx);
         let mut view = Self {
+            ui: everyday::Workspace::new(cx),
+            list: None,
             studio,
             search,
             guide_position: box_field("12.5", cx),
@@ -127,6 +134,7 @@ impl Desktop {
             focus: cx.focus_handle(),
             image: None,
             pending_image: None,
+            live: refresh::Live::default(),
             preview_issues: Vec::new(),
             artifact: Err(String::new()),
             digest: String::new(),
@@ -138,43 +146,12 @@ impl Desktop {
         view
     }
 
-    pub fn refresh(&mut self, cx: &Context<Self>) {
-        let image = match self.studio.preview(OutputFormat::Png, self.studio.dpi) {
-            Ok(preview) => {
-                self.preview_issues = preview.issues;
-                match Image::from_bytes(ImageFormat::Png, preview.bytes)
-                    .to_image_data(cx.svg_renderer())
-                {
-                    Ok(image) => Some(image),
-                    Err(error) => {
-                        self.preview_issues.push(error.to_string());
-                        None
-                    }
-                }
-            }
-            Err(error) => {
-                self.preview_issues = vec![error.to_string()];
-                None
-            }
-        };
-        self.pending_image = Some(image);
-        self.digest = self
-            .studio
-            .revision()
-            .map(|p| {
-                p.manifest()
-                    .template_sha256()
-                    .as_str()
-                    .chars()
-                    .take(14)
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.refresh_output();
-    }
-
     pub fn refresh_output(&mut self) {
-        self.artifact = self.studio.artifact().map_err(|error| error.to_string());
+        self.artifact = if let Some(message) = self.problem().and_then(|name| self.repair(name)) {
+            Err(message)
+        } else {
+            self.studio.artifact().map_err(|error| error.to_string())
+        };
     }
 
     pub fn open_sample(&mut self, sample: Sample, cx: &mut Context<Self>) {
@@ -243,6 +220,7 @@ impl Desktop {
             .add_variable(self.variable_name.read(cx).text(), self.variable_kind)
         {
             Ok(()) => {
+                self.ui.dirty = true;
                 self.adding_variable = false;
                 self.variable_name
                     .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -255,7 +233,15 @@ impl Desktop {
         cx.notify();
     }
 
-    fn changed_document(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn changed_document(&mut self, cx: &mut Context<Self>) {
+        self.ui.active = true;
+        self.ui.dirty = self.studio.is_blank()
+            || self.studio.editor.can_undo()
+            || !self.studio.editor.preview_record().is_empty();
+        self.ui.screen = Screen::Edit;
+        self.ui.output = false;
+        self.ui.pending = None;
+        self.ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.presentation = None;
         self.drag = None;
         if matches!(
@@ -272,6 +258,10 @@ impl Desktop {
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.adding_variable = false;
         self.rebuild_fields(cx);
+        if !self.variables.is_empty() && self.panel == SidePanel::Inspector {
+            self.ui.screen = Screen::Fill;
+            self.ui.focus_first = true;
+        }
         self.refresh(cx);
         self.notice.clear();
     }
@@ -367,6 +357,7 @@ impl Desktop {
             .configure_sheet(|property| fields[property as usize].clone())
         {
             Ok(()) => {
+                self.ui.dirty = true;
                 if let Some(preset) = self.studio.editor.template().sheet {
                     panel.sync(preset, cx);
                 }
@@ -423,13 +414,32 @@ impl Desktop {
     where
         F: FnOnce(&mut Studio) -> Result<(), StudioError>,
     {
+        self.apply_edit(cx, edit, false);
+    }
+
+    fn apply_edit<F>(&mut self, cx: &mut Context<Self>, edit: F, typing: bool)
+    where
+        F: FnOnce(&mut Studio) -> Result<(), StudioError>,
+    {
         match edit(&mut self.studio) {
             Ok(()) => {
+                self.ui.dirty = true;
                 self.notice.clear();
                 self.sync_fields(cx);
-                self.refresh(cx);
+                if typing {
+                    self.queue_preview(cx);
+                } else {
+                    self.refresh(cx);
+                }
             }
-            Err(error) => self.notice = error.to_string(),
+            Err(error) => {
+                // Live properties have no raw draft in Studio. If the editor
+                // rejects a change, keep the field aligned with the accepted edit.
+                if typing {
+                    self.sync_fields(cx);
+                }
+                self.notice = error.to_string();
+            }
         }
         cx.notify();
     }
@@ -526,29 +536,35 @@ impl Desktop {
 
     pub fn select_output(&mut self, output: Output, cx: &mut Context<Self>) {
         self.studio.output = output;
-        self.refresh_output();
+        if !self.updating_preview() {
+            self.refresh_output();
+        }
         cx.notify();
     }
 
     fn field_event(&mut self, field: &Field, event: &FieldEvent, cx: &mut Context<Self>) {
         let (text, committed) = match event {
+            FieldEvent::Focus => {
+                cx.notify();
+                return;
+            }
             FieldEvent::Changed(text) => (text, false),
             FieldEvent::Commit(text) => (text, true),
         };
         match field {
             Field::Search => self.query.clone_from(text),
-            Field::Variable(name) if !committed => match self.studio.set_variable(name, text) {
-                Ok(()) => {
-                    self.notice.clear();
-                    self.refresh(cx);
-                }
-                Err(error) => {
-                    self.notice = error.to_string();
-                    self.refresh_output();
-                }
-            },
-            Field::Property(key) if committed => {
-                self.edit(cx, |state| state.set_property(*key, text))
+            Field::Variable(name) if !committed => {
+                self.ui.dirty = true;
+                self.notice = self
+                    .studio
+                    .set_variable(name, text)
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default();
+                self.queue_preview(cx);
+            }
+            Field::Property(key) if committed || (!self.ui.precision() && everyday::live(*key)) => {
+                self.apply_edit(cx, |state| state.set_property(*key, text), !committed)
             }
             Field::Dpi if committed => match text
                 .trim()
@@ -732,6 +748,7 @@ impl Desktop {
                 });
                 match result {
                     Ok(()) => {
+                        view.ui.dirty = true;
                         view.panel = SidePanel::Inspector;
                         view.sync_fields(cx);
                         view.refresh(cx);
@@ -773,6 +790,7 @@ impl Desktop {
                             .map_err(|error| error.to_string())
                     }) {
                     Ok(diagnostics) => {
+                        view.ui.dirty = true;
                         view.panel = SidePanel::Inspector;
                         view.sync_fields(cx);
                         view.refresh(cx);
@@ -813,22 +831,43 @@ impl Desktop {
         self.notice = "Writing file…".into();
         let task = cx.background_executor().spawn(async move {
             io::export(&path, &bytes)
-                .map(|()| format!("Saved {}", path.display()))
+                .map(|()| io::saved_notice(&path))
                 .map_err(|e| e.to_string())
         });
         finish_task(task, cx);
     }
 
+    pub fn print_blocker(&self) -> Option<&'static str> {
+        if self.ui.print_status.is_some() {
+            return Some("Check the previous test before sending another.");
+        }
+        if !matches!(self.studio.output, Output::Render(f) if f.is_thermal()) {
+            return Some("Choose a thermal format for a test print.");
+        }
+        if !self.studio.editor.preview_record().is_empty() {
+            return Some("Clear preview data before test printing.");
+        }
+        let Ok(artifact) = &self.artifact else {
+            return Some("Fix the output errors before printing.");
+        };
+        if artifact
+            .diagnostics
+            .iter()
+            .chain(self.studio.editor.import_diagnostics())
+            .any(|d| d.severity == formats::Severity::Unsupported)
+        {
+            return Some("Printing blocked: this label has unsupported features.");
+        }
+        None
+    }
+
     pub fn print(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.artifact.is_err() {
+        if self.busy || self.print_blocker().is_some() {
             return;
         }
         let Output::Render(format) = self.studio.output else {
             return;
         };
-        if !format.is_thermal() {
-            return;
-        }
         let compiled = match self.studio.render_for_print(format) {
             Ok(value) => value,
             Err(error) => {
@@ -839,6 +878,7 @@ impl Desktop {
         };
         let printer = self.printer.read(cx).text().to_owned();
         self.busy = true;
+        self.ui.print_status = Some("Sending one test label. Wait for the result.");
         self.notice = "Sending once to printer…".into();
         let task = cx.background_executor().spawn(async move {
             io::print(&compiled, &printer).map(|receipt| {
@@ -849,7 +889,23 @@ impl Desktop {
                 )
             })
         });
-        finish_task(task, cx);
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                view.ui.print_status = match &result {
+                    Ok(_) => Some("Test sent. Physical printing is not confirmed."),
+                    Err(spooler::PrintError::DeliveryUnknown(_)) => {
+                        Some("Test delivery is uncertain. Check the printer before trying again.")
+                    }
+                    Err(_) => None,
+                };
+                view.notice = result.unwrap_or_else(|e| e.to_string());
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
@@ -868,21 +924,59 @@ impl Desktop {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke.key;
         let modifiers = event.keystroke.modifiers;
+        if self.ui.picker {
+            return;
+        }
+        if self.list.is_some() {
+            self.list_key(key, modifiers.shift, window, cx);
+            return;
+        }
         if key == "tab" {
+            self.ui.reveal_focus = true;
             if modifiers.shift {
                 window.focus_prev();
             } else {
                 window.focus_next();
             }
-            cx.stop_propagation();
-        } else if key == "escape" {
-            self.drag = None;
-            self.panel = SidePanel::Inspector;
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" {
+            self.drag = None;
+            if self.ui.pending.take().is_none() {
+                match self.ui.screen {
+                    Screen::Size => self.ui.screen = Screen::Home,
+                    Screen::Review => self.ui.screen = self.ui.previous,
+                    Screen::Home if self.ui.active => self.ui.screen = self.ui.previous,
+                    _ => self.ui.output = false,
+                }
+            }
+            self.panel = SidePanel::Inspector;
+            self.focus.focus(window);
+            cx.notify();
+            return;
+        }
+        if self.ui.pending.is_some() {
+            return;
+        }
+        if (modifiers.control || modifiers.platform) && key == "o" {
+            self.request(crate::documents::Action::Open, cx);
+            return;
+        }
+        if matches!(self.ui.screen, Screen::Home | Screen::Size) {
+            return;
+        }
+        if (modifiers.control || modifiers.platform) && key == "s" {
+            self.save_copy(false, cx);
         } else if (modifiers.control || modifiers.platform) && matches!(key.as_str(), "z" | "y") {
             self.history(modifiers.shift || key == "y", cx);
             cx.stop_propagation();
-        } else if self.studio.selected().is_some() && !modifiers.control && !modifiers.platform {
+        } else if self.ui.screen == Screen::Edit
+            && self.studio.selected().is_some()
+            && !modifiers.control
+            && !modifiers.platform
+        {
             let step = if modifiers.shift { 5.0 } else { 1.0 };
             let (dx, dy) = match key.as_str() {
                 "left" => (-step, 0.0),
@@ -935,8 +1029,7 @@ impl Render for Desktop {
         {
             let _ = window.drop_image(previous);
         }
-        let viewport = window.viewport_size();
-        let stage = stage::render(self, viewport, cx);
+        let content = everyday::render(self, window, cx);
         div()
             .id("vellum-desktop")
             .size_full()
@@ -957,33 +1050,6 @@ impl Render for Desktop {
                     }
                 }),
             )
-            .child(panels::toolbar(self, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_hidden()
-                    .child(panels::catalog(self, cx))
-                    .child(stage)
-                    .child(match self.panel {
-                        SidePanel::Inspector => panels::inspector(self, cx).into_any_element(),
-                        SidePanel::NewLabel => panels::new_label(self, cx).into_any_element(),
-                        SidePanel::Import => panels::import_panel(self, cx).into_any_element(),
-                        SidePanel::Sheet => match &self.sheet {
-                            Some(panel) => sheet_panel::render(self, panel, cx).into_any_element(),
-                            None => panels::inspector(self, cx).into_any_element(),
-                        },
-                        SidePanel::Stock => match &self.stock {
-                            Some(panel) => stock_panel::render(panel, cx).into_any_element(),
-                            None => panels::inspector(self, cx).into_any_element(),
-                        },
-                        SidePanel::Batch => match &self.batch {
-                            Some(panel) => batch_panel::render(self, panel, cx).into_any_element(),
-                            None => panels::inspector(self, cx).into_any_element(),
-                        },
-                    }),
-            )
-            .child(panels::status(self))
+            .child(content)
     }
 }

@@ -14,8 +14,13 @@ editor.workspace = true
 formats.workspace = true
 gpui = { version = "=0.2.2", default-features = false }
 ir.workspace = true
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
+serde.workspace = true
+serde_json.workspace = true
 spooler.workspace = true
 tempfile = "3.27"
+url = "2.5"
+uuid = { version = "1.29", features = ["v4", "serde"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland"] }

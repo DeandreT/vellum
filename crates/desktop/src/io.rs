@@ -7,7 +7,7 @@ use std::{
 };
 
 use formats::{Compiled, MAX_INPUT_BYTES};
-use spooler::{PrintJob, RAW_PORT, Receipt, Tcp9100, Transport};
+use spooler::{PrintError, PrintJob, RAW_PORT, Receipt, Tcp9100, Transport};
 
 pub fn read_label(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -18,6 +18,15 @@ pub fn read_label(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("File exceeds the 64 MiB import limit."));
     }
     Ok(bytes)
+}
+
+// The notice can follow the user out of Advanced. Keep the full location
+// in the export panel's editable path field.
+pub fn saved_notice(path: &Path) -> String {
+    format!(
+        "Saved {}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
 }
 
 pub fn export(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -34,19 +43,20 @@ pub fn export(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn print(compiled: &Compiled, target: &str) -> Result<Receipt, String> {
-    let job = PrintJob::new(compiled).map_err(|e| e.to_string())?;
+pub fn print(compiled: &Compiled, target: &str) -> Result<Receipt, PrintError> {
+    let job = PrintJob::new(compiled)?;
     let target = target.trim();
     if target.is_empty() {
-        return Err("Enter a printer host or IP address.".into());
+        return Err(PrintError::Open(io::Error::other(
+            "Enter a printer host or IP address.",
+        )));
     }
-    let addr = resolve(target).map_err(|e| format!("Printer address: {e}"))?;
+    let addr = resolve(target).map_err(PrintError::Open)?;
     Tcp9100 {
         address: addr,
         timeout: Duration::from_secs(5),
     }
     .submit(&job)
-    .map_err(|e| e.to_string())
 }
 
 fn resolve(target: &str) -> io::Result<SocketAddr> {

@@ -9,6 +9,7 @@ use gpui::{
 
 #[derive(Clone)]
 pub enum FieldEvent {
+    Focus,
     Changed(String),
     Commit(String),
 }
@@ -16,7 +17,9 @@ pub enum FieldEvent {
 pub struct InputLine {
     text: String,
     placeholder: &'static str,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
+    pub roomy: bool,
+    pub large: bool,
     cursor: usize,
     anchor: usize,
     marked: Option<Range<usize>>,
@@ -33,6 +36,8 @@ impl InputLine {
             text,
             placeholder,
             focus: cx.focus_handle().tab_stop(true),
+            roomy: false,
+            large: false,
             cursor: end,
             anchor: end,
             marked: None,
@@ -294,6 +299,13 @@ impl EntityInputHandler for InputLine {
 
 impl Render for InputLine {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (height, line_height) = if self.large {
+            (50., 32.)
+        } else if self.roomy {
+            (46., 26.)
+        } else {
+            (32., 20.)
+        };
         let input = cx.entity();
         let paint_input = input.clone();
         let focused = self.focus.is_focused(window);
@@ -301,11 +313,13 @@ impl Render for InputLine {
             .id("vellum-input")
             .track_focus(&self.focus)
             .border_1()
-            .border_color(rgb(if focused { 0x6fb5ff } else { 0x354457 }))
-            .rounded(px(5.0))
-            .bg(rgb(0x101720))
-            .h(px(28.0))
-            .px(px(7.0))
+            .border_color(rgb(if focused { 0x1463df } else { 0xb4c1cc }))
+            .when(focused, |d| d.border_2())
+            .rounded(px(7.0))
+            .bg(rgb(0xffffff))
+            .h(px(height))
+            .flex_shrink_0()
+            .px(px(if self.roomy { 13. } else { 7. }))
             .flex()
             .items_center()
             .overflow_hidden()
@@ -314,6 +328,7 @@ impl Render for InputLine {
                 MouseButton::Left,
                 cx.listener(|field, event: &MouseDownEvent, window, cx| {
                     field.focus.focus(window);
+                    cx.emit(FieldEvent::Focus);
                     field.move_cursor(field.index_at(event.position.x), event.modifiers.shift);
                     field.selecting = true;
                     cx.stop_propagation();
@@ -345,7 +360,7 @@ impl Render for InputLine {
                         let run = TextRun {
                             len: text.len(),
                             font: window.text_style().font(),
-                            color: rgb(if placeholder { 0x8091a8 } else { 0xe7edf5 }).into(),
+                            color: rgb(if placeholder { 0x657588 } else { 0x182434 }).into(),
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -353,7 +368,13 @@ impl Render for InputLine {
                         // Preserve byte offsets and the underlying text while shaping one line.
                         let line = window.text_system().shape_line(
                             text.replace(['\r', '\n', '\t'], " ").into(),
-                            px(12.0),
+                            px(if field.large {
+                                20.
+                            } else if field.roomy {
+                                17.
+                            } else {
+                                13.
+                            }),
                             &[run],
                             None,
                         );
@@ -379,7 +400,7 @@ impl Render for InputLine {
                                     point(x + left, bounds.top()),
                                     size(right - left, bounds.size.height),
                                 ),
-                                rgb(0x314f71),
+                                rgb(0xcde2ff),
                             ));
                         }
                         let _ = line.paint(point(x, bounds.top()), bounds.size.height, window, cx);
@@ -389,7 +410,7 @@ impl Render for InputLine {
                                     point(x + cursor, bounds.top() + px(2.0)),
                                     size(px(1.0), bounds.size.height - px(4.0)),
                                 ),
-                                rgb(0x80c2ff),
+                                rgb(0x145aba),
                             ));
                         }
                         window.handle_input(
@@ -402,7 +423,7 @@ impl Render for InputLine {
                     },
                 )
                 .w_full()
-                .h(px(20.0)),
+                .h(px(line_height)),
             )
     }
 }

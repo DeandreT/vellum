@@ -172,3 +172,243 @@ summary { cursor: pointer; padding: .3rem 0; font-size: .81rem; font-weight: 700
     .statusbar { min-height: 2.25rem; }
     .drawer-screen, .drawer { top: 0; }
 }
+
+/* Studio authoring. Operator has a separate route and palette. */
+.everyday {
+    color-scheme: light;
+    --panel: #fff;
+    --field: #fff;
+    --stage: #f1f0eb;
+    --border: #d8dee3;
+    --muted: #566375;
+    --blue: #155fcc;
+    --accent: #f6c267;
+    --error: #a53322;
+    color: #192332;
+    font: 16px/1.42 "Adwaita Sans", Inter, "Segoe UI", system-ui, sans-serif;
+    background: #faf9f6;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.everyday :is(input, select, textarea, button) { font: inherit; border-radius: 9px; min-height: 44px; }
+.everyday input[type=checkbox] { min-height: 22px; width: 22px; }
+.everyday button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; font-weight: 600; letter-spacing: -.02em; padding: 0 14px; }
+.everyday button:hover:not(:disabled) { color: #124fae; border-color: #aac6ea; background: #f2f7ff; }
+.everyday button[aria-pressed=true] { background: #e5efff; border-color: #bad3fa; color: #144eae; }
+.everyday button.primary { color: #261b0c; padding-inline: 22px; font-weight: 700; background: var(--accent); border-color: transparent; }
+.everyday button.primary:hover:not(:disabled) { color: #261b0c; background: #ffd486; border-color: transparent; }
+.everyday .tool-icon { width: 21px; height: 21px; flex: none; }
+.everyday h2 { font-size: 25px; line-height: 1.18; letter-spacing: -.035em; }
+.everyday h3 { font-size: 18px; }
+.everyday :is(label span, small, .small, .check) { font-size: 15px; }
+.everyday .top { flex: none; min-height: 72px; padding: 12px 26px; color: white; background: #191f29; gap: 12px; justify-content: flex-start; border: none; }
+.everyday .top button:not(.primary) { color: inherit; background: none; border-color: transparent; white-space: nowrap; }
+.everyday .top button:not(.primary):hover { background: #ffffff17; }
+.everyday .top button.save { border-color: #58606c; }
+.everyday .top .brand { padding: 0; gap: 11px; }
+.everyday h1 { font-size: 21px; letter-spacing: -.04em; }
+.everyday h1 span { font-weight: 500; color: #c4cedb; }
+.everyday .brand-mark { width: 35px; height: 35px; border-radius: 9px; font-size: 24px; }
+.everyday .commands, .everyday .device { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+.everyday .device { color: #c6cfda; font-size: 15px; }
+.everyday .commands:empty { display: none; }
+.everyday .commands button[aria-label] { width: 44px; padding: 0; }
+.everyday .top .advanced-toggle[aria-pressed=true] { background: #29456a; border-color: #6fb5ff; }
+.everyday .doc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-left: 1px solid #516073; padding-left: 20px; }
+.everyday .top :focus-visible { outline-color: #86bcff; }
+.everyday :is(.message,.alerts,.preview-issues) { flex: none; max-height: 16vh; overflow: auto; overflow-wrap: anywhere; background: #fff0cc; color: #744000; padding: 9px 24px; font-size: 15px; }
+.everyday :is(.message,.alerts,.preview-issues,.problem):empty { display: none; }
+.everyday .home { width: min(1104px, 100% - 80px); margin: 0 auto; padding: 44px 0 32px; }
+.everyday:has(.home) { overflow: auto; }
+.everyday .welcome, .everyday .preview-title, .everyday .preview-title span, .everyday .title-row, .everyday .local {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.everyday .welcome h2 { font-size: clamp(30px,3.25vw,42px); letter-spacing: -.044em; }
+.everyday :is(.home,.context,.review) p { color: var(--muted); margin-top: 8px; }
+.everyday .welcome p { font-size: 18px; }
+.everyday .welcome button { min-height: 49px; white-space: nowrap; }
+.everyday .choices { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 20px; margin: 30px 0 35px; }
+.everyday .choice { display: block; padding: 0; border-radius: 15px; background: white; text-align: left; overflow: hidden; box-shadow: 0 2px 4px #141e2905; }
+.everyday .art { height: 190px; display: grid; place-items: center; background: #dbe7f6; }
+.everyday [data-template=bin] .art { background: #d9e9df; }
+.everyday [data-template=pallet] .art { background: #f5e2cb; }
+.everyday .art svg:not(.tool-icon) { height: 80%; width: auto; max-width: 80%; background: white; transform: rotate(-6deg); box-shadow: 0 7px 10px #20283120,0 1px 3px #20283120; }
+.everyday [data-template=bin] .art svg { height: auto; width: 77%; }
+.everyday [data-template=pallet] .art svg { transform: rotate(6deg); }
+.everyday .blank .art { background: #edece8; }
+.everyday .blank .art span { height: 80%; aspect-ratio: 2/3; display: grid; place-items: center; border: 2px dashed #919ba4; color: #536172; background: #ffffff88; border-radius: 5px; }
+.everyday .blank .tool-icon { width: 30px; height: 30px; }
+.everyday .description { padding: 16px 18px; display: grid; grid-template-columns: 1fr auto; gap: 4px; align-items: center; }
+.everyday .description strong { font-size: 18px; }
+.everyday .description svg { grid-area: 1 / 2 / 3; }
+.everyday :is(.description,.recent) small { color: var(--muted); font-weight: 450; }
+.everyday .recent { width: 100%; border: none; border-bottom: 1px solid var(--border); border-radius: 0; min-height: 74px; gap: 18px; text-align: left; background: transparent; }
+.everyday .recent strong { margin-right: auto; overflow-wrap: anywhere; }
+.everyday dialog { width: min(460px,94vw); padding: 27px; border: 0; border-radius: 17px; color: inherit; box-shadow: 0 18px 60px #0b162b33; }
+.everyday dialog::backdrop { background: #111e3266; }
+.everyday dialog label { margin-block: 16px; font-weight: 550; }
+.everyday dialog :is(input,select) { font-weight: 450; }
+.everyday .list-dialog .disclosure { margin: 12px 0; color: var(--muted); }
+.everyday .list-dialog.loaded { width: min(1200px,96vw); height: min(890px,94dvh); padding: 0; }
+.everyday .list-dialog.loaded[open] { display: flex; flex-direction: column; }
+.everyday .loaded .drawer-head { padding: 16px 24px 0; }
+.everyday .loaded .disclosure { padding-inline: 24px; }
+.everyday .list-source { padding: 0 24px 12px; overflow-wrap: anywhere; font-weight: 600; }
+.everyday .list-work { border-top: 1px solid var(--border); }
+.everyday .list-work .form-pane { padding: 24px; gap: 16px; overflow-wrap: anywhere; }
+.everyday .list-work .form-pane > * { flex: none; }
+.everyday .list-work :is(nav,.scope,.include) { display: flex; align-items: center; gap: 8px; }
+.everyday .list-work .scope button { flex: 1; }
+.everyday .list-work label { margin: 0; min-height: 44px; }
+.everyday .list-work .quick-field label { min-height: auto; margin-bottom: 6px; }
+.everyday .list-work .quick-field { padding-top: 12px; border-top: 1px solid var(--border); }
+.everyday .list-work .preview-issues button { margin-left: 10px; }
+.everyday .list-work .preview-issues:not(:has(span)) { display: none; }
+.everyday .split { flex: 1; min-height: 0; display: flex; }
+.everyday .form-pane,.everyday .context { display: flex; flex-direction: column; width: clamp(402px,38%,535px); padding: clamp(26px,3vw,48px); overflow: auto; background: white; border-inline: 1px solid var(--border); }
+.everyday .title-row { justify-content: flex-start; gap: 16px; padding-bottom: 28px; border-bottom: 1px solid var(--border); margin-bottom: 26px; }
+.everyday .title-row > span { width: 54px; height: 54px; flex: none; display: grid; place-items: center; background: #fff1d5; color: #774504; border-radius: 14px; }
+.everyday .title-row svg { width: 28px; height: 28px; }
+.everyday .title-row small { font-weight: 600; color: var(--muted); }
+.everyday .form-pane h2 { font-size: 33px; overflow-wrap: anywhere; }
+.everyday .quick-fields { display: grid; gap: 18px; grid-template-columns: repeat(2,minmax(0,1fr)); padding-bottom: 24px; }
+.everyday .quick-field { display: block; min-width: 0; overflow-wrap: anywhere; }
+.everyday .quick-field label,.everyday .literal>span { font-size: 16px; font-weight: 550; color: inherit; }
+.everyday .item-picker { margin-top: 20px; }
+.everyday .entry { margin-top: 8px; display: flex; align-items: center; background: white; border-radius: 10px; border: 1px solid #bdc8d3; padding: 0 6px 0 14px; gap: 6px; }
+.everyday .entry svg { color: var(--muted); }
+.everyday .entry input { background: transparent; border: 0; outline: 0; padding: 0; height: 52px; font-size: 18px; color: #192332; font-variant-numeric: tabular-nums; }
+.everyday .entry button { width: 44px; flex: none; background: #f2f5f8; font-size: 22px; }
+.everyday .entry:focus-within,.everyday .fill .linked .entry { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue),0 0 0 4px #e4efff; }
+.everyday .quick-field:focus-within,.everyday .fill .linked { color: var(--blue); }
+.everyday .invalid .entry { border-color: var(--error)!important; box-shadow: 0 0 0 1px var(--error),0 0 0 4px #ffe8e3!important; }
+.everyday .invalid small { display: block; margin: 7px 0 0; opacity: 1; }
+.everyday :is(.invalid,.problem),.everyday .invalid span,.everyday .import-error { color: var(--error)!important; }
+.everyday button.finish { width: 100%; min-height: 56px; margin-top: auto; font-size: 18px; }
+.everyday .proof { flex: 1; position: relative; background: var(--stage); display: grid; place-items: center; container-type: size; min-width: 0; }
+.everyday .proof-inner { width: min(100cqw - 64px, (100cqh - 118px) * var(--ratio), 690px * var(--ratio)); }
+.everyday .preview-title { color: #505c6c; font-weight: 550; margin-bottom: 18px; }
+.everyday .paper { box-shadow: 0 1px 3px #202f411c,0 10px 25px #1f2a3514,0 0 0 1px #202f410c; }
+.everyday .proof .paper { touch-action: auto; }
+.everyday .bindings { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.everyday .target { pointer-events: all; cursor: text; fill: transparent; }
+.everyday .target:is(.linked,:hover) rect { fill: #146fff10; stroke: #1869e4; stroke-width: 2; }
+.everyday .target.invalid rect { stroke: var(--error); fill: #fff0eb; stroke-width: 2; }
+.everyday .target.invalid text { fill: var(--error); }
+.everyday .proof .preview-issues { position: absolute; bottom: 0; width: 100%; max-width: none; }
+.everyday .review dl { display: grid; grid-template-columns: auto 1fr; gap: 20px; padding: 28px 0; border-block: 1px solid var(--border); margin: 30px 0; }
+.everyday .review dt { color: var(--muted); }
+.everyday .review dd { font-weight: 650; margin: 0; text-align: right; overflow-wrap: anywhere; }
+.everyday .review .form-pane>button { margin: 16px 0 0; }
+.everyday .review .local { margin-top: auto; padding-top: 24px; justify-content: center; font-size: 15px; }
+.everyday :is(.layout,.precision) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.everyday .tools,.everyday .precision-tools { display: flex; gap: 6px; padding: 10px 24px; align-items: center; background: white; border-bottom: 1px solid var(--border); }
+.everyday .tools button,.everyday .precision-tools button:not(.primary) { border-color: transparent; }
+.everyday .tools span { margin-left: auto; color: var(--muted); }
+.everyday .context { width: min(365px,35%); padding: 28px; }
+.everyday .context .quick-fields { margin-top: 24px; display: flex; flex-direction: column; }
+.everyday .context .action-row { margin-bottom: 14px; flex-wrap: wrap; }
+.everyday .edit-canvas { flex: 1; min-width: 0; }
+.everyday .stage { height: 100%; }
+.everyday .stage-scroll { background: var(--stage); container-type: size; }
+.everyday .stage-bar { border: none; padding: 8px 16px; flex-wrap: wrap; }
+.everyday .stage-bar h2 { font-size: 16px; overflow-wrap: anywhere; }
+.everyday .stage-center { padding: 16px; min-width: 100%; width: max-content; }
+/* Fit reserves 40px in container units, which can include a classic scrollbar. */
+.everyday .precision .stage-center { padding-inline: 8px; }
+.everyday .stage-center :is(.artboard-caption,.scale-label,.preview-issues) {
+    width: min(420px,100cqw - 40px);
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    overflow-wrap: anywhere;
+}
+.everyday .stage-center .paper { flex: none; }
+.everyday .stage-tools button { min-width: 44px; padding: 0 10px; }
+.everyday .layout :is(.stage-bar>div:first-child,.stage-tools [title^="Snap"],.artboard-caption,.scale-label,.selection-layer>rect) { display: none; }
+.everyday .layout .stage-bar { justify-content: center; }
+.everyday .selection-bounds { fill: #146fff0b; stroke: #176bf1; stroke-width: 2; stroke-dasharray: none; }
+.everyday .workspace { flex: 1; grid-template-columns: minmax(228px,20%) minmax(0,1fr) minmax(345px,28%); }
+.everyday .precision :is(.eyebrow,.result-count,.artboard-caption,.scale-label,.footer-revision code,.layer-dot) { color: var(--muted); }
+.everyday .precision :is(.panel-head h2,.layer-head h2) { font-size: 19px; }
+.everyday .precision :is(.layer,.sample) { justify-content: flex-start; }
+.everyday .precision :is(.layer strong,.sample small,summary,.diagnostics li,.import-error) { font-size: 15px; }
+.everyday .precision .catalog { overflow: auto; }
+.everyday .precision .layer-scroll { flex: none; }
+.everyday .precision :is(.action-row,.top-actions) { flex-wrap: wrap; }
+.everyday .precision .outputs { overflow: auto; }
+.everyday .precision .output-code { min-height: 120px; }
+.everyday .precision .output-notes summary { color: #825010; }
+.everyday .precision .drawer { background: white; border: 0; top: 0; }
+.everyday .precision .drawer-screen { inset: 0; }
+.everyday .precision .drawer :is(textarea,input[type=file]) { background: #f4f6f8; }
+.everyday .precision .diagnostics li { background: #fff0cc; }
+.everyday .precision .diagnostics code { color: #72430d; }
+.everyday .precision .statusbar { padding-block: 5px; }
+.everyday .precision .footer-source { overflow: hidden; text-overflow: ellipsis; }
+@media(max-width:1200px) {
+    .everyday .top { flex-wrap: wrap; gap: 6px; padding: 10px 16px; }
+    .everyday .doc { display: none; }
+    .everyday .commands { gap: 3px; flex-wrap: wrap; }
+    .everyday .commands button { padding-inline: 9px; }
+}
+@media(max-width:1050px) {
+    .everyday .home { width: calc(100% - 44px); }
+    .everyday .choices { gap: 12px; }
+    .everyday .description { padding: 12px; }
+    .everyday .description strong { font-size: 16px; }
+}
+@media(max-width:900px) {
+    .everyday .workspace { grid-template-columns: 1fr 1fr; overflow: auto; }
+    .everyday .precision .stage { grid-area: 1 / 1 / 2 / -1; height: max(470px,60dvh); }
+    .everyday .precision .right,.everyday .precision .catalog { min-height: 660px; }
+    .everyday .choices { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:760px) {
+    .everyday { height: auto; min-height: 100dvh; }
+    .everyday .top { justify-content: space-between; padding-inline: 12px; }
+    .everyday .commands { margin: 0; width: 100%; justify-content: space-between; }
+    .everyday .commands button { padding: 0 7px; font-size: 15px; }
+    .everyday .commands .tool-icon:not([aria-label] *),.everyday .device { display: none; }
+    .everyday .commands button[aria-label] .tool-icon { display: block; }
+    .everyday .commands:not(:empty) { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 5px; }
+    .everyday .commands button { grid-column: span 4; padding-inline: 3px; }
+    .everyday .commands button:first-child { grid-column: span 6; }
+    .everyday .commands button[aria-label] { grid-column: span 3; width: 100%; }
+    .everyday .commands.editing button:first-child { grid-column: span 4; }
+    .everyday .commands.editing button[aria-label] { grid-column: span 2; }
+    .everyday dialog.list-dialog.loaded { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; }
+    .everyday .loaded :is(.drawer-head,.disclosure,.list-source) { padding-inline: 16px; }
+    .everyday .list-work { flex: none; }
+    .everyday .list-work .form-pane { padding: 16px; }
+    .everyday .home { width: calc(100% - 32px); padding-top: 26px; }
+    .everyday .welcome { align-items: stretch; flex-direction: column; gap: 18px; }
+    .everyday .welcome p { font-size: 16px; }
+    .everyday .choices { margin: 20px 0 27px; }
+    .everyday .art { height: 128px; }
+    .everyday .description { display: flex; flex-direction: column; min-height: 85px; }
+    .everyday .description .tool-icon { display: none; }
+    .everyday .description small { margin-top: auto; }
+    .everyday .split { flex-direction: column; }
+    .everyday .proof { order: -1; min-height: 340px; flex: none; height: 44dvh; }
+    .everyday .proof-inner { width: min(100cqw - 38px,(100cqh - 69px) * var(--ratio)); }
+    .everyday .preview-title { margin-bottom: 9px; font-size: 14px; white-space: nowrap; width: max-content; position: relative; left: 50%; transform: translateX(-50%); gap: 18px; }
+    .everyday .form-pane,.everyday .context { width: 100%; padding: 20px; flex: 1; overflow: visible; }
+    .everyday .title-row { margin-bottom: 18px; padding-bottom: 16px; }
+    .everyday .form-pane h2 { font-size: 25px; }
+    .everyday .quick-fields { gap: 15px 12px; }
+    .everyday .entry input { height: 46px; font-size: 16px; }
+    .everyday .tools,.everyday .precision-tools { flex-wrap: wrap; padding: 8px; justify-content: center; }
+    .everyday .tools button { padding: 0 8px; }
+    .everyday .tools span { display: none; }
+    .everyday .edit-canvas,.everyday .stage { flex: none; height: max(400px,55dvh); min-height: 0; }
+    .everyday .workspace { display: flex; flex-direction: column; overflow: visible; }
+    .everyday .precision .stage { order: -1; }
+    .everyday .precision .right,.everyday .precision .catalog { min-height: 0; }
+    .everyday .precision .right { display: block; }
+    .everyday .precision .samples { grid-template-columns: 1fr; }
+    .everyday .precision .outputs { min-height: 460px; }
+    .everyday .precision .stage-bar { justify-content: center; }
+    .everyday .precision .stage-tools { justify-content: center; }
+}

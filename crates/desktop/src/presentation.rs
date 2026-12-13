@@ -3,7 +3,7 @@ use gpui::{Context, Div, ElementId, Entity, SharedString, Stateful, div, prelude
 use ir::{FormField, OperatorForm, Template};
 
 use crate::{
-    app::{ACCENT, Desktop, MUTED},
+    app::{Desktop, MUTED},
     input::InputLine,
     panels::{button, label},
 };
@@ -52,9 +52,6 @@ impl Panel {
 
 fn control(id: impl Into<ElementId>, text: impl Into<SharedString>, active: bool) -> Stateful<Div> {
     button(id, text, active)
-        .focusable()
-        .tab_stop(true)
-        .focus(|style| style.border_color(rgb(ACCENT)))
 }
 
 fn apply(view: &mut Desktop, cx: &mut Context<Desktop>, edit: Edit) {

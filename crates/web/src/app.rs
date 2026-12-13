@@ -19,6 +19,7 @@ type Status = RwSignal<Option<String>>;
 type State = RwSignal<Studio>;
 
 mod batch;
+mod everyday;
 mod presentation;
 mod sheet;
 mod stock;
@@ -33,7 +34,12 @@ pub fn app() -> impl IntoView {
 }
 
 fn studio_view(studio: State) -> impl IntoView {
-    let status = RwSignal::new(None::<String>);
+    everyday::workspace(studio)
+}
+
+fn precision(desk: everyday::Desk) -> impl IntoView {
+    let studio = desk.studio;
+    let status = desk.status;
     let drawer = RwSignal::new(false);
     let new_label = RwSignal::new(false);
     let sheet = RwSignal::new(false);
@@ -96,16 +102,9 @@ fn studio_view(studio: State) -> impl IntoView {
         mutate(studio, status, |state| state.nudge(dx, dy));
     };
     view! {
-        <main class="studio" on:keydown=keyboard>
-            <header class="top">
-                <div class="brand"><span class="brand-mark" aria-hidden="true">"V"</span>
-                    <div><h1>"Vellum Studio"</h1><span class="eyebrow">"WAREHOUSE LABEL WORKSPACE"</span></div>
-                </div>
+        <div class="precision" on:keydown=keyboard>
+            <div class="precision-tools">
                 <div class="top-actions">
-                    <button disabled=move || studio.with(|s| !s.editor.can_undo())
-                        title="Ctrl+Z" on:click=move |_| mutate(studio, status, |s| s.history(false))>"Undo"</button>
-                    <button disabled=move || studio.with(|s| !s.editor.can_redo())
-                        title="Ctrl+Shift+Z" on:click=move |_| mutate(studio, status, |s| s.history(true))>"Redo"</button>
                     <button aria-expanded=move || drawer.get().to_string()
                         on:click=move |_| {
                             new_label.set(false);
@@ -142,7 +141,7 @@ fn studio_view(studio: State) -> impl IntoView {
                             new_label.update(|open| *open = !*open);
                         }>"New label"</button>
                 </div>
-            </header>
+            </div>
             <div class="workspace">
                 {catalog(studio, status)}
                 {canvas(studio, status)}
@@ -154,7 +153,6 @@ fn studio_view(studio: State) -> impl IntoView {
             <footer class="statusbar">
                 <span class="state-dot" aria-hidden="true"></span><strong>"Local draft"</strong>
                 <span class="footer-source">{move || studio.with(|s| s.source.clone())}</span>
-                <span class="footer-message" data-testid="status" role="status">{move || status.get()}</span>
                 <span class="footer-revision" title=move || digest.get()>
                     <span>"REVISION SHA-256"</span>
                     <code data-testid="revision-digest">{move || digest.get().chars().take(14).collect::<String>()}</code>
@@ -173,7 +171,7 @@ fn studio_view(studio: State) -> impl IntoView {
             <Show when=move || batch.get()>
                 {move || batch::dialog(studio, status, batch)}
             </Show>
-        </main>
+        </div>
     }
 }
 
@@ -200,6 +198,7 @@ fn new_label_form(studio: State, status: Status, open: RwSignal<bool>) -> impl I
         <div class="drawer-screen" on:click=move |_| open.set(false)></div>
         <form class="drawer" aria-label="New label" on:submit=move |event| {
             event.prevent_default();
+            if !everyday::replace_allowed(studio, false) { return; }
             mutate(studio, status, |s| {
                 s.create_blank(&name.get_untracked(), &width.get_untracked(),
                     &height.get_untracked(), unit.get_untracked())?;
@@ -821,6 +820,9 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
     let fallback_loading = RwSignal::new(false);
     let tokens = RwSignal::new(String::new());
     let submit = move |_| {
+        if !everyday::replace_allowed(studio, true) {
+            return;
+        }
         pending.with_untracked(|file| {
             if let Some(file) = file {
                 let fallback =

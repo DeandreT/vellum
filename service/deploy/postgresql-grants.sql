@@ -22,7 +22,16 @@ GRANT SELECT ON memberships, site_operators, printers, revisions, jobs, outbox, 
 GRANT SELECT (job_id) ON restore_job_holds TO vellum_api, vellum_agent;
 GRANT SELECT (singleton, restoring) ON print_grants TO vellum_api;
 GRANT INSERT ON revisions, jobs, outbox, audit TO vellum_api;
+GRANT SELECT, INSERT ON serial_counters TO vellum_api;
+GRANT UPDATE (next_ordinal) ON serial_counters TO vellum_api;
+GRANT EXECUTE ON FUNCTION reserve_serials(uuid, uuid, uuid, integer) TO vellum_api;
+GRANT SELECT ON production_queues TO vellum_api;
+GRANT SELECT, INSERT ON production_jobs, production_records, production_serials, production_instances TO vellum_api;
+GRANT SELECT, INSERT ON historical_reprints, historical_reprint_instances TO vellum_api;
 GRANT SELECT ON agents, agent_printers, agent_certificates, print_grants, jobs, attempts, claim_requests, receipts TO vellum_agent;
+GRANT SELECT (job_id, tenant_id, site_id, printer_id, queue_sequence) ON production_jobs TO vellum_agent;
+GRANT SELECT ON production_queues TO vellum_agent;
+GRANT UPDATE (next_sequence) ON production_queues TO vellum_agent;
 GRANT INSERT ON attempts, claim_requests, receipts, audit TO vellum_agent;
 GRANT SELECT ON outbox TO vellum_worker;
 GRANT SELECT (id, ready_at), UPDATE (ready_at) ON jobs TO vellum_worker;

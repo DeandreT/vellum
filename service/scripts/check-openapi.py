@@ -29,6 +29,9 @@ HANDLERS = {
     "scheduleRelease": "schedule",
     "activePublication": "publication",
     "lookupOrder": "order",
+    "seedCounter": "seed_counter",
+    "jobInstances": "job_instances",
+    "reprintJob": "reprint_job",
     "claimAttempt": "claim",
     "unresolvedAttempts": "unresolved",
     "attemptPayload": "payload",
@@ -109,7 +112,7 @@ def routes(sources):
             # admission and replay. Check the actual branches, not just samples.
             handler = route[3].strip()
             found[item] = handler
-            if handler in {"publish", "submit"}:
+            if handler in {"publish", "submit", "seed_counter", "reprint_job"}:
                 body = function(sources[name], handler)
                 codes = {HTTPStatus[status].value for status in
                          re.findall(r"StatusCode::([A-Z_]+)", body)}
@@ -131,7 +134,7 @@ def operations(doc, actual):
             params = [resolve(doc, p) for p in op.get("parameters", [])]
             keys = {(p["in"], p["name"]) for p in params if p["required"]}
             expected = {("path", field) for field in re.findall(r"{([^}]+)}", path)}
-            if name in ("submitJob", "claimAttempt"):
+            if name in ("submitJob", "claimAttempt", "reprintJob"):
                 expected.add(("header", "Idempotency-Key"))
             require(keys == expected, f"{name}: required parameters {keys} != {expected}")
             security = [{"Human": []}]
@@ -213,6 +216,10 @@ def controls(doc, sources, ops, samples):
         ("Submit", {**samples["submitJob"]["request:lookup"], "data": {}}),
         ("LookupJob", {**samples["submitJob"]["request:lookup"], "publication_proof": {}}),
         ("TimedChange", {**samples["scheduleRelease"]["request"], "action": "approve"}),
+        ("Submit", {**samples["submitJob"]["request:batch"], "data": {}}),
+        ("ProductionRecord", {"record_id": "A", "serial_count": None, "data": {}}),
+        ("Reprint", {"instance_ids": [], "reason": "Duplicate"}),
+        ("Instance", {**samples["jobInstances"]["200"][0], "serial": 43}),
         ("Submitted", {"job_id": "not-a-uuid"}),
         ("Receipt", {"outcome": "printed"}),
         ("Value", {"type": "integer", "value": "24"}),

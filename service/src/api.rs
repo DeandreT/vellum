@@ -10,12 +10,13 @@ use axum::{
 use formats::{CompileOptions, OutputFormat, compile};
 use ir::{Record, RevisionPackage, Sha256Digest};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::{
     agent,
     auth::{Auth, Principal, Scope},
+    production::{self, Batch, JobRoute, SerialRange},
     release,
     storage::{MAX_CONTENT, Storage},
 };
@@ -45,7 +46,8 @@ pub fn router(app: App, surface: Surface, studio: Option<PathBuf>) -> Router {
             .route("/v1/tenants/{tenant}/revisions", post(publish))
             .route("/v1/tenants/{tenant}/jobs", post(submit))
             .route("/v1/tenants/{tenant}/jobs/{job}", get(job_status))
-            .merge(release::routes());
+            .merge(release::routes())
+            .merge(production::routes());
     }
     if matches!(surface, Surface::Local | Surface::Agent) {
         router = router.merge(agent::routes());
@@ -287,14 +289,16 @@ struct Submit {
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<Record>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    production: Option<Batch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     lookup_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     publication_proof: Option<release::PublicationProof>,
 }
 
 #[derive(Serialize)]
-struct Submitted {
-    job_id: Uuid,
+pub(crate) struct Submitted {
+    pub job_id: Uuid,
 }
 
 async fn submit(
@@ -305,6 +309,13 @@ async fn submit(
 ) -> Result<(StatusCode, Json<Submitted>), ApiError> {
     let subject = human(&app, &headers, tenant, Scope::Operate).await?;
     let key = idempotency(&headers)?;
+    if request.production.is_some()
+        && (request.data.is_some()
+            || request.lookup_id.is_some()
+            || request.publication_proof.is_some())
+    {
+        return Err(ApiError::Invalid);
+    }
     let request_sha =
         Sha256Digest::of(&serde_json::to_vec(&request).map_err(|_| ApiError::Invalid)?);
     let Submit {
@@ -312,18 +323,123 @@ async fn submit(
         site_id,
         printer_id,
         data,
+        production,
         lookup_id,
         publication_proof,
     } = request;
+    let route = JobRoute {
+        tenant,
+        site: site_id,
+        printer: &printer_id,
+    };
+    let admission = JobAdmission {
+        route,
+        revision_id,
+        actor: subject,
+        key,
+        request_sha: &request_sha,
+    };
     let mut tx = app.db.begin().await?;
-    // Keep the request lock before the shared print fence in every entrypoint.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("{tenant}/{subject}/{key}"))
-        .execute(&mut *tx)
+    let existing = admission.replay(&mut tx).await.map_err(|error| {
+        if lookup_id.is_some() && matches!(error, ApiError::Conflict) {
+            ApiError::IdempotencyConflict
+        } else {
+            error
+        }
+    })?;
+    if let Some(job_id) = existing {
+        tx.commit().await?;
+        return Ok((StatusCode::OK, Json(Submitted { job_id })));
+    }
+    check_accepting(&mut tx).await?;
+    let governed = release::controlled(&mut tx, tenant).await?;
+    let job_id = if let Some(batch) = production {
+        if !governed {
+            return Err(ApiError::Invalid);
+        }
+        let serial_count = batch.serial_count()?;
+        let active =
+            release::check_current(&mut tx, tenant, revision_id, &batch.publication).await?;
+        batch.check_queue(&mut tx, &admission.route).await?;
+        let template = load_template(&app, tenant, &active.revision.package_sha256).await?;
+        let range = SerialRange::reserve(
+            &mut tx,
+            tenant,
+            batch.counter_id,
+            batch.publication.label_id,
+            serial_count,
+            &template,
+        )
         .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
-        .execute(&mut *tx)
-        .await?;
+        let mut rendered = tokio::task::spawn_blocking(move || batch.render(&template, range))
+            .await
+            .map_err(|_| ApiError::Unavailable)??;
+        let payload = std::mem::take(&mut rendered.payload);
+        let job_id = admission
+            .pin(&app, &mut tx, payload, "job_submitted")
+            .await?;
+        rendered.persist(&mut tx, job_id, &admission.route).await?;
+        job_id
+    } else {
+        let (data, expected_hash) = match (governed, data, lookup_id, publication_proof) {
+            (false, Some(data), None, None) => (data, None),
+            (true, None, Some(id), Some(proof)) => {
+                let request = release::lookup::ScopedLookup {
+                    tenant,
+                    site: site_id,
+                    operator: subject,
+                    printer: &printer_id,
+                    id,
+                    revision: revision_id,
+                    proof: &proof,
+                };
+                let (data, hash) = release::lookup::resolve(&mut tx, request).await?;
+                (data, Some(hash))
+            }
+            (true, ..) => return Err(ApiError::StalePublication),
+            _ => return Err(ApiError::Invalid),
+        };
+        let revision_sha: String =
+            sqlx::query_scalar("SELECT sha256 FROM revisions WHERE tenant_id = $1 AND id = $2")
+                .bind(tenant)
+                .bind(revision_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(ApiError::NotFound)?;
+        let revision_sha =
+            Sha256Digest::try_from(revision_sha).map_err(|_| ApiError::Unavailable)?;
+        let template = carton_template(&app, tenant, &revision_sha).await?;
+        let compiled = tokio::task::spawn_blocking(move || {
+            compile(
+                &template,
+                &data,
+                OutputFormat::Zpl,
+                CompileOptions::default(),
+            )
+        })
+        .await
+        .map_err(|_| ApiError::Unavailable)?
+        .map_err(|_| ApiError::Invalid)?;
+        if expected_hash
+            .as_deref()
+            .is_some_and(|hash| hash != compiled.sha256.as_str())
+        {
+            return Err(ApiError::StalePublication);
+        }
+        admission
+            .pin(&app, &mut tx, compiled.bytes, "job_submitted")
+            .await?
+    };
+    tx.commit().await?;
+    tracing::info!(event = "job_submitted", %job_id);
+    Ok((StatusCode::CREATED, Json(Submitted { job_id })))
+}
+
+pub(crate) async fn authorize_route<'e>(
+    db: impl PgExecutor<'e>,
+    route: &JobRoute<'_>,
+    subject: Uuid,
+) -> Result<(), ApiError> {
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM site_operators o JOIN printers p USING (tenant_id, site_id)
@@ -331,128 +447,149 @@ async fn submit(
             WHERE o.tenant_id = $1 AND o.site_id = $2 AND o.subject = $3 AND p.id = $4
          )",
     )
-    .bind(tenant)
-    .bind(site_id)
+    .bind(route.tenant)
+    .bind(route.site)
     .bind(subject)
-    .bind(&printer_id)
-    .fetch_one(&mut *tx)
+    .bind(route.printer)
+    .fetch_one(db)
     .await?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let existing: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, request_sha256 FROM jobs WHERE tenant_id = $1 AND requested_by = $2 AND request_key = $3",
-    )
-    .bind(tenant)
-    .bind(subject)
-    .bind(key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some((job_id, hash)) = existing {
-        tx.commit().await?;
-        return if hash == request_sha.as_str() {
-            Ok((StatusCode::OK, Json(Submitted { job_id })))
-        } else if lookup_id.is_some() {
-            Err(ApiError::IdempotencyConflict)
-        } else {
-            Err(ApiError::Conflict)
-        };
-    }
+    Ok(())
+}
+
+pub(crate) struct JobAdmission<'a> {
+    pub route: JobRoute<'a>,
+    pub actor: Uuid,
+    pub key: Uuid,
+    pub request_sha: &'a Sha256Digest,
+    pub revision_id: Uuid,
+}
+
+/// Replays can acknowledge a committed job during a restore. New requests
+/// wait on the restore fence before reserving serials or pinning output.
+pub(crate) async fn check_accepting(tx: &mut PgConnection) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
+        .execute(&mut *tx)
+        .await?;
     let accepting: Option<bool> =
         sqlx::query_scalar("SELECT NOT restoring FROM print_grants WHERE singleton")
-            .fetch_optional(&mut *tx)
+            .fetch_optional(tx)
             .await?;
     if accepting != Some(true) {
         return Err(ApiError::Unavailable);
     }
-    let governed = release::controlled(&mut tx, tenant).await?;
-    let (data, expected_hash) = match (governed, data, lookup_id, publication_proof) {
-        (false, Some(data), None, None) => (data, None),
-        (true, None, Some(id), Some(proof)) => {
-            let request = release::lookup::ScopedLookup {
-                tenant,
-                site: site_id,
-                operator: subject,
-                printer: &printer_id,
-                id,
-                revision: revision_id,
-                proof: &proof,
-            };
-            let (data, hash) = release::lookup::resolve(&mut tx, request).await?;
-            (data, Some(hash))
-        }
-        (true, ..) => return Err(ApiError::StalePublication),
-        _ => return Err(ApiError::Invalid),
-    };
-    let revision_sha: String =
-        sqlx::query_scalar("SELECT sha256 FROM revisions WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant)
-            .bind(revision_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(ApiError::NotFound)?;
-    let revision_sha = Sha256Digest::try_from(revision_sha).map_err(|_| ApiError::Unavailable)?;
-    let template = carton_template(&app, tenant, &revision_sha).await?;
-    let compiled = tokio::task::spawn_blocking(move || {
-        compile(
-            &template,
-            &data,
-            OutputFormat::Zpl,
-            CompileOptions::default(),
+    Ok(())
+}
+
+impl JobAdmission<'_> {
+    pub async fn replay(&self, tx: &mut PgConnection) -> Result<Option<Uuid>, ApiError> {
+        // Serialize concurrent replays before rendering. The unique constraint
+        // protects the durable key; a collision only serializes unrelated work.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("{}/{}/{}", self.route.tenant, self.actor, self.key))
+            .execute(&mut *tx)
+            .await?;
+        // Keep the request lock before the restore and route-assignment fence.
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
+            .execute(&mut *tx)
+            .await?;
+        authorize_route(&mut *tx, &self.route, self.actor).await?;
+        let existing: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, request_sha256 FROM jobs WHERE tenant_id = $1 AND requested_by = $2 AND request_key = $3",
         )
-    })
-    .await
-    .map_err(|_| ApiError::Unavailable)?
-    .map_err(|_| ApiError::Invalid)?;
-    let content_length = compiled.bytes.len() as i64;
-    if compiled.bytes.len() > MAX_CONTENT {
-        return Err(ApiError::Invalid);
+        .bind(self.route.tenant)
+        .bind(self.actor)
+        .bind(self.key)
+        .fetch_optional(tx)
+        .await?;
+        match existing {
+            Some((job_id, hash)) if hash == self.request_sha.as_str() => Ok(Some(job_id)),
+            Some(_) => Err(ApiError::Conflict),
+            None => Ok(None),
+        }
     }
-    if expected_hash
-        .as_deref()
-        .is_some_and(|hash| hash != compiled.sha256.as_str())
-    {
-        return Err(ApiError::StalePublication);
+
+    pub async fn pin(
+        &self,
+        app: &App,
+        tx: &mut PgConnection,
+        payload: Vec<u8>,
+        action: &str,
+    ) -> Result<Uuid, ApiError> {
+        let job_id = self.pin_without_outbox(app, tx, payload, action).await?;
+        sqlx::query("INSERT INTO outbox (job_id) VALUES ($1)")
+            .bind(job_id)
+            .execute(tx)
+            .await?;
+        Ok(job_id)
     }
-    let name = Storage::object_name(tenant, "payload", &compiled.sha256);
-    app.storage
-        .pin(&name, &compiled.sha256, compiled.bytes.into())
-        .await
-        .map_err(unavailable)?;
-    let job_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO jobs (id, tenant_id, site_id, printer_id, revision_id, requested_by, request_key,
-                 request_sha256, content_sha256, content_length)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-    )
-    .bind(job_id)
-    .bind(tenant)
-    .bind(site_id)
-    .bind(printer_id)
-    .bind(revision_id)
-    .bind(subject)
-    .bind(key)
-    .bind(request_sha.as_str())
-    .bind(compiled.sha256.as_str())
-    .bind(content_length)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("INSERT INTO outbox (job_id) VALUES ($1)")
+
+    pub async fn pin_without_outbox(
+        &self,
+        app: &App,
+        tx: &mut PgConnection,
+        payload: Vec<u8>,
+        action: &str,
+    ) -> Result<Uuid, ApiError> {
+        let content_length = payload.len() as i64;
+        if payload.is_empty() || payload.len() > MAX_CONTENT {
+            return Err(ApiError::Invalid);
+        }
+        let digest = Sha256Digest::of(&payload);
+        let name = Storage::object_name(self.route.tenant, "payload", &digest);
+        app.storage
+            .pin(&name, &digest, payload.into())
+            .await
+            .map_err(unavailable)?;
+        let job_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO jobs (id, tenant_id, site_id, printer_id, revision_id, requested_by, request_key,
+                              request_sha256, content_sha256, content_length)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
         .bind(job_id)
+        .bind(self.route.tenant)
+        .bind(self.route.site)
+        .bind(self.route.printer)
+        .bind(self.revision_id)
+        .bind(self.actor)
+        .bind(self.key)
+        .bind(self.request_sha.as_str())
+        .bind(digest.as_str())
+        .bind(content_length)
         .execute(&mut *tx)
         .await?;
-    audit(
-        &mut tx,
-        tenant,
-        Some(site_id),
-        subject,
-        "job_submitted",
-        job_id,
+        audit(
+            tx,
+            self.route.tenant,
+            Some(self.route.site),
+            self.actor,
+            action,
+            job_id,
+        )
+        .await?;
+        Ok(job_id)
+    }
+}
+
+pub(crate) async fn authorized_job_site(
+    db: &PgPool,
+    tenant: Uuid,
+    subject: Uuid,
+    job: Uuid,
+) -> Result<Uuid, ApiError> {
+    sqlx::query_scalar(
+        "SELECT j.site_id FROM jobs j JOIN site_operators o USING (tenant_id, site_id)
+         WHERE j.id = $1 AND j.tenant_id = $2 AND o.subject = $3",
     )
-    .await?;
-    tx.commit().await?;
-    tracing::info!(event = "job_submitted", %job_id);
-    Ok((StatusCode::CREATED, Json(Submitted { job_id })))
+    .bind(job)
+    .bind(tenant)
+    .bind(subject)
+    .fetch_optional(db)
+    .await?
+    .ok_or(ApiError::NotFound)
 }
 
 pub(crate) async fn carton_template(
@@ -473,6 +610,8 @@ pub(crate) async fn carton_template(
     Ok(template)
 }
 
+pub(crate) use carton_template as load_template;
+
 #[derive(Serialize, sqlx::FromRow)]
 struct JobStatus {
     job_id: Uuid,
@@ -482,6 +621,8 @@ struct JobStatus {
     content_sha256: String,
     content_length: i64,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_job_id: Option<Uuid>,
 }
 
 async fn job_status(
@@ -492,6 +633,7 @@ async fn job_status(
     let subject = human(&app, &headers, tenant, Scope::Operate).await?;
     let status = sqlx::query_as(
         "SELECT j.id AS job_id, j.revision_id, j.site_id, j.printer_id, j.content_sha256, j.content_length,
+             h.original_job_id,
             CASE WHEN r.outcome IS NOT NULL THEN r.outcome
                  WHEN a.id IS NOT NULL OR EXISTS
                       (SELECT 1 FROM restore_job_holds WHERE job_id = j.id) THEN 'held'
@@ -500,6 +642,7 @@ async fn job_status(
                  ELSE 'pending' END AS state
          FROM jobs j JOIN site_operators o USING (tenant_id, site_id) JOIN outbox ON outbox.job_id = j.id
          LEFT JOIN attempts a ON a.job_id = j.id LEFT JOIN receipts r ON r.attempt_id = a.id
+         LEFT JOIN historical_reprints h ON h.job_id = j.id
          WHERE j.id = $1 AND j.tenant_id = $2 AND o.subject = $3",
     )
     .bind(job)
@@ -509,4 +652,16 @@ async fn job_status(
     .await?
     .ok_or(ApiError::NotFound)?;
     Ok(Json(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Submit;
+
+    #[test]
+    fn original_carton_request_keeps_its_canonical_idempotency_bytes() {
+        let original = r#"{"revision_id":"50000000-0000-4000-8000-000000000001","site_id":"20000000-0000-4000-8000-000000000001","printer_id":"carton-capture","data":{"sscc":{"type":"text","value":"000123456789012343"}}}"#;
+        let request = serde_json::from_str::<Submit>(original).unwrap();
+        assert_eq!(serde_json::to_string(&request).unwrap(), original);
+    }
 }

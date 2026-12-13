@@ -174,7 +174,8 @@ async fn wire_samples() {
     let submitted = Submitted {
         job_id: Uuid::from_u128(1),
     };
-    let status = JobStatus {
+    let mut status = JobStatus {
+        original_job_id: None,
         job_id: submitted.job_id,
         revision_id: request.revision_id,
         site_id: request.site_id,
@@ -205,6 +206,32 @@ async fn wire_samples() {
     let scoped: Submit = serde_json::from_value(lookup.clone()).unwrap();
     assert_eq!(serde_json::to_value(scoped).unwrap(), lookup);
     samples["submitJob"]["request:lookup"] = lookup;
+    let mut batch = body.clone();
+    batch.as_object_mut().unwrap().remove("data");
+    batch["production"] = json!({
+        "counter_id": Uuid::from_u128(7),
+        "publication": samples["submitJob"]["request:lookup"]["publication_proof"],
+        "records": [{"record_id": "J01-0001", "data": {"item":{"type":"text","value":"000042"}}}]
+    });
+    batch["revision_id"] = samples["submitJob"]["request:lookup"]["revision_id"].clone();
+    let parsed: Submit = serde_json::from_value(batch.clone()).unwrap();
+    assert_eq!(
+        parsed.production.as_ref().unwrap().serial_count().unwrap(),
+        1
+    );
+    samples["submitJob"]["request:batch"] = batch.clone();
+    samples["submitJob"]["request:normalized"] = serde_json::to_value(parsed).unwrap();
+    batch["production"]["copies_per_serial"] = Value::Null;
+    assert!(serde_json::from_value::<Submit>(batch).is_err());
+    status.original_job_id = Some(status.job_id);
+    status.job_id = Uuid::from_u128(9);
+    samples["jobStatus"]["200:reprint"] = json!(status);
+    production::openapi_samples(
+        &mut samples,
+        Submitted {
+            job_id: status.job_id,
+        },
+    );
     for error in [
         ApiError::Unauthorized,
         ApiError::Forbidden,

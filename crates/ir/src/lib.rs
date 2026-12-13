@@ -62,6 +62,10 @@ pub enum Invalid {
     ElementId(String),
     #[error("invalid geometry for element {0}")]
     Geometry(String),
+    #[error(
+        "invalid visibility for {0}: use a boolean field or boolean lookup on an ordinary layer"
+    )]
+    LayerCondition(String),
     #[error("invalid group or group members: {0}")]
     Group(String),
     #[error("unknown locked layer: {0}")]
@@ -399,7 +403,33 @@ pub struct Element {
     pub ink: Ink,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reverse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_when: Option<Expr>,
     pub content: Content,
+}
+
+// A layer has no current row. Lookup columns are checked against the external
+// table at render time, but the table and key types are known in the design.
+fn layer_condition(expr: &Expr, schema: &Schema) -> bool {
+    let kind = |name: &str| schema.get(name).map(|variable| variable.kind);
+    match expr {
+        Expr::Field(name) => kind(name) == Some(ValueType::Boolean),
+        Expr::Lookup {
+            table,
+            key,
+            column,
+            column_type: ValueType::Boolean,
+        } => {
+            kind(table) == Some(ValueType::LookupTable)
+                && !column.trim().is_empty()
+                && match key.as_ref() {
+                    Expr::Field(name) => kind(name) == Some(ValueType::Text),
+                    Expr::Literal(text) => !text.is_empty(),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -544,6 +574,11 @@ impl Template {
                 }
                 _ => None,
             };
+            if let Some(condition) = &element.show_when
+                && (rows.is_some() || !layer_condition(condition, &self.variables))
+            {
+                return Err(Invalid::LayerCondition(element.id.clone()));
+            }
             for expression in element
                 .content
                 .expression()

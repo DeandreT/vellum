@@ -254,8 +254,13 @@ impl Editor {
 
     pub fn preview_value(&self, id: &str) -> Result<Option<String>, EditError> {
         let element = &self.template.elements[find(&self.template, id)?];
+        let bindings = Bindings::new(&self.template.variables, &self.preview)?;
+        if let Some(condition) = &element.show_when
+            && !bindings.evaluate_boolean(condition)?
+        {
+            return Ok(None);
+        }
         if let Some(expression) = element.content.expression() {
-            let bindings = Bindings::new(&self.template.variables, &self.preview)?;
             Ok(Some(bindings.evaluate(expression)?))
         } else if let Content::Text { text, .. } = &element.content {
             Ok(Some(text.clone()))

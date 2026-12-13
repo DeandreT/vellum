@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ir::{Content, Expr, Stock, Template};
+use ir::{Content, Element, Expr, Stock, Template};
 use serde::{Deserialize, Serialize};
 
 use crate::{Diagnostic, FormatError, ImportOptions, Imported, InputFormat, Severity};
@@ -257,7 +257,7 @@ impl Imported {
             .template
             .elements
             .iter()
-            .flat_map(|element| fields(&element.content))
+            .flat_map(fields)
             .collect::<BTreeSet<_>>();
         for (source, mut variable) in std::mem::take(&mut self.template.variables) {
             if external && required.contains(&source) {
@@ -274,6 +274,9 @@ impl Imported {
             }
         }
         for element in &mut self.template.elements {
+            if let Some(condition) = &mut element.show_when {
+                rename_fields(condition, names);
+            }
             if let Content::Field { value, .. }
             | Content::ShapedText { value, .. }
             | Content::Barcode { value, .. } = &mut element.content
@@ -334,7 +337,7 @@ impl Imported {
                         (_, MigrationOrigin::RenderedCapture) => ObjectTreatment::Reconstructed,
                         (_, MigrationOrigin::Editable) => ObjectTreatment::Editable,
                     },
-                    fields: fields(&element.content),
+                    fields: fields(element),
                 })
                 .collect(),
             diagnostics: &self.diagnostics,
@@ -342,7 +345,8 @@ impl Imported {
     }
 }
 
-fn fields(content: &Content) -> BTreeSet<String> {
+fn fields(element: &Element) -> BTreeSet<String> {
+    let content = &element.content;
     let mut names = BTreeSet::new();
     if let Content::RepeatRows { layout } = content {
         names.insert(layout.table.clone());
@@ -356,7 +360,7 @@ fn fields(content: &Content) -> BTreeSet<String> {
             });
         }
     }
-    if let Some(expression) = content.expression() {
+    for expression in content.expression().into_iter().chain(&element.show_when) {
         expression.visit_fields(&mut |name| {
             names.insert(name.to_owned());
         });

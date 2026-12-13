@@ -162,12 +162,14 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
                 .border_color(rgba(0xb6712c88)),
         );
     }
+    let hidden = view.studio.hidden_layers();
     paper = paper.children(
         view.studio
             .editor
             .template()
             .elements
             .iter()
+            .filter(|element| !hidden.contains(&element.id))
             .filter_map(|element| {
                 let ([x, y, w, h], _) = view.studio.placed_element_frame(element)?;
                 let id = element.id.clone();
@@ -201,6 +203,7 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
         }
     }));
     if let Some(selected) = view.studio.selected()
+        && !view.studio.editor.selection().is_subset(&hidden)
         && let Some([mut x, mut y, w, h]) = view.studio.placed_selection_frame()
         && let Some((_, [mut right, mut bottom])) = view.studio.placed_element_frame(selected)
     {

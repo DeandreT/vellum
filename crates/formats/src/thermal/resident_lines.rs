@@ -21,6 +21,7 @@ pub(super) fn provision(
     profile: &LineResident,
     dpi: Dpi,
 ) -> Result<Provisioning, FormatError> {
+    super::resident::require_static_layers(template)?;
     let dialect = profile.dialect;
     let form = &profile.form;
     let (stem, extension) = match dialect {

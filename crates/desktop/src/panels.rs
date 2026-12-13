@@ -183,10 +183,12 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                     } else {
                         el.name.clone()
                     },
-                    el.content
-                        .expression()
-                        .map_or("Layer", |_| "Binding")
-                        .into(),
+                    if el.show_when.is_some() {
+                        "Conditional layer"
+                    } else {
+                        el.content.expression().map_or("Layer", |_| "Binding")
+                    }
+                    .into(),
                 )
             })
             .collect::<Vec<_>>()
@@ -381,6 +383,7 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                             if matches!(
                                 property,
                                 Property::Binding
+                                    | Property::ShowWhen
                                     | Property::Emphasize
                                     | Property::RunText(_)
                                     | Property::Expression

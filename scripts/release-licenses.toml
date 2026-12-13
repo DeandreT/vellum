@@ -15,3 +15,7 @@ accepted = [
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
 workarounds = ["bitvec", "clap", "linux-raw-sys", "prost", "ring", "rustix", "rustls", "unicode-ident"]
+
+# Bundled root certificate data may be redistributed with its license text.
+[webpki-roots]
+accepted = ["CDLA-Permissive-2.0"]

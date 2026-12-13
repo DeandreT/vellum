@@ -85,8 +85,12 @@ impl Pair {
         }
         let tag = self.tag(entry, offset)?;
         file.write_all(tag.as_str().as_bytes())?;
+        #[cfg(test)]
+        super::journal::restart::checkpoint("tag");
         file.write_all(bytes)?;
         file.sync_all()?;
+        #[cfg(test)]
+        super::journal::restart::checkpoint("capture");
         Ok(offset)
     }
 

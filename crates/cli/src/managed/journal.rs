@@ -83,6 +83,9 @@ pub(super) struct Journal {
     pub entries: BTreeMap<String, Entry>,
 }
 
+#[cfg(test)]
+pub(super) mod restart;
+
 impl Journal {
     pub fn local(path: &Path, prepared: bool) -> Result<Self> {
         let journal = match Self::open(path) {
@@ -136,6 +139,10 @@ impl Journal {
 
     pub fn prepare(path: &Path, ledger: &Path, scope: Scope) -> Result<Self> {
         Self::require_writable_platform()?;
+        Self::prepare_existing(path, ledger, scope)
+    }
+
+    fn prepare_existing(path: &Path, ledger: &Path, scope: Scope) -> Result<Self> {
         if !path.metadata()?.is_file() {
             return Err(
                 io::Error::other("prepared journal must be an existing regular file").into(),
@@ -304,6 +311,15 @@ impl Journal {
             .as_ref()
             .ok_or_else(|| io::Error::other("prepared ledger is not open for writing"))?;
         Ok(self.pair()?.append(writer, entry, self.ledger_end, bytes)?)
+    }
+
+    pub fn capture_outcome(&self, entry: &Entry, bytes: &[u8]) -> Result<Outcome> {
+        Ok(Outcome::Submitted {
+            evidence: Evidence::CaptureLedger {
+                ledger_id: self.pair()?.id,
+                offset: self.append_prepared(entry, bytes)?,
+            },
+        })
     }
 
     fn ledger_limit(&self, entry: &Entry) -> io::Result<u64> {

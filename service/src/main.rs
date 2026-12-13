@@ -9,6 +9,7 @@ use vellum_service::{
     auth::{Auth, Entra},
     database,
     recovery::{self, VerifiedPending},
+    release::dispatch_schedule,
     storage::{Storage, init_http_tls},
     worker,
 };
@@ -144,6 +145,16 @@ async fn main() -> Result<()> {
 
 async fn work(db: &sqlx::PgPool, storage: &Storage) {
     loop {
+        for _ in 0..8 {
+            match dispatch_schedule(db).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => {
+                    tracing::warn!(event = "release_schedule_iteration_failed");
+                    break;
+                }
+            }
+        }
         for _ in 0..8 {
             match worker::dispatch(db, storage).await {
                 Ok(true) => {}

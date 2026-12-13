@@ -1,11 +1,15 @@
 //! Toolkit-independent studio actions, output choices and draft preview state.
 
+mod rich_text;
+mod rows;
 mod typography;
 
+use ir::PathOp;
 use std::{collections::BTreeMap, path::Path};
 
 use formats::{
-    CompileOptions, Compiled, Diagnostic, FormatError, ImportOptions, InputFormat, OutputFormat,
+    CompileOptions, Compiled, Diagnostic, FormatError, ImportMappings, ImportOptions, InputFormat,
+    OutputFormat,
 };
 use ir::{
     Content, Dpi, Element, Expr, Invalid, Length, Point, RevisionPackage, Rotation, Sha256Digest,
@@ -13,12 +17,15 @@ use ir::{
 };
 use thiserror::Error;
 
-use crate::{EditError, Editor, Guide, Snap};
+use crate::{Axis, EditError, Editor, Guide, Snap};
 
 mod authoring;
+pub mod batch;
 pub mod sheet;
+pub mod stock;
+pub mod styles;
 
-pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length};
+pub use authoring::{InsertKind, VARIABLE_TYPES, stock_length, variable_type_title};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sample {
@@ -161,6 +168,7 @@ impl Output {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Property {
+    GroupName,
     Name,
     X,
     Y,
@@ -178,10 +186,41 @@ pub enum Property {
     ShapedDirection,
     ShapedOverflow,
     ShapedAlignment,
+    Emphasize,
+    RunText(usize),
+    RunFont(usize),
+    RunUnderline(usize),
     Module,
+    Expression,
+    ShowWhen,
+    RepeatTable,
+    RepeatHeight,
+    RepeatCondition,
+    RepeatColumns,
+    PathPoints,
+    PathX(usize),
+    PathY(usize),
+}
+
+// Only expose simple open polylines; never reinterpret imported curves or subpaths.
+fn editable_path(path: &[PathOp]) -> bool {
+    (2..=16).contains(&path.len())
+        && matches!(path.first(), Some(PathOp::Move { .. }))
+        && path[1..].iter().all(|op| matches!(op, PathOp::Line { .. }))
 }
 
 impl Property {
+    pub fn label(self) -> String {
+        match self {
+            Self::PathX(i) => format!("Point {} X (mm)", i + 1),
+            Self::PathY(i) => format!("Point {} Y (mm)", i + 1),
+            Self::RunText(i) => format!("Run {} text", i + 1),
+            Self::RunFont(i) => format!("Run {} font (blank = inherit)", i + 1),
+            Self::RunUnderline(i) => format!("Run {} underline (yes/no)", i + 1),
+            _ => self.title().into(),
+        }
+    }
+
     pub const fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
@@ -201,7 +240,21 @@ impl Property {
             Self::ShapedDirection => "Direction (auto, ltr, rtl)",
             Self::ShapedOverflow => "Overflow (error, shrink)",
             Self::ShapedAlignment => "Alignment (left, center, right)",
+            Self::Emphasize => "Underline a phrase (exact words)",
+            Self::RunText(_) => "Run text",
+            Self::RunFont(_) => "Run font (blank = inherit)",
+            Self::RunUnderline(_) => "Underline (yes/no)",
             Self::Module => "Module (mm)",
+            Self::Expression => "Binding expression (JSON)",
+            Self::ShowWhen => "Show layer when (boolean field; blank = always)",
+            Self::RepeatTable => "Repeat from table",
+            Self::RepeatHeight => "Row height (mm)",
+            Self::RepeatCondition => "Show row when (JSON)",
+            Self::RepeatColumns => "Text columns (JSON)",
+            Self::PathPoints => "Points (2–16)",
+            Self::PathX(_) => "Point X (mm)",
+            Self::PathY(_) => "Point Y (mm)",
+            Self::GroupName => "Group name",
         }
     }
 }
@@ -221,6 +274,10 @@ pub enum StudioError {
     PreviewLimit,
     #[error("{0}")]
     PendingVariable(String),
+    #[error(
+        "Clear preview data before test printing. Use a revision and a separate data record for production."
+    )]
+    PreviewOnlyPrint,
     #[error(transparent)]
     Editor(#[from] EditError),
     #[error(transparent)]
@@ -229,6 +286,8 @@ pub enum StudioError {
     Format(#[from] FormatError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Invalid import mapping JSON: {0}")]
+    MappingJson(serde_json::Error),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,6 +334,17 @@ struct VariableInputs {
 struct Draft {
     editor: Editor,
     inputs: VariableInputs,
+    save_defaults: bool,
+}
+
+impl Draft {
+    fn new(editor: Editor) -> Self {
+        Self {
+            editor,
+            inputs: VariableInputs::default(),
+            save_defaults: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,6 +367,7 @@ pub struct Studio {
     blank: Option<(String, Draft)>,
     local: LocalDraft,
     inputs: VariableInputs,
+    copied_style: Option<styles::CopiedStyle>,
 }
 
 impl Studio {
@@ -315,6 +386,7 @@ impl Studio {
             blank: None,
             local: LocalDraft::Imported,
             inputs: VariableInputs::default(),
+            copied_style: None,
         })
     }
 
@@ -324,10 +396,7 @@ impl Studio {
         }
         let next = match self.drafts.remove(&sample) {
             Some(editor) => editor,
-            None => Draft {
-                editor: sample.open()?,
-                inputs: VariableInputs::default(),
-            },
+            None => Draft::new(sample.open()?),
         };
         self.swap_draft(next);
         self.sample = Some(sample);
@@ -393,14 +462,7 @@ impl Studio {
             gap: Length::ZERO,
         };
         let editor = Editor::new(Template::new(name, stock))?;
-        self.open_local(
-            name.into(),
-            Draft {
-                editor,
-                inputs: VariableInputs::default(),
-            },
-            LocalDraft::Blank,
-        );
+        self.open_local(name.into(), Draft::new(editor), LocalDraft::Blank);
         self.blank = None;
         Ok(())
     }
@@ -412,17 +474,47 @@ impl Studio {
         tokens: &str,
         fallback: Option<Vec<u8>>,
     ) -> Result<(), StudioError> {
+        self.import_with_mappings(name, bytes, tokens, fallback, None, None)
+    }
+
+    pub fn import_with_mappings(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        tokens: &str,
+        fallback: Option<Vec<u8>>,
+        mapping_json: Option<&[u8]>,
+        png: Option<(&str, &[u8])>,
+    ) -> Result<(), StudioError> {
         let path = Path::new(name);
-        if bytes.len() > formats::MAX_INPUT_BYTES {
+        if bytes.len() > formats::MAX_INPUT_BYTES
+            || mapping_json.is_some_and(|mapping| mapping.len() > formats::MAX_INPUT_BYTES)
+        {
             return Err(FormatError::InputTooLarge.into());
         }
+        let mappings: ImportMappings = mapping_json
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(StudioError::MappingJson)?
+            .unwrap_or_default();
         let package = path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("vpack"));
         let next = if package {
             let package: RevisionPackage = serde_json::from_slice(bytes)?;
-            Editor::new(package.verify()?)?
+            if png.is_some() {
+                return Err(StudioError::Input {
+                    field: "A linked PNG".into(),
+                    expected: "the original SVG layout",
+                });
+            }
+            let template = package.verify()?;
+            if mapping_json.is_some() {
+                Editor::from_import(mappings.import_template(template)?)?
+            } else {
+                Editor::new(template)?
+            }
         } else {
             let format = InputFormat::from_path(path)?;
             if format == InputFormat::Btw {
@@ -434,23 +526,41 @@ impl Studio {
                 nicelabel_fallback: fallback,
                 ..Default::default()
             };
-            Editor::from_import(formats::import(format, bytes, &options)?)?
+            Editor::from_import(mappings.import(format, bytes, &options, png)?)?
         };
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(name)
             .to_owned();
-        self.open_local(
-            name,
-            Draft {
-                editor: next,
-                inputs: VariableInputs::default(),
-            },
-            LocalDraft::Imported,
-        );
+        self.open_local(name, Draft::new(next), LocalDraft::Imported);
         self.imported = None;
         Ok(())
+    }
+
+    /// Insert editable SVG geometry without changing the active draft or its stock.
+    pub fn insert_artwork(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<Diagnostic>, StudioError> {
+        let format = InputFormat::from_path(Path::new(name))?;
+        if format != InputFormat::Svg {
+            return Err(StudioError::Input {
+                field: "Artwork".into(),
+                expected: "a local .svg file",
+            });
+        }
+        let imported = formats::import(format, bytes, &ImportOptions::default())?;
+        imported.require_resolved()?;
+        if imported.template.elements.is_empty() {
+            return Err(StudioError::Input {
+                field: "Artwork".into(),
+                expected: "an SVG containing supported editable artwork",
+            });
+        }
+        self.editor.append_artwork(imported.template.elements)?;
+        Ok(imported.diagnostics)
     }
 
     fn open_local(&mut self, name: String, draft: Draft, local: LocalDraft) {
@@ -464,6 +574,7 @@ impl Studio {
         let previous = Draft {
             editor: std::mem::replace(&mut self.editor, next.editor),
             inputs: std::mem::replace(&mut self.inputs, next.inputs),
+            save_defaults: std::mem::replace(&mut self.save_defaults, next.save_defaults),
         };
         if let Some(sample) = self.sample {
             self.drafts.insert(sample, previous);
@@ -478,6 +589,30 @@ impl Studio {
 
     pub fn set_zoom(&mut self, zoom: u16) {
         self.zoom = zoom.clamp(40, 200);
+    }
+
+    pub fn add_guide(&mut self, axis: Axis, text: &str) -> Result<(), StudioError> {
+        let (width, height) = self.editor.template().stock.page_size();
+        let limit = if axis == Axis::X { width } else { height };
+        let coordinate = text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(|mm| Length::new(mm, Unit::Mm).ok())
+            .filter(|value| *value >= Length::ZERO && *value <= limit)
+            .ok_or_else(|| StudioError::Input {
+                field: format!("{axis:?} guide"),
+                expected: "a coordinate on the label in millimetres",
+            })?;
+        let guide = Guide {
+            axis,
+            coordinate,
+            element: None,
+        };
+        if !self.editor.layout_guides.contains(&guide) {
+            self.editor.layout_guides.push(guide);
+        }
+        Ok(())
     }
 
     pub fn snap(&self) -> Result<Snap, Invalid> {
@@ -500,6 +635,9 @@ impl Studio {
     }
 
     pub fn resize(&mut self, id: &str, dx: f64, dy: f64) -> Result<(), StudioError> {
+        if self.editor.selection().len() != 1 || !self.editor.selection().contains(id) {
+            return Err(StudioError::NoSelection);
+        }
         let el = self
             .editor
             .template()
@@ -535,7 +673,34 @@ impl Studio {
             .find(|el| el.id == *id)
     }
 
+    /// Canvas hit targets must not intercept clicks through an unpainted layer.
+    /// The layer list still selects the original editable object.
+    pub fn hidden_layers(&self) -> std::collections::BTreeSet<String> {
+        let template = self.editor.template();
+        let mut bindings = None;
+        template
+            .elements
+            .iter()
+            .filter_map(|element| {
+                let condition = element.show_when.as_ref()?;
+                let inputs = bindings.get_or_insert_with(|| {
+                    expr::Bindings::new(&template.variables, self.editor.preview_record()).ok()
+                });
+                let visible = inputs
+                    .as_ref()
+                    .and_then(|b| b.evaluate_boolean(condition).ok());
+                (visible != Some(true)).then(|| element.id.clone())
+            })
+            .collect()
+    }
+
     pub fn properties(&self) -> Vec<(Property, String)> {
+        if let Some(name) = self.editor.selected_group() {
+            return vec![(Property::GroupName, name.into())];
+        }
+        if self.editor.selection().len() != 1 {
+            return Vec::new();
+        }
         let Some(el) = self.selected() else {
             return Vec::new();
         };
@@ -548,9 +713,47 @@ impl Studio {
             (Property::Height, b.height.mm().to_string()),
             (Property::Rotation, el.rotation.degrees().to_string()),
         ];
+        if !matches!(el.content, Content::RepeatRows { .. })
+            && self
+                .editor
+                .template()
+                .variables
+                .values()
+                .any(|v| matches!(v.kind, ValueType::Boolean | ValueType::LookupTable))
+        {
+            let condition = match &el.show_when {
+                None => String::new(),
+                Some(Expr::Field(name)) => name.clone(),
+                Some(expr) => serde_json::to_string(expr).expect("validated lookup expression"),
+            };
+            properties.push((Property::ShowWhen, condition));
+        }
         match &el.content {
+            Content::RichText { spans, style } => {
+                rich_text::properties(self.editor.template(), &mut properties, spans);
+                typography::style_properties(self.editor.template(), &mut properties, style);
+            }
             Content::ShapedText { value, style } => {
                 typography::properties(self.editor.template(), &mut properties, value, style);
+                if self
+                    .editor
+                    .template()
+                    .variables
+                    .values()
+                    .any(|variable| variable.kind == ValueType::LookupTable)
+                {
+                    properties.push((Property::RepeatTable, String::new()));
+                }
+            }
+            Content::RepeatRows { layout } => rows::properties(&mut properties, layout),
+            Content::Vector { path, .. } if editable_path(path) => {
+                properties.push((Property::PathPoints, path.len().to_string()));
+                for (i, op) in path.iter().enumerate() {
+                    if let PathOp::Move { to } | PathOp::Line { to } = op {
+                        properties.push((Property::PathX(i), to.x.mm().to_string()));
+                        properties.push((Property::PathY(i), to.y.mm().to_string()));
+                    }
+                }
             }
             Content::Text { text, style } => {
                 properties.push((Property::Text, text.clone()));
@@ -578,13 +781,23 @@ impl Studio {
             }
             _ => (),
         }
+        if let Some(expression) = el.content.expression() {
+            if let Ok(json) = serde_json::to_string(expression) {
+                properties.push((Property::Expression, json));
+            }
+        } else if matches!(el.content, Content::Text { .. }) {
+            properties.push((Property::Expression, String::new()));
+        }
         properties
     }
 
     pub fn set_property(&mut self, property: Property, text: &str) -> Result<(), StudioError> {
+        if self.editor.selection().len() != 1 && property != Property::GroupName {
+            return Err(StudioError::NoSelection);
+        }
         let mut selected = self.selected().ok_or(StudioError::NoSelection)?.clone();
         let invalid = |expected| StudioError::Input {
-            field: property.title().into(),
+            field: property.label(),
             expected,
         };
         let length = || {
@@ -595,6 +808,37 @@ impl Studio {
             Ok::<_, StudioError>(Length::new(value, Unit::Mm)?)
         };
         match property {
+            Property::PathPoints | Property::PathX(_) | Property::PathY(_) => {
+                let Content::Vector { path, .. } = &mut selected.content else {
+                    return Err(invalid("an open line path"));
+                };
+                if !editable_path(path) {
+                    return Err(invalid("an open line path"));
+                }
+                if let Property::PathX(i) | Property::PathY(i) = property {
+                    let Some(PathOp::Move { to } | PathOp::Line { to }) = path.get_mut(i) else {
+                        return Err(invalid("an existing point"));
+                    };
+                    let (coordinate, limit) = if property == Property::PathX(i) {
+                        (&mut to.x, selected.bounds.width)
+                    } else {
+                        (&mut to.y, selected.bounds.height)
+                    };
+                    let value = length()?;
+                    if value < Length::ZERO || value > limit {
+                        return Err(invalid("a local coordinate within the path bounds"));
+                    }
+                    *coordinate = value;
+                } else {
+                    let count = text
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (2..=16).contains(n))
+                        .ok_or_else(|| invalid("2 to 16 points"))?;
+                    authoring::resize_polyline(path, count)?;
+                }
+            }
             Property::Name => selected.name = text.into(),
             Property::X => selected.bounds.x = length()?,
             Property::Y => selected.bounds.y = length()?,
@@ -616,6 +860,12 @@ impl Studio {
                     _ => return Err(invalid("0, 90, 180 or 270 degrees")),
                 }
             }
+            Property::Emphasize
+            | Property::RunText(_)
+            | Property::RunFont(_)
+            | Property::RunUnderline(_) => {
+                rich_text::edit(self.editor.template(), &mut selected, property, text)?;
+            }
             Property::ShapedLiteral
             | Property::ShapedSize
             | Property::ShapedFont
@@ -628,6 +878,26 @@ impl Studio {
                 property,
                 text,
             )?,
+            Property::ShowWhen => {
+                selected.show_when = if text.trim().is_empty() {
+                    None
+                } else if self.editor.template().variables.contains_key(text) {
+                    Some(Expr::Field(text.to_owned()))
+                } else if text.trim_start().starts_with('{') {
+                    Some(serde_json::from_str(text)?)
+                } else {
+                    Some(Expr::Field(text.trim().to_owned()))
+                };
+            }
+            Property::RepeatTable if selected.show_when.is_some() && !text.trim().is_empty() => {
+                return Err(invalid(
+                    "clear Show layer when before converting to repeating rows",
+                ));
+            }
+            Property::RepeatTable
+            | Property::RepeatHeight
+            | Property::RepeatCondition
+            | Property::RepeatColumns => rows::edit(&mut selected, property, text)?,
             Property::Text => match &mut selected.content {
                 Content::Text { text: content, .. } => *content = text.into(),
                 _ => return Err(invalid("a literal text element")),
@@ -640,6 +910,7 @@ impl Studio {
                 _ => return Err(invalid("a barcode with a fixed value")),
             },
             Property::Binding => return self.bind_field(text),
+            Property::GroupName => return Ok(self.editor.rename_group(text)?),
             Property::TextSize => match &mut selected.content {
                 Content::Text { style, .. } | Content::Field { style, .. } => {
                     style.size = length()?
@@ -650,6 +921,17 @@ impl Studio {
                 Content::Barcode { style, .. } => style.module = length()?,
                 _ => return Err(invalid("a barcode element")),
             },
+            Property::Expression => {
+                let value: Expr = serde_json::from_str(text)?;
+                selected.content = match selected.content {
+                    Content::Text { style, .. } | Content::Field { style, .. } => {
+                        Content::Field { value, style }
+                    }
+                    Content::ShapedText { style, .. } => Content::ShapedText { value, style },
+                    Content::Barcode { style, .. } => Content::Barcode { value, style },
+                    _ => return Err(invalid("a text or barcode layer")),
+                };
+            }
         }
         if self.selected() != Some(&selected) {
             self.editor.replace(selected)?;
@@ -675,11 +957,24 @@ impl Studio {
                 Value::Integer(v) => v.to_string(),
                 Value::Decimal(v) => v.to_string(),
                 Value::Boolean(v) => v.to_string(),
+                Value::LookupTable(table) => format!("{} rows", table.rows.len()),
             })
     }
 
     pub fn variable_error(&self, name: &str) -> Option<&str> {
         self.inputs.errors.get(name).map(String::as_str)
+    }
+
+    /// Swap this draft's preview snapshot after the complete record validates.
+    pub fn load_preview_data(&mut self, bytes: &[u8]) -> Result<(), StudioError> {
+        if bytes.len() > formats::MAX_INPUT_BYTES {
+            return Err(FormatError::InputTooLarge.into());
+        }
+        self.editor
+            .set_preview_record(serde_json::from_slice(bytes)?)?;
+        self.inputs = VariableInputs::default();
+        self.save_defaults = false;
+        Ok(())
     }
 
     pub fn set_variable(&mut self, name: &str, text: &str) -> Result<(), StudioError> {
@@ -748,6 +1043,13 @@ impl Studio {
             .compile_preview(format, CompileOptions { dpi: self.dpi })?)
     }
 
+    pub fn render_for_print(&self, format: OutputFormat) -> Result<Compiled, StudioError> {
+        if !self.editor.preview_record().is_empty() {
+            return Err(StudioError::PreviewOnlyPrint);
+        }
+        self.render(format)
+    }
+
     /// Draft previews may omit individually invalid elements; printable output always uses `render`.
     pub fn preview(&self, format: OutputFormat, dpi: Dpi) -> Result<Preview, StudioError> {
         let options = CompileOptions { dpi };
@@ -757,7 +1059,12 @@ impl Studio {
             let template = draft.as_ref().unwrap_or_else(|| self.editor.template());
             match formats::compile(template, self.editor.preview_record(), format, options) {
                 Ok(output) => {
-                    for code in ["font_unavailable", "text_shrunk", "font_substitution"] {
+                    for code in [
+                        "row_hidden",
+                        "font_unavailable",
+                        "text_shrunk",
+                        "font_substitution",
+                    ] {
                         issues.extend(
                             output
                                 .diagnostics
@@ -782,8 +1089,13 @@ impl Studio {
                         return Err(error.into());
                     };
                     let draft = draft.get_or_insert_with(|| self.editor.template().clone());
-                    draft.elements.remove(index);
-                    issues.push(error.to_string());
+                    let omitted = draft.elements.remove(index);
+                    draft.locked_layers.remove(&omitted.id);
+                    draft.groups.retain(|_, members| {
+                        members.remove(&omitted.id);
+                        members.len() >= 2
+                    });
+                    issues.push(format!("Element omitted: {error}"));
                 }
             }
         }
@@ -843,13 +1155,13 @@ pub fn token_map(text: &str) -> Result<BTreeMap<String, String>, StudioError> {
 }
 
 fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, StudioError> {
-    if raw.is_empty() && kind != ValueType::Text {
-        return Ok(None);
-    }
     let invalid = |expected| StudioError::Input {
         field: name.into(),
         expected,
     };
+    if raw.is_empty() && !matches!(kind, ValueType::Text | ValueType::LookupTable) {
+        return Ok(None);
+    }
     let value = match kind {
         ValueType::Text => Value::Text(raw.into()),
         ValueType::Integer => Value::Integer(raw.parse().map_err(|_| invalid("an integer"))?),
@@ -860,6 +1172,7 @@ fn parse_value(name: &str, kind: ValueType, raw: &str) -> Result<Option<Value>, 
             _ => return Err(invalid("true or false")),
         },
         ValueType::Date => Value::Date(raw.into()),
+        ValueType::LookupTable => return Err(invalid("a lookup table in a preview record file")),
     };
     if !value.valid() {
         return Err(invalid(if kind == ValueType::Date {

@@ -12,15 +12,20 @@ use crate::{Client, Mapping, MappingError, SourceValue};
 
 mod database;
 mod json;
+mod mes;
 mod sqlite;
+mod workflow;
 mod xlsx;
 mod xml;
 
 pub use database::{ReadCommand, submit_odbc, submit_oledb};
-pub use json::{submit_json, submit_json_lines};
+pub use json::{submit_json, submit_json_event, submit_json_lines};
+pub use mes::{MesError, MesMqtt, MesReceipt, replay_mes_event, submit_mes_mqtt};
 pub use sqlite::submit_sqlite;
+pub use workflow::{Workflow, WorkflowProof, WorkflowReport, WorkflowRoute};
 pub use xlsx::submit_xlsx;
-pub use xml::submit_xml;
+pub use xml::{SoapResponse, SoapVersion, submit_soap_xml, submit_xml};
+pub(crate) use xml::{has_soap_operation, parse_xml, read_xml};
 
 const MAX_ROW_BYTES: usize = 64 * 1024;
 
@@ -42,6 +47,8 @@ pub enum BatchError {
     Json(#[from] serde_json::Error),
     #[error("invalid JSON intake: {0}")]
     JsonShape(&'static str),
+    #[error("invalid workflow intake: {0}")]
+    Workflow(&'static str),
     #[error("invalid XML document: {0}")]
     Xml(#[from] roxmltree::Error),
     #[error("invalid XML intake: {0}")]
@@ -192,7 +199,7 @@ impl<'a, Report: FnMut(ItemReport) -> io::Result<()>> Batch<'a, Report> {
         let requested_copies = mapping.source_copies(get(mapping.copies_column())).ok();
         let outcome = match issue {
             None => match mapping.prepare_typed(get) {
-                Ok(job) => submit(self.client, mapping, job),
+                Ok(job) => submit(self.client, mapping.tenant(), &job),
                 Err(error) => Outcome::InvalidRecord {
                     error: error.to_string(),
                 },
@@ -334,8 +341,8 @@ impl Quoting {
     }
 }
 
-fn submit(client: &Client, mapping: &Mapping, job: crate::PreparedJob) -> Outcome {
-    match client.submit(mapping.tenant(), job.key, &job.request) {
+fn submit(client: &Client, tenant: Uuid, job: &crate::PreparedJob) -> Outcome {
+    match client.submit(tenant, job.key, &job.request) {
         Ok(receipt) => Outcome::Submitted {
             job_id: receipt.job_id,
             replayed: receipt.replayed,

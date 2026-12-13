@@ -125,6 +125,8 @@ class JobsFixture(http.server.HTTPServer):
         self.feed_requests = []
         self.expected_snapshot = None
         self.snapshots_at_submission = []
+        self.soap_response = b""
+        self.soap_requests = []
 
 
 class JobsHandler(http.server.BaseHTTPRequestHandler):
@@ -151,6 +153,9 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         return False
 
     def do_POST(self):
+        if self.path == "/synthetic-soap-export":
+            self.reply_soap()
+            return
         if not self.authorized():
             return
         if self.path != JOBS:
@@ -246,6 +251,22 @@ class JobsHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reply_soap(self):
+        token = self.headers.get("Authorization")
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.soap_requests.append(
+            (token, self.headers.get("Content-Type"), self.headers.get("SOAPAction"), raw)
+        )
+        if token != f"Bearer {SOURCE_TOKEN}":
+            self.reply(401, {})
+            return
+        body = self.server.soap_response
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body) + (40 if self.server.feed_mode == "truncated" else 0)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
 
 class CliTest(unittest.TestCase):
     def run_cli(self, *args, code, stdin=None, error=None):
@@ -254,13 +275,13 @@ class CliTest(unittest.TestCase):
             env=self.env,
             check=False,
             capture_output=True,
-            text=True,
+            text=not isinstance(stdin, bytes),
             input=stdin,
             timeout=12,
         )
         self.assertEqual(result.returncode, code, result.stderr)
         if error:
-            self.assertIn(error, result.stderr)
+            self.assertIn(error.encode("utf-8") if isinstance(result.stderr, bytes) else error, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def submit(self, *, mapping=MAPPING, batch=BATCH, code=2):
@@ -706,9 +727,14 @@ class Contract(CliTest):
         writer.writerow({**TYPED_CARTON, "lot": "different-lot"})
         writer.writerow({**TYPED_CARTON, "carton_id": "CARTON-0043", "due": "2026-02-30"})
         writer.writerow({**TYPED_CARTON, "carton_id": "CARTON-0044"})
-        reports = self.run_cli(
-            "submit-tsv", "--mapping", LOOKUP_MAPPING, "-", stdin=output.getvalue(), code=2,
-        )
+        # excel-tab already emits CRLF. Windows text-mode stdin would turn it into CRCRLF.
+        payload = output.getvalue().encode("utf-8")
+        command = ("submit-tsv", "--mapping", LOOKUP_MAPPING, "-")
+        bad_header = payload.replace(b"\r\n", b"\r\r\n", 1)
+        self.assertEqual(self.run_cli(*command, stdin=bad_header, code=1,
+                                      error="invalid delimited header: invalid quoting or embedded line break"), [])
+        self.assertEqual(self.fixture.requests, [])
+        reports = self.run_cli(*command, stdin=payload, code=2)
         self.assertEqual(
             [row["status"] for row in reports],
             ["submitted", "invalid_record", "rejected", "invalid_record", "submitted"],
@@ -758,6 +784,85 @@ class Contract(CliTest):
         self.assertEqual(self.run_cli(*command, stdin=xml[:-5], code=1), [])
         self.assertEqual(len(self.fixture.requests), requests)
         self.assertEqual(len(self.fixture.jobs), 2)
+
+    def test_soap_retains_document_literal_export_and_replays_without_post(self):
+        namespaces = {
+            "1.1": "http://schemas.xmlsoap.org/soap/envelope/",
+            "1.2": "http://www.w3.org/2003/05/soap-envelope",
+        }
+        source_schema = "urn:synthetic:cartons"
+        self.env["VELLUM_SOURCE_TOKEN"] = SOURCE_TOKEN
+        source = self.env["VELLUM_URL"] + "/synthetic-soap-export"
+        records = ET.Element("records")
+        for item in (TYPED_CARTON, {**TYPED_CARTON, "carton_id": "CARTON-43", "due": ""}):
+            record = ET.SubElement(records, "record")
+            for key, value in item.items():
+                ET.SubElement(record, key).text = value
+
+        def envelope(version, operation, records=None):
+            ns = namespaces[version]
+            root = ET.Element(f"{{{ns}}}Envelope")
+            body = ET.SubElement(root, f"{{{ns}}}Body")
+            node = ET.SubElement(body, operation)
+            if records is not None:
+                node.append(records)
+            return ET.tostring(root, encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            request = directory / "request.xml"
+            base = ("--mapping", LOOKUP_MAPPING, "--response-namespace", source_schema,
+                    "--response-element", "ExportResponse")
+            action = "urn:synthetic:export"
+            for version in namespaces:
+                with self.subTest(version=version):
+                    options = (*base, "--soap-version", version)
+                    snapshot = directory / f"soap-{version}.xml"
+                    self.fixture.expected_snapshot = snapshot
+                    request.write_bytes(envelope(version, f"{{{source_schema}}}Export"))
+                    response = envelope(version, f"{{{source_schema}}}ExportResponse", records)
+                    self.fixture.soap_response = response
+                    command = ("submit-soap", *options, "--action", action, "--request", request,
+                               "--snapshot", snapshot, source)
+                    self.fixture.feed_mode = "truncated"
+                    requests = len(self.fixture.requests)
+                    self.assertEqual(self.run_cli(*command, code=1), [])
+                    self.assertFalse(snapshot.exists())
+                    self.assertEqual(len(self.fixture.requests), requests)
+                    self.fixture.feed_mode = "complete"
+                    first = self.run_cli(*command, code=2)
+                    self.assertEqual(self.fixture.snapshots_at_submission[-1], response)
+                    self.assertEqual([row["status"] for row in first], ["submitted", "invalid_record"])
+                    self.assert_typed_file_record(first[0])
+                    token, content_type, soap_action, received = self.fixture.soap_requests[-1]
+                    self.assertEqual(token, f"Bearer {SOURCE_TOKEN}")
+                    self.assertEqual(received, request.read_bytes())
+                    if version == "1.1":
+                        self.assertEqual(content_type, "text/xml; charset=utf-8")
+                        self.assertEqual(soap_action, f'"{action}"')
+                    else:
+                        self.assertEqual(content_type, f'application/soap+xml; charset=utf-8; action="{action}"')
+                        self.assertIsNone(soap_action)
+                    posts = len(self.fixture.soap_requests)
+                    replay = self.run_cli("submit-soap-snapshot", *options, snapshot, code=2)
+                    self.assertEqual(replay[0]["job_id"], first[0]["job_id"])
+                    self.assertTrue(replay[0]["replayed"])
+                    self.assertEqual(len(self.fixture.soap_requests), posts)
+                    self.assertEqual(self.run_cli(*command, code=1), [])
+                    self.assertEqual(len(self.fixture.soap_requests), posts)
+
+            requests = len(self.fixture.requests)
+            for response in (
+                envelope("1.2", f"{{{namespaces['1.2']}}}Fault"),
+                envelope("1.2", "{urn:wrong}ExportResponse", records),
+                envelope("1.1", f"{{{source_schema}}}ExportResponse", records),
+                envelope("1.2", f"{{{source_schema}}}ExportResponse", records)[:-10],
+            ):
+                snapshot = directory / "invalid.xml"
+                snapshot.write_bytes(response)
+                self.assertEqual(self.run_cli("submit-soap-snapshot", *base, snapshot, code=1), [])
+                self.assertEqual(len(self.fixture.requests), requests)
+            self.assertEqual(len(self.fixture.jobs), 1)
 
     def test_production_manifest_submits_once_and_reads_ordered_instance_receipts(self):
         data = json.loads((ROOT / "examples" / "carton-data.json").read_text())
@@ -885,6 +990,20 @@ class Contract(CliTest):
         item["value"] = item["value"][:-1]
         self.run_cli(*command, stdin=json.dumps(defaults), code=0)
         self.assertEqual(len(self.fixture.requests[-1][1]), 2 * 1024 * 1024)
+
+        # A typed production record can supply an external table. Validation
+        # happens before submission, even when a previous request used the key.
+        defaults["batch_id"] = "table"
+        row = {"code": {"type": "text", "value": "000042"}}
+        table = {"key": "code", "columns": {"code": "text"}, "rows": [row]}
+        record["data"] = {"parts": {"type": "lookup_table", "value": table}}
+        self.run_cli(*command, stdin=json.dumps(defaults), code=0)
+        self.assertEqual(json.loads(self.fixture.requests[-1][1]), job)
+        before = len(self.fixture.requests)
+        table["rows"].append(row)
+        self.assertEqual(self.run_cli(*command, stdin=json.dumps(defaults), code=1,
+                                      error="invalid typed binding"), [])
+        self.assertEqual(len(self.fixture.requests), before)
 
     def test_xlsx_imports_typed_cells_and_isolates_bad_records(self):
         typed = {

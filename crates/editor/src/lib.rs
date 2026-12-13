@@ -1,6 +1,8 @@
 //! Headless editor shared by the DOM/SVG and native desktop shells.
 
 mod geometry;
+mod layers;
+mod presentation;
 mod search;
 pub mod studio;
 
@@ -9,12 +11,14 @@ use std::collections::{BTreeSet, VecDeque};
 use expr::{BindingError, Bindings};
 use formats::{CompileOptions, Compiled, Diagnostic, FormatError, Imported, OutputFormat};
 use ir::{
-    Bounds, Content, Element, Invalid, Length, Point, Record, SheetPreset, Template, Value,
-    Variable,
+    Bounds, Content, Element, EmbeddedFont, Invalid, LayerGroups, Length, Point, Record, Rotation,
+    Sha256Digest, SheetPreset, Stock, StockProfile, Template, Value, Variable,
 };
 use thiserror::Error;
 
 pub use geometry::{Axis, Guide, Snap};
+pub use layers::{LayerAlignment, LayerOrder};
+pub use presentation::PresentationEdit;
 pub use search::{SearchHit, SearchTarget};
 
 const HISTORY_LIMIT: usize = 64;
@@ -29,6 +33,12 @@ pub enum EditError {
     DuplicateVariable(String),
     #[error("select at least one element to edit")]
     NoSelection,
+    #[error("select at least two layers")]
+    NeedsMultipleLayers,
+    #[error("group name must be nonempty and unique")]
+    GroupName,
+    #[error("layer {0} is locked; unlock it to edit it")]
+    LockedLayer(String),
     #[error("snap grid and tolerance must be positive")]
     InvalidSnap,
     #[error(transparent)]
@@ -42,6 +52,8 @@ pub enum EditError {
 /// History contains reversible commands. Geometry-only edits do not retain image buffers.
 pub struct Editor {
     template: Template,
+    // Draft-local canvas overlays, never part of a revision or a print job.
+    layout_guides: Vec<Guide>,
     selection: BTreeSet<String>,
     preview: Record,
     diagnostics: Vec<Diagnostic>,
@@ -65,6 +77,24 @@ enum Mutation {
     Remove(String),
     Replace(Box<Element>),
     Sheet(Option<SheetPreset>),
+    SchemaVersion(u16),
+    Presentation(Option<ir::OperatorForm>),
+    Order(Vec<String>),
+    Groups(LayerGroups),
+    LockedLayers(BTreeSet<String>),
+    Turn {
+        id: String,
+        origin: Point,
+        rotation: Rotation,
+    },
+    Stock {
+        stock: Stock,
+        profile: Option<StockProfile>,
+    },
+    Font {
+        digest: Sha256Digest,
+        asset: Option<EmbeddedFont>,
+    },
     Variable {
         name: String,
         definition: Option<Variable>,
@@ -85,11 +115,25 @@ enum Mutation {
     },
 }
 
+impl Mutation {
+    fn retain_after_preview_load(&mut self) -> bool {
+        match self {
+            Self::PreviewValue { .. } => false,
+            Self::Variable { preview_value, .. } => {
+                *preview_value = None;
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
 impl Editor {
     pub fn new(template: Template) -> Result<Self, EditError> {
         template.validate()?;
         Ok(Self {
             template,
+            layout_guides: Vec::new(),
             selection: BTreeSet::new(),
             preview: Record::new(),
             diagnostics: Vec::new(),
@@ -137,6 +181,18 @@ impl Editor {
     pub fn set_preview_record(&mut self, record: Record) -> Result<(), EditError> {
         Bindings::new(&self.template.variables, &record)?;
         self.preview = record;
+        // Previous preview edits refer to the replaced snapshot. Preserve
+        // document history without letting undo mix rows from the two inputs.
+        for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            entry
+                .forward
+                .retain_mut(Mutation::retain_after_preview_load);
+            entry
+                .inverse
+                .retain_mut(Mutation::retain_after_preview_load);
+        }
+        self.undo.retain(|entry| !entry.forward.is_empty());
+        self.redo.retain(|entry| !entry.forward.is_empty());
         Ok(())
     }
 
@@ -198,11 +254,18 @@ impl Editor {
 
     pub fn preview_value(&self, id: &str) -> Result<Option<String>, EditError> {
         let element = &self.template.elements[find(&self.template, id)?];
+        let bindings = Bindings::new(&self.template.variables, &self.preview)?;
+        if let Some(condition) = &element.show_when
+            && !bindings.evaluate_boolean(condition)?
+        {
+            return Ok(None);
+        }
         if let Some(expression) = element.content.expression() {
-            let bindings = Bindings::new(&self.template.variables, &self.preview)?;
             Ok(Some(bindings.evaluate(expression)?))
         } else if let Content::Text { text, .. } = &element.content {
             Ok(Some(text.clone()))
+        } else if let Content::RichText { spans, .. } = &element.content {
+            Ok(Some(spans.iter().map(|span| span.text.as_str()).collect()))
         } else {
             Ok(None)
         }
@@ -233,8 +296,43 @@ impl Editor {
     }
 
     pub fn replace(&mut self, element: Element) -> Result<(), EditError> {
+        self.replace_with_fonts(element, &[])
+    }
+
+    fn replace_with_fonts(
+        &mut self,
+        element: Element,
+        fonts: &[EmbeddedFont],
+    ) -> Result<(), EditError> {
+        self.require_unlocked(&element.id)?;
+        let required = match element.content {
+            Content::RichText { .. } => ir::RICH_TEXT_SCHEMA_VERSION,
+            Content::RepeatRows { .. } => ir::REPEATING_ROWS_SCHEMA_VERSION,
+            _ => ir::SCHEMA_VERSION,
+        };
+        let mut changes = vec![Mutation::Replace(Box::new(element))];
+        changes.extend(
+            fonts
+                .iter()
+                .filter(|font| !self.template.fonts.contains_key(font.digest()))
+                .map(|font| Mutation::Font {
+                    digest: font.digest().clone(),
+                    asset: Some(font.clone()),
+                }),
+        );
+        if self.template.schema_version < required {
+            changes.push(Mutation::SchemaVersion(required));
+        }
+        self.commit(changes, self.selection.clone())
+    }
+
+    pub fn set_stock(&mut self, stock: Stock, profile: StockProfile) -> Result<(), EditError> {
+        let profile = (profile != StockProfile::default()).then_some(profile);
+        if self.template.stock == stock && self.template.stock_profile == profile {
+            return Ok(());
+        }
         self.commit(
-            vec![Mutation::Replace(Box::new(element))],
+            vec![Mutation::Stock { stock, profile }],
             self.selection.clone(),
         )
     }
@@ -250,19 +348,39 @@ impl Editor {
         if self.selection.is_empty() {
             return Err(EditError::NoSelection);
         }
-        let changes = self
+        self.require_selection_unlocked()?;
+        let mut changes: Vec<_> = self
             .selection
             .iter()
             .cloned()
             .map(Mutation::Remove)
             .collect();
+        let groups = layers::without_members(&self.template.groups, &self.selection);
+        if groups != self.template.groups {
+            changes.push(Mutation::Groups(groups));
+        }
         self.commit(changes, BTreeSet::new())
+    }
+
+    pub fn layout_guides(&self) -> &[Guide] {
+        &self.layout_guides
+    }
+
+    pub fn clear_guides(&mut self) {
+        self.layout_guides.clear();
     }
 
     /// Compute guides without changing the document. A shell can transiently
     /// paint this delta during a drag, then commit the gesture once.
     pub fn drag_preview(&self, delta: Point, snap: Snap) -> Result<(Point, Vec<Guide>), EditError> {
-        geometry::snap_drag(&self.template, &self.selection, delta, snap)
+        self.require_selection_unlocked()?;
+        geometry::snap_drag(
+            &self.template,
+            &self.selection,
+            delta,
+            snap,
+            &self.layout_guides,
+        )
     }
 
     pub fn drag(&mut self, delta: Point, snap: Snap) -> Result<Vec<Guide>, EditError> {
@@ -279,6 +397,7 @@ impl Editor {
         if delta == Point::default() {
             return Ok(());
         }
+        self.require_selection_unlocked()?;
         let changes = self
             .template
             .elements
@@ -305,6 +424,7 @@ impl Editor {
         mut bounds: Bounds,
         grid: Option<Length>,
     ) -> Result<(), EditError> {
+        self.require_unlocked(id)?;
         let el = &self.template.elements[find(&self.template, id)?];
         if let Some(grid) = grid {
             bounds.width = geometry::snap_length(bounds.width, grid)?;
@@ -342,9 +462,10 @@ impl Editor {
         let Some(entry) = self.undo.back() else {
             return Ok(false);
         };
-        try_apply(&mut self.template, &mut self.preview, &entry.inverse)?;
-        if let Some(entry) = self.undo.pop_back() {
+        let forward = try_apply(&mut self.template, &mut self.preview, &entry.inverse, false)?;
+        if let Some(mut entry) = self.undo.pop_back() {
             self.selection = entry.selection_before.clone();
+            entry.forward = forward;
             self.redo.push(entry);
         }
         Ok(true)
@@ -354,9 +475,10 @@ impl Editor {
         let Some(entry) = self.redo.last() else {
             return Ok(false);
         };
-        try_apply(&mut self.template, &mut self.preview, &entry.forward)?;
-        if let Some(entry) = self.redo.pop() {
+        let inverse = try_apply(&mut self.template, &mut self.preview, &entry.forward, false)?;
+        if let Some(mut entry) = self.redo.pop() {
             self.selection = entry.selection_after.clone();
+            entry.inverse = inverse;
             self.undo.push_back(entry);
         }
         Ok(true)
@@ -367,7 +489,16 @@ impl Editor {
         forward: Vec<Mutation>,
         selection_after: BTreeSet<String>,
     ) -> Result<(), EditError> {
-        let inverse = try_apply(&mut self.template, &mut self.preview, &forward)?;
+        // History restores editable states, including labels that cannot be packaged.
+        let require_package = forward
+            .iter()
+            .any(|m| matches!(m, Mutation::Presentation(Some(_))));
+        let inverse = try_apply(
+            &mut self.template,
+            &mut self.preview,
+            &forward,
+            require_package,
+        )?;
         let selection_before = std::mem::replace(&mut self.selection, selection_after.clone());
         self.undo.push_back(History {
             forward,
@@ -387,6 +518,7 @@ fn try_apply(
     template: &mut Template,
     preview: &mut Record,
     mutations: &[Mutation],
+    require_package: bool,
 ) -> Result<Vec<Mutation>, EditError> {
     let mut inverses = Vec::with_capacity(mutations.len());
     let result = (|| {
@@ -394,6 +526,9 @@ fn try_apply(
             inverses.push(apply(template, preview, mutation.clone())?);
         }
         template.validate()?;
+        if require_package {
+            ir::RevisionPackage::new(template)?;
+        }
         Ok::<(), EditError>(())
     })();
     inverses.reverse();
@@ -440,6 +575,50 @@ fn apply(
             Mutation::Replace(Box::new(previous))
         }
         Mutation::Sheet(preset) => Mutation::Sheet(std::mem::replace(&mut template.sheet, preset)),
+        Mutation::SchemaVersion(version) => {
+            Mutation::SchemaVersion(std::mem::replace(&mut template.schema_version, version))
+        }
+        Mutation::Presentation(form) => {
+            Mutation::Presentation(std::mem::replace(&mut template.operator_form, form))
+        }
+        Mutation::Order(order) => Mutation::Order(layers::apply_order(template, order)),
+        Mutation::Groups(groups) => {
+            Mutation::Groups(std::mem::replace(&mut template.groups, groups))
+        }
+        Mutation::LockedLayers(locks) => {
+            Mutation::LockedLayers(std::mem::replace(&mut template.locked_layers, locks))
+        }
+        Mutation::Turn {
+            id,
+            origin,
+            rotation,
+        } => {
+            let index = find(template, &id)?;
+            let element = &mut template.elements[index];
+            let previous = Point {
+                x: std::mem::replace(&mut element.bounds.x, origin.x),
+                y: std::mem::replace(&mut element.bounds.y, origin.y),
+            };
+            Mutation::Turn {
+                id,
+                origin: previous,
+                rotation: std::mem::replace(&mut element.rotation, rotation),
+            }
+        }
+        Mutation::Stock { stock, profile } => Mutation::Stock {
+            stock: std::mem::replace(&mut template.stock, stock),
+            profile: std::mem::replace(&mut template.stock_profile, profile),
+        },
+        Mutation::Font { digest, asset } => {
+            let previous = match asset {
+                Some(asset) => template.fonts.insert(digest.clone(), asset),
+                None => template.fonts.remove(&digest),
+            };
+            Mutation::Font {
+                digest,
+                asset: previous,
+            }
+        }
         Mutation::Variable {
             name,
             definition,

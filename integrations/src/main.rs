@@ -8,26 +8,36 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, Mapping, ProductionInput, ReadCommand, fetch_csv_snapshot, fetch_sftp_snapshot,
-    retain_file_snapshot, submit_csv, submit_json, submit_json_lines, submit_odbc, submit_oledb,
-    submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
+    Client, JetStreamInput, Mapping, Outcome, ProductionInput, ReadCommand, SoapResponse,
+    SoapVersion, Workflow, fetch_csv_snapshot, fetch_sftp_snapshot, fetch_soap_snapshot,
+    retain_file_snapshot, submit_csv, submit_jetstream_one, submit_json, submit_json_event,
+    submit_json_lines, submit_odbc, submit_oledb, submit_soap_xml, submit_sqlite, submit_tsv,
+    submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
 #[command(about = "Submit production input through Vellum's jobs API")]
 struct Options {
     #[arg(long, env = "VELLUM_URL", hide_env_values = true)]
-    url: String,
+    url: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Retain or reopen the exact input and emit typed proof data without contacting the service
+    PrepareWorkflow(RetainedWorkflow),
+    #[command(flatten)]
+    Jobs(JobsCommand),
+}
+
+#[derive(Subcommand)]
+enum JobsCommand {
     /// Map a complete CSV file and emit one JSON report per source row
     SubmitCsv {
         #[arg(long)]
@@ -65,6 +75,25 @@ enum Command {
         #[arg(long)]
         mapping: PathBuf,
         input: PathBuf,
+    },
+    /// Submit one complete JSON event, including a previously retained delivery
+    SubmitEvent {
+        #[arg(long)]
+        mapping: PathBuf,
+        input: PathBuf,
+    },
+    /// Handle one delivery from an existing durable JetStream consumer
+    SubmitJetstream {
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long, env = "VELLUM_EVENT_BROKER", hide_env_values = true)]
+        broker: String,
+        #[arg(long)]
+        stream: String,
+        #[arg(long)]
+        consumer: String,
+        #[arg(long)]
+        archive: PathBuf,
     },
     /// Submit a read-only SQLite query, binding source keys as text
     SubmitSqlite {
@@ -132,12 +161,85 @@ enum Command {
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
     },
+    /// Request a SOAP export, retain the envelope and submit its records
+    SubmitSoap {
+        #[command(flatten)]
+        response: SoapOptions,
+        #[arg(long)]
+        action: String,
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
+        source: String,
+    },
+    /// Submit a retained SOAP response without repeating the export request
+    SubmitSoapSnapshot {
+        #[command(flatten)]
+        response: SoapOptions,
+        snapshot: PathBuf,
+    },
+    /// Process one work-order release from a dedicated MES MQTT session
+    #[command(name = "submit-mes-mqtt")]
+    SubmitMesMqtt {
+        #[arg(long, env = "VELLUM_MQTT_BROKER", hide_env_values = true)]
+        broker: String,
+        #[arg(long)]
+        client_id: String,
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        ca: Option<PathBuf>,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        mapping: PathBuf,
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=30))]
+        wait_seconds: u64,
+    },
+    /// Replay a retained manufacturing event without contacting its broker
+    ReplayMesEvent {
+        #[arg(long)]
+        report: PathBuf,
+        archive: PathBuf,
+    },
+    /// Admit a routed workflow and durably report each outcome in order
+    SubmitWorkflow {
+        #[command(flatten)]
+        workflow: RetainedWorkflow,
+        #[arg(long)]
+        reports: PathBuf,
+    },
     /// Get an admitted job's state from the service
     Status {
         #[arg(long)]
         tenant: Uuid,
         job_id: Uuid,
     },
+}
+
+#[derive(Args)]
+struct RetainedWorkflow {
+    /// Publish the producer input at this fresh snapshot path
+    #[arg(long, required_unless_present = "retained")]
+    snapshot: Option<PathBuf>,
+    /// Treat the input path as the already-retained workflow
+    #[arg(long, conflicts_with = "snapshot")]
+    retained: bool,
+    input: PathBuf,
+}
+
+impl RetainedWorkflow {
+    fn read(&self) -> Result<Workflow, Box<dyn Error>> {
+        let file = match &self.snapshot {
+            Some(path) => retain_file_snapshot(&self.input, path)?,
+            None => File::open(&self.input)?,
+        };
+        Ok(Workflow::from_reader(file)?)
+    }
 }
 
 #[derive(clap::Args)]
@@ -160,6 +262,44 @@ impl Lookup {
     }
 }
 
+#[derive(Args)]
+struct SoapOptions {
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long, default_value = "1.2", value_parser = parse_soap_version)]
+    soap_version: SoapVersion,
+    #[arg(long)]
+    response_namespace: String,
+    #[arg(long)]
+    response_element: String,
+}
+
+impl SoapOptions {
+    fn profile(&self) -> SoapResponse<'_> {
+        SoapResponse {
+            version: self.soap_version,
+            namespace: &self.response_namespace,
+            element: &self.response_element,
+        }
+    }
+}
+
+fn parse_soap_version(value: &str) -> Result<SoapVersion, &'static str> {
+    match value {
+        "1.1" => Ok(SoapVersion::V11),
+        "1.2" => Ok(SoapVersion::V12),
+        _ => Err("expected SOAP version 1.1 or 1.2"),
+    }
+}
+
+fn source_token() -> Result<Option<String>, env::VarError> {
+    match env::var("VELLUM_SOURCE_TOKEN") {
+        Ok(token) => Ok(Some(token)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *output, value)?;
     output.write_all(b"\n")?;
@@ -167,24 +307,38 @@ fn write_json_line(output: &mut impl Write, value: &impl Serialize) -> io::Resul
 }
 
 fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
+    match options.command {
+        Command::PrepareWorkflow(input) => {
+            let workflow = input.read()?;
+            let mut output = io::stdout().lock();
+            Ok(item_exit(
+                workflow.proof(|item| write_json_line(&mut output, &item))?,
+            ))
+        }
+        Command::Jobs(command) => run_jobs(options.url.as_deref(), command),
+    }
+}
+
+fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn Error>> {
+    let url = url.ok_or("set --url or VELLUM_URL for a jobs operation")?;
     let token = env::var("VELLUM_TOKEN").map_err(|_| "VELLUM_TOKEN must contain a bearer token")?;
-    let client = Client::new(&options.url, &token)?;
+    let client = Client::new(url, &token)?;
     let mut output = io::stdout().lock();
     let report = |report| write_json_line(&mut output, &report);
-    let admitted = match options.command {
-        Command::SubmitCsv { mapping, input } => {
+    let admitted = match command {
+        JobsCommand::SubmitCsv { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_csv(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitTsv { mapping, input } => {
+        JobsCommand::SubmitTsv { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_tsv(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitXml { mapping, input } => {
+        JobsCommand::SubmitXml { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xml(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitXlsx {
+        JobsCommand::SubmitXlsx {
             mapping,
             sheet,
             input,
@@ -192,15 +346,51 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_xlsx(&client, &mapping, open_input(&input)?, &sheet, report)?
         }
-        Command::SubmitJson { mapping, input } => {
+        JobsCommand::SubmitJson { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitJsonLines { mapping, input } => {
+        JobsCommand::SubmitJsonLines { mapping, input } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             submit_json_lines(&client, &mapping, open_input(&input)?, report)?
         }
-        Command::SubmitSqlite {
+        JobsCommand::SubmitEvent { mapping, input } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            submit_json_event(&client, &mapping, open_input(&input)?, report)?
+        }
+        JobsCommand::SubmitJetstream {
+            mapping,
+            broker,
+            stream,
+            consumer,
+            archive,
+        } => {
+            let mapping = Mapping::from_reader(File::open(mapping)?)?;
+            let token = env::var("VELLUM_EVENT_TOKEN")
+                .map_err(|_| "VELLUM_EVENT_TOKEN must contain a broker token")?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let result = runtime
+                .block_on(submit_jetstream_one(
+                    client,
+                    mapping,
+                    JetStreamInput {
+                        broker: &broker,
+                        token: &token,
+                        stream: &stream,
+                        consumer: &consumer,
+                        archive: &archive,
+                    },
+                ))
+                .map_err(|error| -> Box<dyn Error> { error })?;
+            let Some(event) = result else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            write_json_line(&mut output, &event)?;
+            matches!(event.item.outcome, Outcome::Submitted { .. })
+        }
+        JobsCommand::SubmitSqlite {
             mapping,
             query,
             parameters,
@@ -222,11 +412,11 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             }
             submit_sqlite(&client, &mapping, &database, &sql, &values, report)?
         }
-        Command::SubmitOdbc { lookup, dsn } => {
+        JobsCommand::SubmitOdbc { lookup, dsn } => {
             let (mapping, command) = lookup.read()?;
             submit_odbc(&client, &mapping, &dsn, &command, report)?
         }
-        Command::SubmitOledb {
+        JobsCommand::SubmitOledb {
             lookup,
             server,
             catalog,
@@ -234,34 +424,29 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let (mapping, command) = lookup.read()?;
             submit_oledb(&client, &mapping, &server, &catalog, &command, report)?
         }
-        Command::SubmitHttp {
+        JobsCommand::SubmitHttp {
             mapping,
             snapshot,
             source,
         } => {
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
-            let source_token = match env::var("VELLUM_SOURCE_TOKEN") {
-                Ok(token) => Some(token),
-                Err(env::VarError::NotPresent) => None,
-                Err(error) => return Err(error.into()),
-            };
-            let input = fetch_csv_snapshot(&source, source_token.as_deref(), &snapshot)?;
+            let input = fetch_csv_snapshot(&source, source_token()?.as_deref(), &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        Command::SubmitProduction { manifest } => {
+        JobsCommand::SubmitProduction { manifest } => {
             let input = ProductionInput::from_reader(open_input(&manifest)?)?;
             let key = input.idempotency_key()?;
             let receipt = client.submit_production(input.tenant_id, key, &input.job)?;
             write_json_line(&mut output, &receipt)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Instances { tenant, job_id } => {
+        JobsCommand::Instances { tenant, job_id } => {
             for instance in client.instances(tenant, job_id)? {
                 write_json_line(&mut output, &instance)?;
             }
             return Ok(ExitCode::SUCCESS);
         }
-        Command::SubmitFile {
+        JobsCommand::SubmitFile {
             mapping,
             snapshot,
             source,
@@ -270,7 +455,7 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let input = retain_file_snapshot(&source, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        Command::SubmitSftp {
+        JobsCommand::SubmitSftp {
             mapping,
             snapshot,
             user,
@@ -282,16 +467,99 @@ fn run(options: Options) -> Result<ExitCode, Box<dyn Error>> {
             let input = fetch_sftp_snapshot(&source, &user, &key, &host_sha256, &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
         }
-        Command::Status { tenant, job_id } => {
+        JobsCommand::SubmitSoap {
+            response,
+            action,
+            request,
+            snapshot,
+            source,
+        } => {
+            let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
+            let input = fetch_soap_snapshot(
+                &source,
+                source_token()?.as_deref(),
+                response.soap_version,
+                &action,
+                File::open(request)?,
+                &snapshot,
+            )?;
+            submit_soap_xml(&client, &mapping, input, response.profile(), report)?
+        }
+        JobsCommand::SubmitSoapSnapshot { response, snapshot } => {
+            let mapping = Mapping::from_reader(File::open(&response.mapping)?)?;
+            submit_soap_xml(
+                &client,
+                &mapping,
+                File::open(snapshot)?,
+                response.profile(),
+                report,
+            )?
+        }
+        JobsCommand::SubmitMesMqtt {
+            broker,
+            client_id,
+            topic,
+            ca,
+            user,
+            mapping,
+            archive,
+            wait_seconds,
+        } => {
+            let password = user
+                .as_ref()
+                .map(|_| env::var("VELLUM_MQTT_PASSWORD"))
+                .transpose()?;
+            let report = vellum_integrations::submit_mes_mqtt(
+                &client,
+                vellum_integrations::MesMqtt {
+                    broker: &broker,
+                    client_id: &client_id,
+                    topic: &topic,
+                    ca: ca.as_deref(),
+                    credentials: user.as_deref().zip(password.as_deref()),
+                    mapping: &mapping,
+                    archive: &archive,
+                    wait: std::time::Duration::from_secs(wait_seconds),
+                },
+            )?;
+            let Some(report) = report else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            write_json_line(&mut output, &report)?;
+            matches!(
+                report.item.outcome,
+                vellum_integrations::Outcome::Submitted { .. }
+            )
+        }
+        JobsCommand::ReplayMesEvent { report, archive } => {
+            let receipt = vellum_integrations::replay_mes_event(&client, &archive, &report)?;
+            write_json_line(&mut output, &receipt)?;
+            matches!(
+                receipt.item.outcome,
+                vellum_integrations::Outcome::Submitted { .. }
+            )
+        }
+        JobsCommand::SubmitWorkflow { workflow, reports } => {
+            let (admitted, mut receipts) =
+                workflow.read()?.submit_to_receipts(&client, &reports)?;
+            io::copy(&mut receipts, &mut output)?;
+            output.flush()?;
+            admitted
+        }
+        JobsCommand::Status { tenant, job_id } => {
             write_json_line(&mut output, &client.status(tenant, job_id)?)?;
             return Ok(ExitCode::SUCCESS);
         }
     };
-    Ok(if admitted {
+    Ok(item_exit(admitted))
+}
+
+fn item_exit(all_succeeded: bool) -> ExitCode {
+    if all_succeeded {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
-    })
+    }
 }
 
 fn open_input(path: &Path) -> io::Result<Box<dyn Read>> {

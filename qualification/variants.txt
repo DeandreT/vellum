@@ -1,0 +1,41 @@
+# Required variant families per matrix row. Each space-separated token expands
+# independently; multiply slash-separated axes at ":" (cartesian product).
+BASE-L linux:cli/desktop/rollback
+BASE-B chromium/firefox
+11-WPKG windows:msvc-zip
+11-WCLI windows:installed-cli
+11-WUI windows:installed-desktop
+11-WUP windows:install/upgrade/rollback/interrupted
+11-LB linux:cli/desktop/rollback chromium/firefox
+12-BLANK windows/linux/chromium/firefox
+12-GEOM windows/linux/chromium/firefox
+12-STOCK windows/linux/chromium/firefox:roll/continuous/black-mark/fanfold/preprinted/irregular/multi-up/partial-sheet
+12-REUSE windows/linux/chromium/firefox
+12-DATA windows/linux/chromium/firefox
+12-MIG windows/linux:cli windows/linux/chromium/firefox:editable/artwork/print-stream
+12-COUNTER windows/linux:cli connected:operator
+13-FORM windows/linux:restricted-desktop/kiosk connected:browser/mobile/supplier windows/linux/chromium/firefox:studio-form-author
+13-SERIAL service:headless/operator
+13-JOB connected service windows/linux:capture-agent
+13-LOCAL floci-0.18.0-postgresql
+13-AZURE azure:single-region azure:windows-agent/linux-agent
+14-ROUTES windows:installed/shared/usb:raw/driver linux:cups/ipp/ipps/usb:raw/driver windows/linux:tcp connected:trusted-agent
+14-LANG hardware:zpl/epl/tspl/cpcl/raster
+14-SYMBOL windows-cli/linux-cli/windows/linux/chromium/firefox/hardware:gs1-128/sscc/datamatrix/digital-link/linear/databar/composite/pdf417/industry/postal
+14-MEDIA hardware:logistics/retail/lab-item/manufacturing-asset/postal/sheet/multi-up/203dpi/300dpi/600dpi/direct/transfer/roll/sensors/cut/peel/rewind/windows-usb/linux-network
+14-RFID hardware:rfid
+14-UNKNOWN windows-usb/linux-network:agent/physical
+15-FILES windows-cli/linux-cli/windows/linux/chromium/firefox/service:csv/tsv/xlsx/json/xml
+15-DB service/windows/linux:sql/odbc:erp/wms/mes windows:oledb-msoledbsql19:erp/wms/mes windows/linux:psqlodbc:erp/wms/mes
+15-INPUT rest sdk cli headless scheduled file sftp database http soap queue event industrial
+15-WMSCSV windows/linux:local-wms
+15-BATCH service:mixed-consumers windows/linux:concurrent-agent
+15-OFFLINE windows/linux:two-sites:operator/scheduled
+16-LIFECYCLE connected/service:roles/site-boundary
+16-IDENTITY azure:entra/provisioned/unattended/managed/site-mtls/windows-agent/linux-agent
+16-FLEET azure:windows-agent/linux-agent:current/older
+16-RESTORE azure:postgresql/blob/windows-journal/linux-journal/worker
+16-OPS azure:service/windows-agent/linux-agent physical-site
+20-STATE windows/linux/chromium/firefox/connected/service/windows-agent/linux-agent:install/upgrade/interrupted/rollback
+20-SUPPLY windows linux web service-oci operations-oci
+20-SCOPE frozen-matrix

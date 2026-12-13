@@ -1,0 +1,15 @@
+{
+  "translations": {
+    "type": "lookup_table",
+    "value": {
+      "key": "language",
+      "columns": { "language": "text", "heading": "text" },
+      "rows": [
+        { "language": { "type": "text", "value": "en" }, "heading": { "type": "text", "value": "Café" } },
+        { "language": { "type": "text", "value": "zh" }, "heading": { "type": "text", "value": "箱" } },
+        { "language": { "type": "text", "value": "ar" }, "heading": { "type": "text", "value": "رقم" } },
+        { "language": { "type": "text", "value": "long" }, "heading": { "type": "text", "value": "Café Café Café Café Café Café Café Café" } }
+      ]
+    }
+  }
+}

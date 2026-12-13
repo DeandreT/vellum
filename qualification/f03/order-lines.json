@@ -1,0 +1,30 @@
+{
+  "order_lines": {
+    "type": "lookup_table",
+    "value": {
+      "key": "order_id",
+      "columns": {
+        "order_id": "text",
+        "description": "text",
+        "print_on_label": "boolean"
+      },
+      "rows": [
+        {
+          "order_id": { "type": "text", "value": "000042" },
+          "description": { "type": "text", "value": "A12 — Café" },
+          "print_on_label": { "type": "boolean", "value": true }
+        },
+        {
+          "order_id": { "type": "text", "value": "000107" },
+          "description": { "type": "text", "value": "箱 0042" },
+          "print_on_label": { "type": "boolean", "value": true }
+        },
+        {
+          "order_id": { "type": "text", "value": "000213" },
+          "description": { "type": "text", "value": "رقم 0042 — A12" },
+          "print_on_label": { "type": "boolean", "value": false }
+        }
+      ]
+    }
+  }
+}

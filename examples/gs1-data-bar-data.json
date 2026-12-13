@@ -1,0 +1,5 @@
+{
+  "gtin": { "type": "text", "value": "00012345600012" },
+  "lot": { "type": "text", "value": "L0042" },
+  "serial": { "type": "text", "value": "000042" }
+}

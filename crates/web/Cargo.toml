@@ -9,6 +9,9 @@ license.workspace = true
 editor.workspace = true
 formats.workspace = true
 ir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1", features = ["serde"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.106"
@@ -16,9 +19,10 @@ leptos = { version = "=0.8.20", features = ["csr"] }
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "=0.3.106", features = [
-    "Blob", "BlobPropertyBag", "Clipboard", "DomRect", "Element", "File", "FileList",
-    "History", "HtmlAnchorElement", "HtmlInputElement", "Location", "Navigator",
-    "PointerEvent", "Url", "UrlSearchParams", "Window",
+    "Blob", "BlobPropertyBag", "Clipboard", "Crypto", "DomRect", "Element", "File", "FileList",
+    "Headers", "History", "HtmlAnchorElement", "HtmlInputElement", "Location", "Navigator",
+    "PointerEvent", "Request", "RequestCache", "RequestInit", "RequestRedirect", "Response",
+    "Storage", "Url", "UrlSearchParams", "Window",
 ] }
 
 [lints]

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "name": "F04 bound carton authoring",
+  "stock": { "width": 101.6, "height": 76.2 },
+  "variables": {
+    "carton": { "kind": "text", "default": { "type": "text", "value": "CARTON-0042" } },
+    "erp_items": { "kind": "lookup_table" },
+    "wms_cartons": { "kind": "lookup_table" },
+    "mes_orders": { "kind": "lookup_table" }
+  },
+  "elements": [
+    { "id": "item", "bounds": { "x": 6, "y": 5, "width": 90, "height": 6 },
+      "content": { "kind": "field", "style": { "size": 4 }, "value": { "kind": "lookup", "value": {
+        "table": "wms_cartons", "key": { "kind": "field", "value": "carton" },
+        "column": "item_id", "column_type": "text"
+      } } } },
+    { "id": "title", "bounds": { "x": 6, "y": 14, "width": 90, "height": 6 },
+      "content": { "kind": "field", "style": { "size": 4 }, "value": { "kind": "lookup", "value": {
+        "table": "erp_items", "key": { "kind": "lookup", "value": {
+          "table": "wms_cartons", "key": { "kind": "field", "value": "carton" },
+          "column": "item_id", "column_type": "text"
+        } }, "column": "title", "column_type": "text"
+      } } } },
+    { "id": "weight", "bounds": { "x": 6, "y": 23, "width": 90, "height": 6 },
+      "content": { "kind": "field", "style": { "size": 4 }, "value": { "kind": "concat", "value": [
+        { "kind": "arithmetic", "value": { "op": "multiply",
+          "left": { "kind": "lookup", "value": {
+            "table": "erp_items", "key": { "kind": "lookup", "value": {
+              "table": "wms_cartons", "key": { "kind": "field", "value": "carton" },
+              "column": "item_id", "column_type": "text"
+            } }, "column": "weight_grams", "column_type": "integer"
+          } },
+          "right": { "kind": "format", "value": {
+            "input": { "kind": "lookup", "value": {
+              "table": "wms_cartons", "key": { "kind": "field", "value": "carton" },
+              "column": "qty", "column_type": "integer"
+            } },
+            "filters": [{ "kind": "integer_range", "min": 1, "max": 10 }]
+          } }
+        } },
+        { "kind": "literal", "value": " g" }
+      ] } } },
+    { "id": "order", "bounds": { "x": 6, "y": 32, "width": 90, "height": 6 },
+      "content": { "kind": "field", "style": { "size": 4 }, "value": { "kind": "lookup", "value": {
+        "table": "mes_orders", "key": { "kind": "field", "value": "carton" },
+        "column": "order_id", "column_type": "text"
+      } } } },
+    { "id": "due", "bounds": { "x": 6, "y": 41, "width": 90, "height": 6 },
+      "content": { "kind": "field", "style": { "size": 4 }, "value": { "kind": "format", "value": {
+        "input": { "kind": "lookup", "value": {
+          "table": "mes_orders", "key": { "kind": "field", "value": "carton" },
+          "column": "due", "column_type": "date"
+        } },
+        "filters": [{ "kind": "date_mask", "mask": "YYYY-MM-DD" }]
+      } } } },
+    { "id": "case-code", "bounds": { "x": 6, "y": 50, "width": 89.6, "height": 21 },
+      "content": { "kind": "barcode", "style": { "symbology": "gs1128", "module": 0.5 },
+        "value": { "kind": "gs1", "value": [
+          { "ai": "00", "input": { "kind": "lookup", "value": {
+            "table": "wms_cartons", "key": { "kind": "field", "value": "carton" },
+            "column": "sscc", "column_type": "text"
+          } } }
+        ] }
+      } }
+  ]
+}

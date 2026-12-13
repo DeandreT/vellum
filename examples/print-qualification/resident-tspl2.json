@@ -1,0 +1,11 @@
+{
+  "format": "tspl",
+  "dpi": 203,
+  "output": {
+    "mode": "resident_recall",
+    "dialect": "tspl2_basic",
+    "form": "DOCK1.BAS",
+    "field_widths": {"dock": 6, "shift": 2},
+    "graphics": {"mark": "MARK1.BMP"}
+  }
+}

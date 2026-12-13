@@ -1,9 +1,11 @@
 //! Label imports and deterministic rendering targets.
 
+mod batch;
 mod ingest;
 mod migration;
 mod pdf;
 mod raster;
+mod rows;
 mod scene;
 mod sheet;
 mod svg;
@@ -17,11 +19,14 @@ use ir::{Dpi, Record, Sha256Digest, Template};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use migration::{FontMap, FontTarget, MigrationOrigin, MigrationReport, StockMapping};
+pub use batch::{BatchPages, compile_batch_pdf};
+pub use migration::{
+    FontMap, FontTarget, ImportMappings, MigrationOrigin, MigrationReport, StockMapping,
+};
 pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{
-    Provisioning, ResidentFont, ResidentInventory, ThermalOutput, ThermalProfile, ZplFinishing,
-    ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
+    LineResident, Provisioning, ResidentDialect, ResidentFont, ResidentInventory, ThermalOutput,
+    ThermalProfile, ZplFinishing, ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -359,4 +364,4 @@ pub fn compile(
     })
 }
 
-pub use typography::validate_font;
+pub use typography::{span_boundaries, validate_font, validate_span_boundaries};

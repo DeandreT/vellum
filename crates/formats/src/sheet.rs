@@ -4,8 +4,6 @@ use ir::{Record, Sha256Digest, SheetCell, SheetPreset, Template};
 
 use crate::{Compiled, FormatError, OutputFormat, pdf, scene::Scene};
 
-const MAX_SHEET_RECORDS: usize = 4096;
-
 /// The starting slot and previously used slots on the first sheet of one export.
 /// Following sheets always begin at the first slot and use the whole grid.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,7 +19,7 @@ pub fn compile_sheet_pdf(
     records: &[Record],
     selection: &SheetSelection,
 ) -> Result<Compiled, FormatError> {
-    compile(template, records, selection, pdf::Pdf::for_sheet())
+    compile(template, records, selection, pdf::Pdf::for_batch())
 }
 
 fn compile<'a>(
@@ -37,10 +35,13 @@ fn compile<'a>(
     if records.is_empty() {
         return Err(FormatError::render("sheet", "include at least one record"));
     }
-    if records.len() > MAX_SHEET_RECORDS {
+    if records.len() > pdf::MAX_BATCH_RECORDS {
         return Err(FormatError::render(
             "sheet",
-            format!("export no more than {MAX_SHEET_RECORDS} records at a time"),
+            format!(
+                "export no more than {} records at a time",
+                pdf::MAX_BATCH_RECORDS
+            ),
         ));
     }
     let open_cells = first_sheet(sheet, selection)?;
@@ -210,11 +211,10 @@ mod tests {
             if number == 1 {
                 first_page.extend_from_slice(&images[..4]);
             }
-            assert!(
-                images
-                    .chunks_exact(4)
-                    .all(|cell| cell == first_page.as_slice())
-            );
+            let (cells, _) = images.as_chunks::<4>();
+            for cell in cells {
+                assert_eq!(cell.as_slice(), first_page.as_slice());
+            }
         }
         assert_eq!(first_page[0], first_page[1]);
         assert_ne!(first_page[1], first_page[2]);
@@ -253,7 +253,7 @@ mod tests {
                 &template,
                 &records,
                 &selection,
-                pdf::Pdf::bounded_sheet(work, output),
+                pdf::Pdf::bounded_batch(work, output),
             ) else {
                 panic!("sheet export must refuse its exhausted budget");
             };
@@ -262,6 +262,117 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn sheet_charges_row_cells_and_checks_the_registered_row_region() {
+        let mut label = Template::from_json(include_bytes!(
+            "../../../qualification/f03/order-lines.vellum"
+        ))
+        .unwrap();
+        label.elements.retain(|element| element.id == "detail");
+        label.sheet = sheet_label().sheet;
+        let records = [serde_json::from_slice::<Record>(include_bytes!(
+            "../../../qualification/f03/order-lines.json"
+        ))
+        .unwrap()];
+        let selection = SheetSelection::default();
+        let mut shifted = label.clone();
+        shifted.stock_profile = Some(ir::StockProfile {
+            offset: Point {
+                x: mm(1.0),
+                y: Length::ZERO,
+            },
+            ..Default::default()
+        });
+        label.elements[0].bounds.x = mm(9.0);
+        assert_eq!(
+            compile_sheet_pdf(&shifted, &records, &selection)
+                .unwrap()
+                .bytes,
+            compile_sheet_pdf(&label, &records, &selection)
+                .unwrap()
+                .bytes
+        );
+        // Isolate cell shaping from PDF writing, which also consumes work.
+        let pdf = pdf::Pdf::bounded_batch(4096, usize::MAX);
+        let Err(error) = Scene::from_validated(&shifted, &records[0], OutputFormat::Pdf, |bytes| {
+            pdf.charge(bytes)
+        }) else {
+            panic!("row outlines must consume the sheet work budget");
+        };
+        assert!(
+            error.to_string().contains("export fewer records"),
+            "{error}"
+        );
+        shifted.stock_profile.as_mut().unwrap().offset.x = mm(12.0);
+        let Err(error) = compile_sheet_pdf(&shifted, &records, &selection) else {
+            panic!("registered row region extends past the label edge");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("repeating row region crosses the stock edge"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rich_sheet_charges_underlined_glyphs_on_registered_stock() {
+        let mut template = sheet_label();
+        let font = EmbeddedFont::new(
+            "Latin".into(),
+            include_bytes!("../../../qualification/f03/fonts/VellumF03Latin.ttf").to_vec(),
+        )
+        .unwrap();
+        let digest = font.digest().clone();
+        template.fonts.insert(digest.clone(), font);
+        template.schema_version = ir::RICH_TEXT_SCHEMA_VERSION;
+        template.elements[0].content = Content::RichText {
+            spans: vec![ir::TextSpan {
+                text: "0042".into(),
+                font: None,
+                underline: true,
+            }],
+            style: TypographyStyle {
+                size: mm(3.0),
+                align: Default::default(),
+                direction: TextDirection::Auto,
+                overflow: TextOverflow::Error,
+                font: digest,
+                fallback: vec![],
+            },
+        };
+        template.stock_profile = Some(ir::StockProfile {
+            offset: Point {
+                x: mm(2.),
+                y: mm(1.),
+            },
+            ..Default::default()
+        });
+        let records = [Record::new()];
+        let selection = SheetSelection::default();
+        let registered = compile_sheet_pdf(&template, &records, &selection).unwrap();
+        template.elements[0].bounds = template.placed_bounds(template.elements[0].bounds).unwrap();
+        template.stock_profile = None;
+        assert_eq!(
+            registered.bytes,
+            compile_sheet_pdf(&template, &records, &selection)
+                .unwrap()
+                .bytes
+        );
+        let Err(error) = compile(
+            &template,
+            &records,
+            &selection,
+            pdf::Pdf::bounded_batch(4096, usize::MAX),
+        ) else {
+            panic!("rich glyph outlines must exhaust the low work budget");
+        };
+        assert!(
+            error.to_string().contains("export fewer records"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -317,7 +428,7 @@ mod tests {
             &reopened,
             &records,
             &selection,
-            pdf::Pdf::bounded_sheet(4 * 1024, usize::MAX),
+            pdf::Pdf::bounded_batch(4 * 1024, usize::MAX),
         ) else {
             panic!("shaped text must exhaust the low work budget without a PDF");
         };

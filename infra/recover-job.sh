@@ -30,9 +30,21 @@ esac
   $(az group show -n "$GROUP" --only-show-errors --query tags.recoveryOnly -o tsv) == true &&
   $(az containerapp list -g "$GROUP" --only-show-errors --query 'length(@)' -o tsv) == 0 ]] ||
   fail 'Explicit recovery is allowed only in an app-free, isolated restored foundation.'
-verify_artifact vellum-service "${IMAGE_DIGEST:-}"
 postgres_host=$(foundation_output postgresHost)
 [[ $postgres_host =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]] || fail 'Invalid restored database hostname.'
+if [[ $operation == recover-job ]]; then
+  jq -se --arg instance "$INSTANCE" --arg host "$postgres_host" \
+    --arg source "$RESTORE_SOURCE_EPOCH" --arg epoch "$CLOSED_EPOCH" \
+    --arg job "$JOB_ID" --arg digest "$PAYLOAD_DIGEST" --arg ref "$JOURNAL_REF" '
+    length == 1 and (.[0] |
+      .approved == true and .disposition == "reviewed_no_handoff_candidate" and
+      .instance == $instance and .restoredHost == $host and .sourceEpoch == $source and .closedEpoch == $epoch and
+      .job == $job and .payloadSha256 == $digest and .journalRef == $ref and
+      ($ref | test("^preflight/[a-f0-9]{64}$")))
+  ' <<< "${RECOVERY_JOB_APPROVAL:-null}" >/dev/null ||
+    fail 'Recovering a job requires matching independently reviewed restore preflight evidence.'
+fi
+verify_artifact vellum-service "${IMAGE_DIGEST:-}"
 
 tags=$(jq -cn --arg stage "$STAGE" --arg owner "$OWNER" --arg id "$INSTANCE" --arg expires "$EXPIRES" \
   '{project:"vellum", stage:$stage, owner:$owner, instanceId:$id, expiresOn:$expires}')

@@ -89,6 +89,7 @@ impl Builder {
         let id = format!("element-{}", self.template.elements.len() + 1);
         self.template.elements.push(Element {
             id,
+            show_when: None,
             name: String::new(),
             bounds,
             content,

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "name": "F08 resident dock card with graphic",
+  "stock": {"width": 25.4, "height": 25.4, "gap": 2.5},
+  "variables": {"dock": {"kind": "text"}, "shift": {"kind": "text"}},
+  "elements": [
+    {"id": "dock", "bounds": {"x": 2, "y": 3, "width": 20, "height": 4},
+     "content": {"kind": "field", "value": {"kind": "field", "value": "dock"}, "style": {"size": 2}}},
+    {"id": "shift", "bounds": {"x": 2, "y": 6, "width": 20, "height": 4},
+     "content": {"kind": "field", "value": {"kind": "field", "value": "shift"}, "style": {"size": 2}}},
+    {"id": "mark", "bounds": {"x": 2, "y": 12, "width": 1.001, "height": 0.2502},
+     "content": {"kind": "raster", "width": 8, "height": 2,
+                 "grayscale": [0,255,0,255,255,0,255,0, 255,0,255,0,0,255,0,255]}}
+  ]
+}

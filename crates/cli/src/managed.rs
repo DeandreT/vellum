@@ -132,27 +132,13 @@ fn submit(
         attempt_id,
     })?;
     let entry = journal.entry(job_id)?;
-    let outcome = match &journal.prepared {
-        Some(pair) => {
-            let capture = matches!(entry.destination, Destination::CaptureLedger);
-            let bytes = if capture {
-                compiled.bytes.as_slice()
-            } else {
-                &[]
-            };
-            let offset = journal.append_prepared(entry, bytes)?;
-            if capture {
-                Outcome::Submitted {
-                    evidence: Evidence::CaptureLedger {
-                        ledger_id: pair.id,
-                        offset,
-                    },
-                }
-            } else {
-                profile.destination.submit(entry, compiled, &job)
-            }
+    let outcome = if matches!(entry.destination, Destination::CaptureLedger) {
+        journal.capture_outcome(entry, &compiled.bytes)?
+    } else {
+        if journal.prepared.is_some() {
+            journal.append_prepared(entry, &[])?;
         }
-        None => profile.destination.submit(entry, compiled, &job),
+        profile.destination.submit(entry, compiled, &job)
     };
     journal.finish(job_id, outcome)
 }

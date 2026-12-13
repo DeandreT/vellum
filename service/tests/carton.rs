@@ -27,6 +27,14 @@ use vellum_service::{
     worker,
 };
 
+#[path = "carton/faults.rs"]
+mod faults;
+#[path = "carton/production.rs"]
+mod production;
+#[path = "carton/release.rs"]
+mod release;
+#[path = "carton/release_browser.rs"]
+mod release_browser;
 #[path = "carton/restore.rs"]
 mod restore;
 
@@ -375,15 +383,25 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     let agent = Uuid::new_v4();
     let other_agent = Uuid::new_v4();
     let peer = Uuid::new_v4();
+    let authors = release::Actors {
+        unassigned: Uuid::new_v4(),
+        author: Uuid::new_v4(),
+        reviewer: Uuid::new_v4(),
+        publisher: Uuid::new_v4(),
+    };
     let digest = |token: Uuid| {
         Sha256Digest::of(token.to_string().as_bytes())
             .as_str()
             .to_owned()
     };
-    let identities = json!({
+    let mut identities = json!({
         (digest(operator)): {"kind":"human","subject":"30000000-0000-4000-8000-000000000001"},
         (digest(other_operator)): {"kind":"human","subject":"30000000-0000-4000-8000-000000000002"},
         (digest(agent)): {"kind":"agent","tenant":TENANT,"site":SITE,"id":"40000000-0000-4000-8000-000000000001"},
+        (digest(authors.author)): {"kind":"human","subject":release::AUTHOR_ID},
+        (digest(authors.unassigned)): {"kind":"human","subject":release::UNASSIGNED_ID},
+        (digest(authors.reviewer)): {"kind":"human","subject":release::REVIEWER_ID},
+        (digest(authors.publisher)): {"kind":"human","subject":release::PUBLISHER_ID},
         (digest(other_agent)): {"kind":"agent","tenant":OTHER_TENANT,"site":OTHER_SITE,"id":"40000000-0000-4000-8000-000000000002"},
         (digest(peer)): {"kind":"agent","tenant":TENANT,"site":SITE,"id":"40000000-0000-4000-8000-000000000003"}
     });
@@ -855,8 +873,34 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         },
     )
     .await;
+    let browser = release_browser::Hook::configure(&mut identities);
+    let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
+    faults::verify(faults::Fixture {
+        app: &app,
+        db: &db,
+        storage: &storage,
+        worker_db: &worker_db,
+        worker_url: &worker_url,
+        operator,
+        other_agent,
+        jobs_path: &submit,
+        request: &request,
+    })
+    .await;
+    release::verify(
+        &app,
+        &db,
+        &api_url,
+        &worker_url,
+        other_operator,
+        &authors,
+        &template,
+    )
+    .await;
+    if let Some(browser) = browser {
+        browser.verify(&app, &db, &package).await;
+    }
     if let Some(hook) = env::var_os("VELLUM_FIXTURE_HOOK") {
-        let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
         let _worker = Process(
             Command::new(env!("CARGO_BIN_EXE_vellum-service"))
                 .arg("worker")
@@ -888,5 +932,18 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
                 .unwrap()
                 .success()
         );
+    }
+    if env::var_os("VELLUM_PRODUCTION_FIXTURE").is_some() {
+        production::verify(&production::Fixture {
+            db: &db,
+            worker_db: &worker_db,
+            storage: &storage,
+            api_url: api_url.as_str(),
+            identities: &identities,
+            operator,
+            agent,
+            other_operator,
+        })
+        .await;
     }
 }

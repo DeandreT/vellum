@@ -1,0 +1,10 @@
+{
+  "format": "cpcl",
+  "dpi": 203,
+  "output": {
+    "mode": "resident_recall",
+    "dialect": "cpcl_format_file",
+    "form": "DOCK1.FMT",
+    "field_widths": {"dock": 6, "shift": 2}
+  }
+}

@@ -72,7 +72,7 @@ button.primary:hover:not(:disabled) { background: #ffd796; border-color: #ffd796
 .author-tools .action-row { flex-wrap: wrap; margin-top: .35rem; }
 .add-field { display: grid; justify-items: stretch; gap: .45rem; margin-top: .55rem; }
 .add-field > button { justify-self: start; }
-.remove-layer { margin-top: .45rem; }
+.layer-actions { flex-wrap: wrap; margin-top: .45rem; }
 .search { margin-top: .62rem; }
 .layer-scroll { overflow: auto; padding: 0 .58rem .7rem; }
 .result-count { color: var(--muted); font: .66rem var(--mono); padding: .24rem .35rem .46rem; }
@@ -101,6 +101,7 @@ button.primary:hover:not(:disabled) { background: #ffd796; border-color: #ffd796
 .move-tool .label-svg, .move-tool .label-svg text { cursor: grab; }
 .selection-layer { pointer-events: none; overflow: visible; }
 .selection-bounds { fill: none; stroke: #2981d3; stroke-width: 1.2; stroke-dasharray: 4 3; }
+.stock-safe-bounds { fill: none; stroke: #b6712c; stroke-width: 1; stroke-dasharray: 5 4; }
 .alignment-guide { stroke: #d96315; stroke-width: 1; stroke-dasharray: 4 3; }
 .move-handle, .resize-handle { pointer-events: all; fill: #2c8cec; stroke: #fff; stroke-width: 1.2; }
 .move-handle { cursor: move; }

@@ -36,7 +36,7 @@ on:
       journal_reference:
         required: true
         type: string
-        description: Opaque approved evidence reference for this job's reconciled journals
+        description: Opaque journal reference; use the reviewed preflight reference for recover-job
 
 permissions: {}
 
@@ -63,6 +63,7 @@ jobs:
       INSTANCE: ${{ vars.VELLUM_INSTANCE }}
       DB_SECRET_VERSION: ${{ vars.VELLUM_RECOVERY_SECRET_VERSION }}
       RESTORE_SOURCE_EPOCH: ${{ vars.VELLUM_RESTORE_SOURCE_EPOCH }}
+      RECOVERY_JOB_APPROVAL: ${{ vars.VELLUM_RECOVERY_JOB_APPROVAL }}
       STAGE: ${{ inputs.stage }}
       RECOVERY_OPERATION: ${{ inputs.operation }}
       IMAGE_DIGEST: ${{ inputs.image_digest }}

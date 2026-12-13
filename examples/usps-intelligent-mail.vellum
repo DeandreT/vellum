@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "name": "USPS Intelligent Mail software example — not for mailing",
+  "stock": { "width": 101.6, "height": 50.8 },
+  "variables": {
+    "tracking": { "kind": "text" },
+    "routing": { "kind": "text", "default": { "type": "text", "value": "" } }
+  },
+  "elements": [
+    {
+      "id": "intelligent-mail",
+      "bounds": { "x": 9.825, "y": 29.2888, "width": 86, "height": 11 },
+      "content": {
+        "kind": "barcode",
+        "value": { "kind": "concat", "value": [
+          { "kind": "field", "value": "tracking" },
+          { "kind": "literal", "value": "-" },
+          { "kind": "field", "value": "routing" }
+        ] },
+        "style": { "symbology": "usps_intelligent_mail", "module": 0.508, "human_readable": true }
+      }
+    }
+  ]
+}

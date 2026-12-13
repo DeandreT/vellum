@@ -64,10 +64,9 @@ pub(super) fn compile_with(
         let layout = matches!(item.resolved, Resolved::Barcode { .. })
             .then(|| item.barcode(Some(dpi)))
             .transpose()?;
-        let area = layout.as_ref().map_or_else(
-            || item.paint_bounds(),
-            |layout| layout.mask.on_page(item.element),
-        );
+        let area = layout
+            .as_ref()
+            .map_or_else(|| item.paint_bounds(), |layout| item.on_page(layout.mask));
         if layout.is_some() && painted.iter().any(|region| region.overlaps(area)) {
             fallback.push((&item.element.id, "Rendered as a printer graphic to clear earlier paint from barcode spaces and quiet zones."));
             continue;
@@ -150,8 +149,8 @@ pub(super) fn emit_native(
     let el = item.element;
     let dots = |v: f64| (v * dot_scale(dpi)).round() as i32;
     let (x, y, w, h) = (
-        el.bounds.x.dots(dpi),
-        el.bounds.y.dots(dpi),
+        item.bounds.x.dots(dpi),
+        item.bounds.y.dots(dpi),
         el.bounds.width.dots(dpi),
         el.bounds.height.dots(dpi),
     );
@@ -293,6 +292,11 @@ pub(super) fn emit_native(
                         | Symbology::DataMatrix
                         | Symbology::Gs1DataMatrix
                         | Symbology::Pdf417
+                        | Symbology::Gs1DataBarOmnidirectional
+                        | Symbology::Gs1DataBarLimited
+                        | Symbology::Gs1DataBarExpanded
+                        | Symbology::Gs1DataBarOmniCompositeA
+                        | Symbology::UspsIntelligentMail
                 )
             {
                 return Ok(None);
@@ -353,11 +357,11 @@ pub(super) fn emit_native(
                 let half = f64::from(stroke.dots(dpi).max(1)) / (2.0 * dot_scale(dpi));
                 let (left, top, right, bottom) = match (dx, dy) {
                     (_, 0) => {
-                        let y = dots(el.bounds.y.mm() - half);
+                        let y = dots(item.bounds.y.mm() - half);
                         (x + dx.min(0), y, x + (dx.max(0) - 1).max(dx.min(0)), y)
                     }
                     (0, _) => {
-                        let x = dots(el.bounds.x.mm() - half);
+                        let x = dots(item.bounds.x.mm() - half);
                         (x, y + dy.min(0), x, y + (dy.max(0) - 1).max(dy.min(0)))
                     }
                     _ => (x, y, x + dx, y + dy),

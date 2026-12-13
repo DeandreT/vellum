@@ -89,9 +89,21 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
         .ok_or_else(|| FormatError::render("stock", "raster allocation failed"))?;
     canvas.fill(Color::WHITE);
     let scale = dot_scale(dpi) as f32;
+    let mut marks = Vec::new();
     for item in &scene.items {
         let element = item.element;
         let transform = element_transform(item).post_scale(scale, scale);
+        for &underline in &item.thermal_underlines {
+            let mark = thermal_mark(item, underline, dpi, width, height)?;
+            let black = element.ink == Ink::Black;
+            Pen {
+                canvas: &mut canvas,
+                transform: Transform::identity(),
+                shade: if black { 0 } else { 255 },
+            }
+            .rect(mark, false);
+            marks.push((&element.id, mark, black));
+        }
         if element.reverse {
             let mut overlay = Pixmap::new(width, height)
                 .ok_or_else(|| FormatError::render(&element.id, "raster allocation failed"))?;
@@ -113,13 +125,28 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
             draw(&mut canvas, item, transform, dpi, &mut scene.diagnostics)?;
         }
     }
-    let gray = canvas
+    let gray: Vec<u8> = canvas
         .data()
         .as_chunks::<4>()
         .0
         .iter()
         .map(|pixel| pixel[0])
         .collect();
+    // Check the final composite at the same threshold as Canvas::packed.
+    for (id, mark, black) in marks {
+        for y in mark.y as usize..(mark.y + mark.h) as usize {
+            let start = y * width as usize + mark.x as usize;
+            if gray[start..start + mark.w as usize]
+                .iter()
+                .any(|&v| (v < 128) != black)
+            {
+                return Err(FormatError::render(
+                    id,
+                    "thermal underline is obscured by other artwork",
+                ));
+            }
+        }
+    }
     Ok(Canvas {
         width,
         height,
@@ -127,11 +154,77 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
     })
 }
 
+fn thermal_mark(
+    item: &Item<'_>,
+    mark: Rect,
+    dpi: Dpi,
+    width: u32,
+    height: u32,
+) -> Result<Rect, FormatError> {
+    let el = item.element;
+    let scale = dot_scale(dpi);
+    let fail = || {
+        FormatError::render(
+            &el.id,
+            format!(
+                "cannot preserve the underline at {} dpi; use a larger run, higher resolution or more space",
+                dpi.get()
+            ),
+        )
+    };
+    // At most double the requested stroke, with the centre moved by at most half a dot.
+    if el.reverse {
+        return Err(FormatError::render(
+            &el.id,
+            "thermal underlines require a non-reversed text layer",
+        ));
+    }
+    if mark.h * scale < 0.5 {
+        return Err(fail());
+    }
+    let vertical = matches!(
+        el.rotation,
+        ir::Rotation::Degree90 | ir::Rotation::Degree270
+    );
+    let page = item.on_page(mark);
+    let bounds = item.on_page(Rect {
+        x: 0.,
+        y: 0.,
+        w: item.bounds.width.mm(),
+        h: item.bounds.height.mm(),
+    });
+    let align = |start: f64, extent: f64, thickness: bool, low: f64, size: f64, limit: u32| {
+        let (origin, length) = if thickness {
+            let length = (extent * scale).round().max(1.);
+            (
+                ((start + extent / 2.) * scale - length / 2.).round(),
+                length,
+            )
+        } else {
+            // Keep the ends inside the run, including when it touches the box edge.
+            let origin = (start * scale).ceil();
+            (origin, ((start + extent) * scale).floor() - origin)
+        };
+        if length < 1.
+            || origin < 0.
+            || origin + length > f64::from(limit)
+            || origin < low * scale
+            || origin + length > (low + size) * scale
+        {
+            return Err(fail());
+        }
+        Ok((origin, length))
+    };
+    let (x, w) = align(page.x, page.w, vertical, bounds.x, bounds.w, width)?;
+    let (y, h) = align(page.y, page.h, !vertical, bounds.y, bounds.h, height)?;
+    Ok(Rect { x, y, w, h })
+}
+
 fn element_transform(item: &Item<'_>) -> Transform {
     let element = item.element;
     let angle = element.rotation.degrees() as f32;
     Transform::from_rotate(angle)
-        .post_translate(element.bounds.x.mm() as f32, element.bounds.y.mm() as f32)
+        .post_translate(item.bounds.x.mm() as f32, item.bounds.y.mm() as f32)
 }
 
 struct Pen<'a> {

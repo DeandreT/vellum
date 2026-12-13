@@ -1,28 +1,34 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
 mod package;
+mod rows;
 mod sheet;
 mod typography;
 mod units;
 mod values;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use package::{RevisionPackage, Sha256Digest, TemplatePackageManifest};
+pub use package::{
+    FormField, OperatorForm, RevisionPackage, Sha256Digest, TemplatePackageManifest,
+};
+pub use rows::{REPEATING_ROWS_SCHEMA_VERSION, RowColumn, RowsLayout};
 pub use sheet::{SheetCell, SheetPreset};
 pub use typography::{
-    EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TypographyStyle,
+    EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TextSpan, TypographyStyle,
 };
 pub use units::{Dpi, Length, Unit};
 pub use values::{
-    AiField, Expr, Filter, Record, Schema, Value, ValueType, Variable, days_in_month,
+    AiField, ArithmeticOp, DateMask, Expr, Filter, LookupTable, Record, Schema, TableError, Value,
+    ValueType, Variable, days_in_month,
 };
 
 pub const SCHEMA_VERSION: u16 = 1;
 pub const TYPOGRAPHY_SCHEMA_VERSION: u16 = 2;
+pub const RICH_TEXT_SCHEMA_VERSION: u16 = 4;
 pub const MAX_PIXELS: usize = 16_000_000;
 pub const MAX_RETAINED_PIXELS: usize = MAX_PIXELS;
 
@@ -36,6 +42,16 @@ pub enum Invalid {
     SchemaVersion(u16),
     #[error("embedded fonts and shaped text require template schema version 2")]
     TypographySchema,
+    #[error("invalid rich text in {element}: {reason}")]
+    RichText {
+        element: String,
+        reason: &'static str,
+    },
+    #[error("invalid repeating rows in {element}: {reason}")]
+    RepeatingRows {
+        element: String,
+        reason: &'static str,
+    },
     #[error("invalid embedded font: {0}")]
     Font(&'static str),
     #[error("invalid stock dimensions or margins")]
@@ -46,6 +62,14 @@ pub enum Invalid {
     ElementId(String),
     #[error("invalid geometry for element {0}")]
     Geometry(String),
+    #[error(
+        "invalid visibility for {0}: use a boolean field or boolean lookup on an ordinary layer"
+    )]
+    LayerCondition(String),
+    #[error("invalid group or group members: {0}")]
+    Group(String),
+    #[error("unknown locked layer: {0}")]
+    LockedLayer(String),
     #[error("template exceeds the total retained raster pixel limit")]
     RasterBudget,
     #[error("invalid variable declaration: {0}")]
@@ -54,6 +78,8 @@ pub enum Invalid {
     UnknownField { element: String, field: String },
     #[error("invalid or non-canonical revision package")]
     Revision,
+    #[error("invalid operator form: {0}")]
+    Form(&'static str),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -95,6 +121,41 @@ impl Stock {
             Orientation::Landscape => (self.height, self.width),
         }
     }
+
+    /// Safe rectangle in the oriented page's millimetres.
+    pub fn safe_frame(self) -> [f64; 4] {
+        let (width, height) = self.page_size();
+        let x = self.margins.left.mm();
+        let y = self.margins.top.mm();
+        [
+            x,
+            y,
+            width.mm() - x - self.margins.right.mm(),
+            height.mm() - y - self.margins.bottom.mm(),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StockFeed {
+    #[default]
+    Unspecified,
+    GapRoll,
+    ContinuousRoll,
+    BlackMarkRoll,
+    Fanfold,
+}
+
+/// Authoring information about the physical stock, independent of a printer's sensor configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StockProfile {
+    pub feed: StockFeed,
+    pub irregular: bool,
+    pub preprinted: bool,
+    pub origin: Point,
+    pub offset: Point,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +218,11 @@ pub enum Symbology {
     DataMatrix,
     Gs1DataMatrix,
     Pdf417,
+    Gs1DataBarOmnidirectional,
+    Gs1DataBarLimited,
+    Gs1DataBarExpanded,
+    Gs1DataBarOmniCompositeA,
+    UspsIntelligentMail,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +291,13 @@ pub enum Content {
     ShapedText {
         value: Expr,
         style: TypographyStyle,
+    },
+    RichText {
+        spans: Vec<TextSpan>,
+        style: TypographyStyle,
+    },
+    RepeatRows {
+        layout: RowsLayout,
     },
     Barcode {
         value: Expr,
@@ -297,7 +370,8 @@ impl Content {
         };
         match self {
             Self::Text { style, .. } | Self::Field { style, .. } => style.size > Length::ZERO,
-            Self::ShapedText { style, .. } => style.valid(),
+            Self::ShapedText { style, .. } | Self::RichText { style, .. } => style.valid(),
+            Self::RepeatRows { .. } => true,
             Self::Barcode { style, .. } => style.module > Length::ZERO,
             Self::Rectangle { style } | Self::Ellipse { style } => shape(style),
             Self::Line { end, stroke } => *end != Point::default() && *stroke > Length::ZERO,
@@ -329,7 +403,33 @@ pub struct Element {
     pub ink: Ink,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reverse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_when: Option<Expr>,
     pub content: Content,
+}
+
+// A layer has no current row. Lookup columns are checked against the external
+// table at render time, but the table and key types are known in the design.
+fn layer_condition(expr: &Expr, schema: &Schema) -> bool {
+    let kind = |name: &str| schema.get(name).map(|variable| variable.kind);
+    match expr {
+        Expr::Field(name) => kind(name) == Some(ValueType::Boolean),
+        Expr::Lookup {
+            table,
+            key,
+            column,
+            column_type: ValueType::Boolean,
+        } => {
+            kind(table) == Some(ValueType::LookupTable)
+                && !column.trim().is_empty()
+                && match key.as_ref() {
+                    Expr::Field(name) => kind(name) == Some(ValueType::Text),
+                    Expr::Literal(text) => !text.is_empty(),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -349,7 +449,18 @@ pub struct Template {
     pub sheet: Option<SheetPreset>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fonts: std::collections::BTreeMap<Sha256Digest, EmbeddedFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_form: Option<OperatorForm>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: LayerGroups,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub locked_layers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_profile: Option<StockProfile>,
 }
+
+/// Named, flat authoring groups. They do not affect element paint order.
+pub type LayerGroups = BTreeMap<String, BTreeSet<String>>;
 
 impl Template {
     pub fn new(name: impl Into<String>, stock: Stock) -> Self {
@@ -361,11 +472,42 @@ impl Template {
             elements: Vec::new(),
             sheet: None,
             fonts: Default::default(),
+            operator_form: None,
+            groups: LayerGroups::new(),
+            locked_layers: BTreeSet::new(),
+            stock_profile: None,
         }
     }
 
+    /// Translate editable artwork coordinates into the oriented stock's coordinates.
+    pub fn placed_bounds(&self, mut bounds: Bounds) -> Result<Bounds, Invalid> {
+        if let Some(profile) = self.stock_profile {
+            bounds.x = Length::new(
+                bounds.x.mm() + profile.origin.x.mm() + profile.offset.x.mm(),
+                Unit::Mm,
+            )?;
+            bounds.y = Length::new(
+                bounds.y.mm() + profile.origin.y.mm() + profile.offset.y.mm(),
+                Unit::Mm,
+            )?;
+        }
+        Ok(bounds)
+    }
+
     pub fn validate(&self) -> Result<(), Invalid> {
+        if !matches!(
+            self.schema_version,
+            SCHEMA_VERSION
+                | TYPOGRAPHY_SCHEMA_VERSION
+                | REPEATING_ROWS_SCHEMA_VERSION
+                | RICH_TEXT_SCHEMA_VERSION
+        ) {
+            return Err(Invalid::SchemaVersion(self.schema_version));
+        }
         self.validate_typography()?;
+        if let Some(form) = &self.operator_form {
+            form.validate(&self.variables)?;
+        }
         let (width, height) = self.stock.page_size();
         let Margins {
             top,
@@ -384,12 +526,19 @@ impl Template {
         if let Some(sheet) = self.sheet {
             sheet.validate(self.stock)?;
         }
+        if let Some(profile) = self.stock_profile
+            && (!(Length::ZERO..=width).contains(&profile.origin.x)
+                || !(Length::ZERO..=height).contains(&profile.origin.y))
+        {
+            return Err(Invalid::Stock);
+        }
         for (name, variable) in &self.variables {
             if name.trim().is_empty()
-                || variable
-                    .default
-                    .as_ref()
-                    .is_some_and(|v| v.kind() != variable.kind || !v.valid())
+                || variable.default.as_ref().is_some_and(|v| {
+                    variable.kind == ValueType::LookupTable
+                        || v.kind() != variable.kind
+                        || !v.valid()
+                })
             {
                 return Err(Invalid::Variable(name.clone()));
             }
@@ -406,13 +555,36 @@ impl Template {
             {
                 return Err(Invalid::Geometry(element.id.clone()));
             }
+            self.placed_bounds(element.bounds)
+                .map_err(|_| Invalid::Geometry(element.id.clone()))?;
             if let Content::Raster { grayscale, .. } = &element.content {
                 retained_pixels += grayscale.len();
                 if retained_pixels > MAX_RETAINED_PIXELS {
                     return Err(Invalid::RasterBudget);
                 }
             }
-            if let Some(expression) = element.content.expression() {
+            let rows = match &element.content {
+                Content::RichText { spans, .. } => {
+                    self.validate_spans(&element.id, spans)?;
+                    None
+                }
+                Content::RepeatRows { layout } => {
+                    layout.validate(self, element)?;
+                    Some(layout)
+                }
+                _ => None,
+            };
+            if let Some(condition) = &element.show_when
+                && (rows.is_some() || !layer_condition(condition, &self.variables))
+            {
+                return Err(Invalid::LayerCondition(element.id.clone()));
+            }
+            for expression in element
+                .content
+                .expression()
+                .into_iter()
+                .chain(rows.into_iter().flat_map(RowsLayout::expressions))
+            {
                 let mut unknown = None;
                 expression.visit_fields(&mut |field| {
                     if unknown.is_none() && !self.variables.contains_key(field) {
@@ -426,6 +598,20 @@ impl Template {
                     });
                 }
             }
+        }
+        let mut grouped = BTreeSet::new();
+        for (name, members) in &self.groups {
+            if name.trim().is_empty()
+                || members.len() < 2
+                || members
+                    .iter()
+                    .any(|id| !ids.contains(id) || !grouped.insert(id))
+            {
+                return Err(Invalid::Group(name.clone()));
+            }
+        }
+        if let Some(id) = self.locked_layers.iter().find(|id| !ids.contains(*id)) {
+            return Err(Invalid::LockedLayer(id.clone()));
         }
         Ok(())
     }

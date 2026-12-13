@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-output=${1:?Usage: package-licenses.sh OUTPUT_DIR TARGET CRATE...}
+output=${1:?Usage: package-licenses.sh OUTPUT_DIR TARGET CRATE_OR_MANIFEST...}
 target=${2:?Specify a Rust target triple}
 shift 2
 (( $# > 0 ))
@@ -16,9 +16,13 @@ output=$(realpath -m "$output")
 temp=$(mktemp -d)
 trap 'rm -r -- "$temp"' EXIT
 reports=()
-for crate in "$@"; do
-  report="$temp/$crate.json"
-  cargo-about generate --locked --fail --target "$target" --manifest-path "crates/$crate/Cargo.toml" \
+for crate_or_manifest in "$@"; do
+  case "$crate_or_manifest" in
+    */Cargo.toml) manifest=$crate_or_manifest ;;
+    *) manifest="crates/$crate_or_manifest/Cargo.toml" ;;
+  esac
+  report="$temp/${#reports[@]}.json"
+  cargo-about generate --locked --fail --target "$target" --manifest-path "$manifest" \
     --config scripts/release-licenses.toml --format json --output-file "$report"
   reports+=("$report")
 done
@@ -56,6 +60,11 @@ while IFS=$'\t' read -r crate version manifest; do
   case "$crate" in
     font8x8)
       cp -- "$source_dir/README.md" "$crate_dir/GLYPH-ATTRIBUTION.md"
+      ;;
+    libsqlite3-sys)
+      # The integration client links the bundled SQLite amalgamation.
+      awk '/^\*\*\*\*\*\*/ {exit} {print}' "$source_dir/sqlite3/sqlite3.h" > "$crate_dir/SQLITE-NOTICE.txt"
+      grep -Fq 'The author disclaims copyright' "$crate_dir/SQLITE-NOTICE.txt"
       ;;
     freetype-sys)
       # The binding can fall back to linking its bundled FreeType C library.

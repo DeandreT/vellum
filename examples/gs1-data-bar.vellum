@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "GS1 DataBar trade item",
+  "stock": { "width": 132, "height": 23 },
+  "variables": {
+    "gtin": { "kind": "text" },
+    "lot": { "kind": "text" },
+    "serial": { "kind": "text" }
+  },
+  "elements": [
+    {
+      "id": "trade-item",
+      "bounds": { "x": 2, "y": 2, "width": 128, "height": 19 },
+      "content": {
+        "kind": "barcode",
+        "value": { "kind": "gs1", "value": [
+          { "ai": "01", "input": { "kind": "field", "value": "gtin" } },
+          { "ai": "10", "input": { "kind": "field", "value": "lot" } },
+          { "ai": "17", "input": { "kind": "literal", "value": "271231" } },
+          { "ai": "21", "input": { "kind": "field", "value": "serial" } }
+        ] },
+        "style": { "symbology": "gs1_data_bar_expanded", "module": 0.38, "human_readable": true }
+      }
+    }
+  ]
+}

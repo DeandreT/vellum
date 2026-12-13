@@ -16,9 +16,43 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $versionPattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?\z'
 $requiredExecutables = 'vellum.exe', 'vellum-desktop.exe'
+$client = 'vellum-integrations.exe'
+$bridge = 'Vellum.OleDbBridge.exe'
+$knownExecutables = $requiredExecutables + $client + $bridge
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallRoot)
 $versions = Join-Path $root 'versions'
 $active = Join-Path $root 'active-version'
+
+function Assert-ExecutableSet([System.Collections.IDictionary] $Hashes) {
+    foreach ($exe in $requiredExecutables) {
+        if ($exe -cnotin $Hashes.Keys) { throw "Missing required executable: $exe." }
+    }
+    foreach ($exe in $Hashes.Keys) {
+        if ($exe -cnotin $knownExecutables) { throw "Unexpected executable: $exe." }
+    }
+    if ($bridge -cin $Hashes.Keys -and $client -cnotin $Hashes.Keys) {
+        throw 'The OLE DB bridge requires the integration client.'
+    }
+}
+
+function Assert-SlotFiles([string] $Directory, [System.Collections.IDictionary] $Hashes) {
+    Assert-ExecutableSet $Hashes
+    # Legacy core-only receipts cannot vouch for peers added after staging.
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Force) {
+        if ($file.Extension -ieq '.exe' -and $file.Name -cnotin $Hashes.Keys) {
+            throw "Unrecorded executable $($file.Name). Restage the verified ZIP in a fresh root."
+        }
+    }
+    foreach ($exe in $Hashes.Keys) {
+        $path = Join-Path $Directory $exe
+        $hash = $Hashes[$exe]
+        if ($hash -isnot [string] -or $hash -cnotmatch '\A[0-9a-f]{64}\z' -or
+            -not (Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash) {
+            throw "The staged Vellum slot has a missing or changed $exe."
+        }
+    }
+}
 
 function Get-CompletedSlot([string] $SlotVersion) {
     if ($SlotVersion -cnotmatch $versionPattern) { throw 'Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N.' }
@@ -35,15 +69,7 @@ function Get-CompletedSlot([string] $SlotVersion) {
     if ($receipt.version -cne $SlotVersion -or $receipt.executables -isnot [System.Collections.IDictionary]) {
         throw "Invalid verification receipt for Vellum $SlotVersion."
     }
-    foreach ($exe in $requiredExecutables) {
-        $path = Join-Path $slot $exe
-        $hash = $receipt.executables[$exe]
-        if ($hash -isnot [string] -or $hash -cnotmatch '\A[0-9a-f]{64}\z' -or
-            -not (Test-Path -LiteralPath $path -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash) {
-            throw "The staged Vellum $SlotVersion has a missing or changed $exe."
-        }
-    }
+    Assert-SlotFiles $slot $receipt.executables
     $slot
 }
 
@@ -127,7 +153,6 @@ try {
     }
 
     $payload = Join-Path $staging 'release'
-    Expand-Archive -LiteralPath $zip -DestinationPath $payload
     $receipt = @{
         version = $Version
         sourceRef = $sourceRef
@@ -135,13 +160,29 @@ try {
         archiveSha256 = $expectedHash
         executables = @{}
     }
-    foreach ($exe in $requiredExecutables) {
-        $path = Join-Path $payload $exe
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
-            throw "The verified Windows ZIP has a missing or empty $exe."
+    # Determine the expected root set from the verified archive, never from
+    # the extraction result (which may be incomplete).
+    $verified = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($entry in $verified.Entries) {
+            $exe = $entry.FullName
+            if ($exe -inotmatch '\A[^/\\]+\.exe\z') { continue }
+            if ($exe -cnotin $knownExecutables -or $entry.Length -eq 0 -or $receipt.executables.ContainsKey($exe)) {
+                throw "Unexpected, empty or duplicate Windows ZIP executable: $exe."
+            }
+            $stream = $entry.Open()
+            try {
+                $receipt.executables[$exe] = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+            }
         }
-        $receipt.executables[$exe] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    } finally {
+        $verified.Dispose()
     }
+    Assert-ExecutableSet $receipt.executables
+    Expand-Archive -LiteralPath $zip -DestinationPath $payload
+    Assert-SlotFiles $payload $receipt.executables
     [System.IO.File]::WriteAllText((Join-Path $payload '.complete'), ($receipt | ConvertTo-Json))
     [System.IO.Directory]::Move($payload, $destination)
 } finally {

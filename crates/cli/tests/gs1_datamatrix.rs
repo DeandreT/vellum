@@ -183,7 +183,7 @@ fn zpl_graphic_as_pgm(zpl: &str) -> Vec<u8> {
     assert_eq!(hex.len(), 2 * 90 * 224);
     let header = b"P5\n720 224\n255\n";
     let mut pgm = header.to_vec();
-    for hex_pair in hex.as_bytes().chunks_exact(2) {
+    for hex_pair in hex.as_bytes().as_chunks::<2>().0 {
         let packed = u8::from_str_radix(std::str::from_utf8(hex_pair).unwrap(), 16).unwrap();
         pgm.extend(
             (0..8)

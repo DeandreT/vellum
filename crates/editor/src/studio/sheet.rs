@@ -144,12 +144,16 @@ pub fn sheet_artifact(
     records: &[u8],
     selection: &SheetSelection,
 ) -> Result<Artifact, StudioError> {
-    if records.len() > 4 * 1024 * 1024 {
+    let records = parse_records("Sheet records", records)?;
+    Ok(formats::compile_sheet_pdf(template, &records, selection)?.into())
+}
+
+pub(super) fn parse_records(field: &str, bytes: &[u8]) -> Result<Vec<Record>, StudioError> {
+    if bytes.len() > 4 * 1024 * 1024 {
         return Err(StudioError::Input {
-            field: "Sheet records".into(),
+            field: field.into(),
             expected: "a JSON file of at most 4 MiB; split it into smaller batches",
         });
     }
-    let records: Vec<Record> = serde_json::from_slice(records)?;
-    Ok(formats::compile_sheet_pdf(template, &records, selection)?.into())
+    Ok(serde_json::from_slice(bytes)?)
 }

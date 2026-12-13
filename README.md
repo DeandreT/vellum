@@ -49,10 +49,33 @@ for the scope of Windows qualification.
 
 In either studio, choose **New label** and set its width and height in
 millimetres or inches. Use **Add layer** to insert text, a Code 128 barcode, a
-rectangle, or a line. Select a layer to edit its position and dimensions in
+rectangle, line, or path. Select a layer to edit its position and dimensions in
 millimetres. Drag the web preview's handles (or enable **Move**), drag the
 desktop elements directly, or use the arrow keys to nudge a selected layer.
 On desktop, press Enter to apply a property or DPI change.
+
+In the Inspector, enter a canvas guide position in millimetres and choose
+**Add X** (from the left) or **Add Y** (from the top). With **Snap** on, drag
+a selection edge or center within 0.8 mm of the guide. Turn **Snap** off to
+move freely while keeping the lines visible. Check the layer's **X (mm)** and
+**Y (mm)**, then use **Clear guides** to remove the lines. Guides belong to
+the current editing session only. The move is undoable and saved with the
+label; guide lines are never saved or printed.
+
+Choose **Add layer → Path** to draw an open path with straight segments.
+Set its X, Y, width and height, then edit the numbered point coordinates in
+millimetres from the path's top-left corner before rotation. **Points** accepts
+2–16: increasing it divides the last segment, and decreasing it removes
+interior points from the end. Resizing the frame scales the points with it.
+
+Shift-click layers to select them together. The Inspector can align, group,
+duplicate, rotate, and change the paint order of the selection. Click any
+member to select its whole group. Use **Ungroup** before editing an individual
+member's properties. Use **Group name** to rename the selected group. Align
+centers or edges in either axis. Moves and layering changes can be undone and redone.
+Use **Lock layers** to protect position, appearance, layer order and deletion.
+Locked layers still render with the current data. You can unlock them or
+duplicate them as editable copies.
 
 Under **Variable data**, use **Add variable** to define a field. Use the **Text**
 type for identifiers such as `000042`. In a text or Code 128 layer, set
@@ -61,11 +84,34 @@ objects. Enter the value under **Variable data**. **Draft defaults** change
 the template revision; **Preview only** values change the rendered label
 without changing the saved design. Rendered outputs use the current record.
 
+To print a mark only on some labels, add a **Boolean** variable such as
+`fragile`. Select a rectangle or text layer and enter `fragile` in **Show
+layer when**. Try `true` with item `000042` and `false` with `000107` in
+**Preview only**. The mark disappears without moving the bound barcode.
+Select the conditional layer in the layer list to change its field or clear
+the condition to show it on every label. A missing value without a default
+or the wrong type blocks rendering. A boolean lookup expression also works
+with a text field or literal key. **Show row when** is separate: clear the
+layer condition before converting text to repeating rows. Use dynamic
+output rather than a stored printer form for conditional labels.
+
 Choose **Canonical .vellum** or **Revision package** in **Output** to save
 an editable design with its saved defaults. Preview-only values are excluded.
 Use **Import label** to reopen it. The current blank
 draft, latest imported draft and sample drafts are kept separately while the
 studio is open. Save the blank draft before starting another one.
+See [Typed author data](AUTHOR-DATA.md) for lookup tables, formulas, and preview
+records that stay out of saved revisions.
+
+### Label stock
+
+Use **Label stock** to change dimensions, orientation, gap, and the safe
+rectangle. The margins are relative to the displayed orientation and snap
+guides use its edges. For irregular cuts or preprinted artwork, set the safe
+rectangle inside the usable area. The origin and signed offset translate all
+artwork together without rewriting layer coordinates. These settings and the
+feed description are saved with the label. Configure the printer sensor
+and physical registration separately.
 
 ### Partial label sheets
 
@@ -83,6 +129,35 @@ Vellum 1.0.0 refuses editable designs containing a sheet preset. Keep the
 original design. To make a single-label copy for 1.0.0, explicitly **Remove
 preset** and save the resulting design under a different name.
 
+### Front, back, and separator pages
+
+Open **Batch PDF** with the front label active. Supply typed JSON records and
+optionally an editable back design and leading separator on the same oriented
+stock. The separator uses its own saved defaults. With a back design, export
+places its page after each front and reserves a blank back for the separator.
+Both faces use the current batch record and the fields declared by that face.
+This controls page order in the PDF; physical duplex settings are separate.
+
+In the Inspector, use **Copy** beside a text layer or table column's style and
+**Apply** beside a compatible target. The copied style is available across
+drafts in the same Studio session. OpenType styles carry their embedded fonts;
+applying a style keeps the target binding, conditions, and physical layer
+geometry.
+
+### Operator carton test station
+
+Open the built web app with `?mode=operator` on a loopback Vellum fixture.
+Place the API's `{revision_id, sha256}` publication receipt for the packaged
+example carton next to `index.html` as `operator-publication.json`. The digest
+must match the published `.vpack` package, including its manifest. Serve the v1
+job routes on the same origin through the fixture's authenticated operator
+gateway; the web bundle and receipt contain no credentials.
+
+Scan `SO-482613` to preview and submit one 203 dpi label to `carton-capture`.
+Refreshing status reads the existing job. If submission was interrupted,
+retry in the same tab: the tab keeps its request ID across reloads. The test
+station uses a fixed synthetic tenant, order and capture printer.
+
 ## CLI
 
 Build or install the `vellum` executable from `crates/cli`:
@@ -97,6 +172,46 @@ vellum print carton.vpack --data examples/carton-data.json --dry-run
 ```
 
 In PowerShell, use `vellum.exe` and enter each command on one line.
+
+### Review a portable release
+
+In either Studio, open **Inspector → Operator presentation**. Enter a title,
+choose an existing variable, enter its display label and choose **Create
+presentation**. Add fields in display order or use **Up** and **Down**.
+Choose **Edit** to change a label or its variable, then **Update field**.
+Use **Save title** for a title change alone. **Delete** removes a field;
+**Remove presentation** removes the whole form without deleting variables.
+Committed edits support undo and redo. Export the editable `.vellum` or
+revision `.vpack` to keep the presentation and compare packages as below.
+
+`vellum package` embeds the label’s raster pixels, vector paths and font files.
+To include an ordered, read-only operator form, pass a JSON file such as
+`{"title":"Confirm carton","fields":[{"variable":"order","label":"Order number"}]}`.
+It can name only distinct variables already on the label. It cannot supply
+values, select a site or printer, or set a quantity. The form becomes part of
+the editable label inside the package; no companion file is needed to reopen it.
+
+```sh
+vellum package carton.vpack --operator-form form.json -o candidate.vpack
+vellum review candidate.vpack --against carton.vpack
+vellum review retained.vpack --expected-sha256 "$RECORDED_PACKAGE_SHA256"
+```
+
+Before approving, compare the reported **package SHA-256** with the controlled
+revision, not the inner `template_sha256`. Review shows the old and new forms,
+their content digests, artwork and font revisions, and changed label fields and
+layers. For a controlled comparison supply `--expected-sha256` for the candidate
+and `--against-sha256` for the earlier package. Supply the retained package bytes and their original recorded digest
+for a historical check. A match verifies content; it does not authenticate an
+approver or authorize printing a withdrawn revision.
+
+Form-bearing packages use version 2, require the entire declared font chain,
+and are limited to 2 MiB including the package envelope. Allow room for the
+other fields in a controlled submission, which has its own 2 MiB request limit.
+Repackaging preserves the embedded form unless explicitly replaced. Labels
+without a form retain the version 1 encoding and fallback behavior.
+
+### Rendering and importing
 
 `compile` also supports `epl`, `tspl`, `cpcl`, `svg`, `html`, `pdf`, and `png`.
 `print --tcp HOST[:PORT]` submits a compiled thermal payload (port 9100 by
@@ -136,6 +251,15 @@ replacement that puts any object bounds outside the stock is refused
 before output. The new
 stock and built-in text can reopen in a normal Vellum package; keep the
 source and conversion report for font and stock provenance.
+
+In either Studio's import drawer, select an optional local import-mapping
+JSON with `fields`, `fonts`, `stock`, or `assets`. The first three use the
+same data as `--field-map`, `--font-map`, and `--stock-map`. The `assets`
+object maps exact SVG references to standard base64 PNG bytes, without a
+`data:` prefix. For a single image, enter the exact SVG reference shown in the
+diagnostic and select a local replacement PNG directly. A drawing or mapping
+value cannot open a path or fetch a URL.
+Import errors are shown in the drawer and leave the existing draft intact.
 
 For an external merge with supported text and barcode fields, pass
 `--field-map fields.json`, for example `{"carton":"carton_id"}`. Map every

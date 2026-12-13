@@ -1,9 +1,12 @@
 mod app;
+mod batch_panel;
 mod input;
 mod io;
 mod panels;
+mod presentation;
 mod sheet_panel;
 mod stage;
+mod stock_panel;
 
 use app::Desktop;
 use editor::studio::{Sample, Studio};

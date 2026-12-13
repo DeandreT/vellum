@@ -12,8 +12,24 @@ use uuid::Uuid;
 use crate::{
     api::{ApiError, App, audit, idempotency, unavailable},
     auth::{Agent, Principal, Scope},
+    production,
     storage::Storage,
 };
+
+#[cfg(test)]
+pub(crate) fn openapi_claim(receipt: serde_json::Value) -> serde_json::Value {
+    let receipt: Receipt = serde_json::from_value(receipt).unwrap();
+    assert!(matches!(receipt.outcome, Outcome::Uncertain));
+    serde_json::to_value(Claim {
+        job_id: Uuid::from_u128(1),
+        attempt_id: Uuid::from_u128(2),
+        printer_id: "carton-capture".into(),
+        content_format: "zpl".into(),
+        content_sha256: Sha256Digest::of(b"sample").as_str().into(),
+        content_length: 6,
+    })
+    .unwrap()
+}
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -106,8 +122,12 @@ async fn claim(State(app): State<App>, headers: HeaderMap) -> Result<Response, A
                 "SELECT j.id, j.printer_id FROM jobs j
                  JOIN agent_printers p USING (tenant_id, site_id, printer_id)
                  JOIN agents g ON (g.tenant_id, g.site_id, g.id) = (p.tenant_id, p.site_id, p.agent_id)
+                 LEFT JOIN production_jobs b ON b.job_id = j.id
+                 LEFT JOIN production_queues q ON (q.tenant_id, q.site_id, q.printer_id) =
+                     (b.tenant_id, b.site_id, b.printer_id)
                  WHERE j.tenant_id = $1 AND j.site_id = $2 AND p.agent_id = $3 AND j.ready_at IS NOT NULL
                    AND g.enabled
+                   AND (b.queue_sequence IS NULL OR b.queue_sequence = q.next_sequence)
                    AND NOT EXISTS (SELECT 1 FROM attempts WHERE job_id = j.id)
                    AND NOT EXISTS (SELECT 1 FROM restore_job_holds WHERE job_id = j.id)
                  ORDER BY j.created_at, j.id LIMIT 1",
@@ -277,6 +297,9 @@ async fn receipt(
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 1 {
+        if outcome != "uncertain" {
+            production::advance_queue(&mut tx, attempt).await?;
+        }
         audit(
             &mut tx,
             agent.tenant,

@@ -1,0 +1,60 @@
+{
+  "carton": { "type": "text", "value": "CARTON-0042" },
+  "erp_items": {
+    "type": "lookup_table",
+    "value": {
+      "key": "item_id",
+      "columns": {
+        "item_id": "text", "title": "text", "gtin": "text",
+        "weight_grams": "integer", "active": "boolean"
+      },
+      "rows": [
+        {
+          "item_id": { "type": "text", "value": "000042" },
+          "title": { "type": "text", "value": "Café" },
+          "gtin": { "type": "text", "value": "00012345600012" },
+          "weight_grams": { "type": "integer", "value": 125 },
+          "active": { "type": "boolean", "value": true }
+        }
+      ]
+    }
+  },
+  "wms_cartons": {
+    "type": "lookup_table",
+    "value": {
+      "key": "carton_id",
+      "columns": {
+        "carton_id": "text", "item_id": "text", "sscc": "text",
+        "qty": "integer", "lot": "text"
+      },
+      "rows": [
+        {
+          "carton_id": { "type": "text", "value": "CARTON-0042" },
+          "item_id": { "type": "text", "value": "000042" },
+          "sscc": { "type": "text", "value": "000123456789012343" },
+          "qty": { "type": "integer", "value": 2 },
+          "lot": { "type": "text", "value": "L0042" }
+        }
+      ]
+    }
+  },
+  "mes_orders": {
+    "type": "lookup_table",
+    "value": {
+      "key": "carton_id",
+      "columns": {
+        "order_id": "text", "item_id": "text", "carton_id": "text",
+        "due": "date", "station": "text"
+      },
+      "rows": [
+        {
+          "order_id": { "type": "text", "value": "WO-0107" },
+          "item_id": { "type": "text", "value": "000042" },
+          "carton_id": { "type": "text", "value": "CARTON-0042" },
+          "due": { "type": "date", "value": "2026-02-03" },
+          "station": { "type": "text", "value": "CAPTURE-1" }
+        }
+      ]
+    }
+  }
+}

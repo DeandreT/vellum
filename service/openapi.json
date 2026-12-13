@@ -207,6 +207,47 @@
         }
       }
     },
+    "/v1/tenants/{tenant}/sites/{site}/operator/context": {
+      "get": {
+        "operationId": "operatorContext",
+        "summary": "Confirm the signed-in operator for one site",
+        "description": "Requires a human Jobs.Operate token, tenant operate membership and assignment to this site. Returns only the authenticated subject UUID, never order data. All responses, including denials, are no-store.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"name": "site", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}],
+        "responses": {
+          "200": {
+            "description": "Assigned operator.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OperatorContext"}}}
+          },
+          "400": {
+            "description": "Invalid tenant or site UUID.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"text/plain": {"schema": {"type": "string"}}}
+          },
+          "401": {
+            "description": "Missing or invalid human identity or scope.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}, "WWW-Authenticate": {"required": true, "schema": {"const": "Bearer"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unauthorized"}}}
+          },
+          "403": {
+            "description": "No tenant operate membership.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Forbidden"}}}
+          },
+          "404": {
+            "description": "No site assignment for this operator.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NotFound"}}}
+          },
+          "503": {
+            "description": "Dependency unavailable.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unavailable"}}}
+          }
+        }
+      }
+    },
     "/v1/tenants/{tenant}/sites/{site}/operator/lookups": {
       "post": {
         "operationId": "lookupOrder",
@@ -377,6 +418,9 @@
       "Agent": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "Entra app-only token with Jobs.Agent. The enabled agent's tenant, site and identity come from its enrollment, not request fields."},
       "AgentCertificate": {"type": "mutualTLS", "description": "Present the unexpired certificate enrolled for this service principal at the dedicated ingress. The ingress supplies certificate identity to the backend; clients do not supply forwarding headers."}
     },
+    "headers": {
+      "NoStore": {"required": true, "schema": {"type": "string", "const": "no-store"}}
+    },
     "parameters": {
       "Job": {"name": "job", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Label": {"name": "label", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
@@ -411,6 +455,10 @@
       "Unavailable": {"description": "Dependency or admission temporarily unavailable. Preserve replay identity.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unavailable"}}}}
     },
     "schemas": {
+      "OperatorContext": {
+        "type": "object", "additionalProperties": false, "required": ["operator_id"],
+        "properties": {"operator_id": {"$ref": "#/components/schemas/Id"}}
+      },
       "Id": {"type": "string", "format": "uuid"},
       "Digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
       "Printer": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Case-sensitive registered printer ID."},
@@ -536,6 +584,16 @@
           "stock": {"type": "object", "additionalProperties": false, "required": ["width_mm", "height_mm", "dpi", "format"], "properties": {"width_mm": {"const": 101.6}, "height_mm": {"const": 152.4}, "dpi": {"const": 203}, "format": {"const": "zpl"}}},
           "printer_ids": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/components/schemas/Printer"}},
           "max_copies": {"const": 1},
+          "operator_form": {
+            "type": "object", "additionalProperties": false, "required": ["title", "fields"],
+            "properties": {
+              "title": {"type": "string", "minLength": 1, "maxLength": 256},
+              "fields": {
+                "type": "array", "minItems": 1, "maxItems": 128,
+                "items": {"type": "object", "additionalProperties": false, "required": ["label"], "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 256}}}
+              }
+            }
+          },
           "preview": {"type": "object", "additionalProperties": false, "required": ["svg", "content_sha256", "content_length"], "properties": {"svg": {"type": "string"}, "content_sha256": {"$ref": "#/components/schemas/Digest"}, "content_length": {"$ref": "#/components/schemas/Length"}}}
         }
       },

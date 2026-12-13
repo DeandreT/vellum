@@ -103,6 +103,29 @@ pub(super) async fn verify(
     let released = change(actors.publisher, &approved, "publish", StatusCode::OK).await;
     assert_eq!(released["candidate"]["stage"], "released");
 
+    let context = format!("/v1/tenants/{tenant}/sites/{OTHER_SITE}/operator/context");
+    for (token, status) in [
+        (Uuid::new_v4(), StatusCode::UNAUTHORIZED),
+        (actors.author, StatusCode::FORBIDDEN),
+        (actors.unassigned, StatusCode::NOT_FOUND),
+        (operator, StatusCode::OK),
+    ] {
+        let response = checked(
+            app.request(Method::GET, &context, token, None, None).await,
+            status,
+        )
+        .await;
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body = response.json::<Value>().await.unwrap();
+        if status == StatusCode::OK {
+            assert_eq!(
+                body,
+                json!({"operator_id":"30000000-0000-4000-8000-000000000002"})
+            );
+        } else {
+            assert!(body.get("operator_id").is_none());
+        }
+    }
     let order = format!("/v1/tenants/{tenant}/sites/{OTHER_SITE}/operator/lookups");
     let scan = json!({"order_key":"SO-482613"});
     let denied_site = format!("/v1/tenants/{tenant}/sites/{SITE}/operator/lookups");

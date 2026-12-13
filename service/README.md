@@ -195,10 +195,19 @@ separate actors. Publish and withdrawal may also be scheduled with a UTC time
 at `/schedules`; the worker rechecks the original actor's current grant and the
 reviewed release before applying the schedule.
 
+On operator change the gateway must load the station afresh, never silently
+switch the identity of an active page. Before displaying or retrying saved work,
+call `GET /v1/tenants/{tenant}/sites/{site}/operator/context`. This non-cacheable
+response contains only `operator_id` (the authenticated human UUID) after
+`Jobs.Operate` and current site assignment checks. Restore only entries owned
+by this tenant, site and operator. Leave unowned and other operators' entries
+untouched. Without a valid context, neither restore nor submit.
+
 An operator uses `Jobs.Operate` for `POST /v1/tenants/{tenant}/sites/{site}/operator/lookups`
 with `{"order_key":"SO-482613"}`. The response contains a bound lookup ID,
 publication, allowed printer, stock, copy limit and an SVG for display as an image.
-The typed record stays on the server. Operator profiles and links confer no site access.
+If the active template has an `operator_form`, the same preview response includes
+its title and ordered field labels only. The typed record stays on the server. Operator profiles and links confer no site access.
 The preview hash and length describe the corresponding ZPL bytes. For a new
 controlled job, submit that lookup ID, the exact publication proof, the revision
 ID and the permitted destination. The service reads the authoritative order

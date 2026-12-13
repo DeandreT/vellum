@@ -158,6 +158,31 @@ Refreshing status reads the existing job. If submission was interrupted,
 retry in the same tab: the tab keeps its request ID across reloads. The test
 station uses a fixed synthetic tenant, order and capture printer.
 
+Use `?mode=operator&profile=connected&tenant=<uuid>&site=<uuid>` for a
+restricted browser print station. Substitute `profile=kiosk` for a keyboard
+scanner that sends Enter, `profile=mobile` for a stacked touch layout, or
+`profile=supplier` for a station opened by a supplier account at its assigned
+site. Profiles change the interface, not access. Open the link through an
+authenticated Vellum gateway; every profile uses the same service-side tenant
+and site checks. The gateway must start a fresh station page on every operator
+change, including a return to a previous account. Do not switch identities
+inside an open page or restore the previous operator's page from history.
+
+Before showing saved work, the station checks the signed-in operator with
+the service. If that check fails, sign in and reload. The tab keeps requests
+separately for each tenant, site and operator. Older requests without an
+operator binding are never opened or sent; reconcile them with a supervisor.
+
+When a publication includes a form, the station shows its ordered field labels
+only alongside the visible proof. These labels are read-only and are not
+included in the print request or saved recovery record.
+
+Scan or enter an order, inspect its published proof, and confirm the returned
+stock, allowed printer, and one-copy limit before submitting. A replay after
+reload uses the same saved request and key. If a job ID was already returned,
+refresh its status instead. When the service confirms that the lookup
+expired or the publication changed, look up the order again.
+
 ## CLI
 
 Build or install the `vellum` executable from `crates/cli`:

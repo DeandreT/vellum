@@ -1,7 +1,9 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, HeaderValue, header::CACHE_CONTROL},
+    middleware::map_response,
+    response::Response,
     routing::{get, post},
 };
 use formats::{CompileOptions, OutputFormat, compile};
@@ -30,7 +32,8 @@ pub(super) fn openapi_samples(
         label_id,
         publication: publication.into(),
     };
-    let lookup = Lookup {
+    let mut lookup = Lookup {
+        operator_form: None,
         lookup_id: Uuid::from_u128(6),
         label_id,
         publication: publication.into(),
@@ -51,10 +54,53 @@ pub(super) fn openapi_samples(
     samples["activePublication"] = json!({"200": active});
     samples["lookupOrder"] = json!({"request": scan, "200": lookup});
     assert!(samples["lookupOrder"]["200"].get("data").is_none());
+    lookup.operator_form = Some(OperatorForm {
+        title: "Dispatch".into(),
+        fields: vec![FieldLabel {
+            label: "Quantity".into(),
+        }],
+    });
+    samples["lookupOrder"]["200:form"] = json!(lookup);
+}
+
+#[cfg(test)]
+pub(crate) async fn openapi_context() -> serde_json::Value {
+    use axum::response::IntoResponse;
+    use serde_json::{Value, json};
+
+    let operator_id = Uuid::from_u128(3);
+    let mut samples = json!({});
+    for (status, response) in [
+        (200, Json(OperatorContext { operator_id }).into_response()),
+        (401, ApiError::Unauthorized.into_response()),
+        (403, ApiError::Forbidden.into_response()),
+        (404, ApiError::NotFound.into_response()),
+        (503, ApiError::Unavailable.into_response()),
+    ] {
+        let response = no_store(response).await;
+        assert_eq!(response.status().as_u16(), status);
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if status == 200 {
+            assert_eq!(body, json!({"operator_id": operator_id}));
+        } else {
+            assert!(body.get("operator_id").is_none());
+            assert!(body.get("data").is_none());
+        }
+        samples[status.to_string()] = body;
+    }
+    samples
 }
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/tenants/{tenant}/sites/{site}/operator/context",
+            get(context).layer(map_response(no_store)),
+        )
         .route(
             "/v1/tenants/{tenant}/sites/{site}/operator/lookups",
             post(order),
@@ -63,6 +109,36 @@ pub(super) fn routes() -> Router<App> {
             "/v1/tenants/{tenant}/labels/{label}/publication",
             get(publication),
         )
+}
+
+async fn no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+#[derive(Serialize)]
+struct OperatorContext {
+    operator_id: Uuid,
+}
+
+async fn context(
+    State(app): State<App>,
+    Path((tenant, site)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<OperatorContext>, ApiError> {
+    let operator_id = human(&app, &headers, tenant, Scope::Operate).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT subject FROM site_operators WHERE tenant_id = $1 AND site_id = $2 AND subject = $3",
+    )
+    .bind(tenant)
+    .bind(site)
+    .bind(operator_id)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(OperatorContext { operator_id }))
 }
 
 #[derive(Deserialize)]
@@ -80,6 +156,33 @@ struct Lookup {
     printer_ids: Vec<String>,
     max_copies: u8,
     preview: Preview,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operator_form: Option<OperatorForm>,
+}
+
+// Keep the package's variable bindings out of the operator response.
+#[derive(Serialize)]
+struct OperatorForm {
+    title: String,
+    fields: Vec<FieldLabel>,
+}
+
+#[derive(Serialize)]
+struct FieldLabel {
+    label: String,
+}
+
+impl From<ir::OperatorForm> for OperatorForm {
+    fn from(form: ir::OperatorForm) -> Self {
+        Self {
+            title: form.title,
+            fields: form
+                .fields
+                .into_iter()
+                .map(|field| FieldLabel { label: field.label })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -117,9 +220,14 @@ async fn order(
     .ok_or(ApiError::NotFound)?;
     let published = active_publication(&mut tx, tenant, label_id).await?;
     let template = carton_template(&app, tenant, &published.revision.package_sha256).await?;
-    let (data, stock, preview) = tokio::task::spawn_blocking(move || {
+    let (data, stock, preview, operator_form) = tokio::task::spawn_blocking(move || {
         let (stock, preview) = render_preview(&template, &data)?;
-        Ok::<_, ApiError>((data, stock, preview))
+        Ok::<_, ApiError>((
+            data,
+            stock,
+            preview,
+            template.operator_form.map(OperatorForm::from),
+        ))
     })
     .await
     .map_err(|_| ApiError::Unavailable)??;
@@ -147,6 +255,7 @@ async fn order(
         printer_ids: vec![printer_id],
         max_copies: 1,
         preview,
+        operator_form,
     }))
 }
 
@@ -202,16 +311,48 @@ fn lookup_exposes_rendered_preview_without_unused_record_fields() {
         printer_ids: vec!["carton-capture".into()],
         max_copies: 1,
         preview,
+        operator_form: template.operator_form.map(OperatorForm::from),
     })
     .unwrap();
     assert!(!wire.contains("internal_supplier_note"));
     assert!(!wire.contains("UNUSED-SUPPLIER-9B14"));
     let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
     assert!(value.get("data").is_none());
+    assert!(value.get("operator_form").is_none());
     assert_eq!(value["preview"]["content_length"], 544);
     assert_eq!(
         value["preview"]["content_sha256"],
         "c1a4c094c537d80ac46ba6624a174f3c8d501fe665a63eafcd2ea8a6411f7ed2"
+    );
+}
+
+#[test]
+fn verified_form_projects_only_ordered_presentation_labels() {
+    let mut template =
+        ir::Template::from_json(include_bytes!("../../../examples/carton-4x6.vellum")).unwrap();
+    template.operator_form = Some(ir::OperatorForm {
+        title: "Dispatch".into(),
+        fields: vec![
+            ir::FormField {
+                variable: "units".into(),
+                label: "Quantity".into(),
+            },
+            ir::FormField {
+                variable: "destination".into(),
+                label: "Ship to".into(),
+            },
+        ],
+    });
+    let verified = ir::RevisionPackage::new(&template)
+        .unwrap()
+        .verify()
+        .unwrap();
+    let form = verified.operator_form.map(OperatorForm::from);
+    assert_eq!(
+        serde_json::to_value(form).unwrap(),
+        serde_json::json!({
+            "title": "Dispatch", "fields": [{"label": "Quantity"}, {"label": "Ship to"}]
+        })
     );
 }
 

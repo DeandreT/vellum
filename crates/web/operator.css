@@ -59,7 +59,7 @@
     padding: 1.3rem;
     background: #101822 radial-gradient(#334356 1px, transparent 1px) 0 0 / 18px 18px;
 }
-.operator-proof > svg {
+.operator-proof > svg, .operator-proof-image {
     display: block;
     width: min(100%, 270px);
     height: auto;
@@ -67,7 +67,33 @@
     box-shadow: 0 8px 24px #000a;
 }
 p.operator-proof { color: var(--muted); text-align: center; font-size: .86rem; }
+.connected-workspace {
+    grid-template-areas: "lookup proof" "print proof";
+    grid-template-rows: auto 1fr;
+}
+.connected-lookup { grid-area: lookup; }
+.connected-proof { grid-area: proof; }
+.connected-print { grid-area: print; }
+.connected-site { overflow-wrap: anywhere; }
+.connected-form { padding: 1rem; overflow-wrap: anywhere; }
+.connected-form h3 { font-size: 1rem; }
+.connected-form ol { margin: .5rem 0 0; padding-left: 1.6rem; line-height: 1.6; }
+.connected-kiosk .operator-card :is(button, input, select),
+.connected-mobile .operator-card :is(button, input, select),
+.connected-supplier .operator-card :is(button, input, select) { min-height: 2.75rem; font-size: 1rem; }
+.connected-kiosk #connected-scan { font-size: 1.22rem; }
+.connected-mobile .connected-workspace {
+    max-width: 35rem;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "lookup" "proof" "print";
+    grid-template-rows: auto;
+}
+.connected-mobile .operator-paper-zone { min-height: 0; }
 @media (max-width: 710px) {
     .operator-workspace { grid-template-columns: minmax(0, 1fr); padding: .8rem; }
+    .connected-workspace {
+        grid-template-areas: "lookup" "proof" "print";
+        grid-template-rows: auto;
+    }
     .operator-paper-zone { min-height: 16rem; }
 }

@@ -8,6 +8,8 @@ mod historical;
 #[cfg(target_arch = "wasm32")]
 mod historical_view;
 #[cfg(target_arch = "wasm32")]
+pub mod library;
+#[cfg(target_arch = "wasm32")]
 mod service;
 
 #[cfg(target_arch = "wasm32")]

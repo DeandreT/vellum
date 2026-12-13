@@ -1,4 +1,4 @@
-use super::{connected::Publication, service};
+use super::{connected::Publication, identity, service};
 use crate::browser::download_bytes;
 use ir::{RevisionPackage, Sha256Digest};
 use leptos::prelude::*;
@@ -131,25 +131,31 @@ fn label_from_url() -> Option<Label> {
 
 pub fn app() -> impl IntoView {
     let label = label_from_url();
-    let result = RwSignal::new(None::<Result<Arc<Snapshot>, String>>);
-    if let Some(label) = label {
-        leptos::task::spawn_local(async move {
-            let snapshot = service::get::<Snapshot>(&label.path("release")).await;
-            result.set(Some(snapshot.map(Arc::new).map_err(|_| {
-                "Cannot read this label. Check access and reload the page.".to_owned()
-            })));
-        });
-    }
     view! {
         <main class="operator">
             <header class="top"><h1>"Label library"</h1></header>
-            {move || match (label, result.get()) {
-                (None, _) => view! { <p role="alert">"Open a valid tenant and label link."</p> }.into_any(),
-                (_, None) => view! { <p role="status">"Loading publication…"</p> }.into_any(),
-                (_, Some(Err(message))) => view! { <p role="alert">{message}</p> }.into_any(),
-                (Some(label), Some(Ok(snapshot))) => library(label, snapshot).into_any(),
+            {match label {
+                None => view! { <p role="alert">"Open a valid tenant and label link."</p> }.into_any(),
+                Some(label) => identity::require(identity::LIBRARY_SCOPE, move |_| {
+                    load_library(label).into_any()
+                }),
             }}
         </main>
+    }
+}
+
+fn load_library(label: Label) -> impl IntoView {
+    let result = RwSignal::new(None::<Result<Arc<Snapshot>, String>>);
+    leptos::task::spawn_local(async move {
+        let snapshot = service::get::<Snapshot>(&label.path("release")).await;
+        result.set(Some(snapshot.map(Arc::new).map_err(|_| {
+            "Cannot read this label. Check access and reload the page.".to_owned()
+        })));
+    });
+    move || match result.get() {
+        None => view! { <p role="status">"Loading publication…"</p> }.into_any(),
+        Some(Err(message)) => view! { <p role="alert">{message}</p> }.into_any(),
+        Some(Ok(snapshot)) => library(label, snapshot).into_any(),
     }
 }
 

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+pub mod browser_identity;
 pub(crate) mod disposition;
 
 use axum::{

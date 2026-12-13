@@ -19,6 +19,7 @@ STANDARD = "https://spec.openapis.org/oas/3.1/schema/2025-09-15"
 SHA256 = "d0a3955182364c7b5fdebfd0583ecad259a870b4a2fe86a1b0fe8785f8224fed"
 METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 HANDLERS = {
+    "browserIdentity": "browser_identity::attach",
     "health": "|| async { StatusCode::NO_CONTENT }",
     "publishRevision": "publish",
     "submitJob": "submit",
@@ -106,6 +107,19 @@ def routes(sources):
     # dispatch syntax rather than silently losing an operation.
     found = {}
     pending = [("api", "router")]
+    if "main" in sources:
+        # This optional route is attached to the completed human router, not
+        # to the shared Api | Local branch. Keep the synthetic router probes independent.
+        main = " ".join(function(sources["main"], "main").split())
+        for part in (
+            'let surface = if mode == "agent" { Surface::Agent } else { Surface::Api };',
+            'browser_identity::configured(surface, tenant, audience, || { env::var("VELLUM_ENTRA_SPA_CLIENT_ID") })?',
+            'env::var_os("VELLUM_STUDIO_DIST").map(PathBuf::from)',
+            'let has_studio = studio.is_some();',
+            'let routes = browser_identity::attach(routes, identity, has_studio); axum::serve(listener, routes)',
+        ):
+            require(part in main, f"review browser identity wiring: {part}")
+        pending.append(("api/browser_identity", "attach"))
     visited = set()
     while pending:
         name, builder = pending.pop()
@@ -129,6 +143,13 @@ def routes(sources):
             require(len(routers) == 1, f"{name}: cannot resolve {module}::{child[3]}: {routers}")
             pending.append((routers[0], child[3]))
         for call in re.finditer(r"\.\s*(route|route_service|nest|nest_service)\s*\(", text):
+            if (name, builder) == ("api/browser_identity", "attach"):
+                route = re.match(r'\s*"([^"]+)"\s*,\s*get\(\s*move \|\| async move \{', text[call.end():])
+                require(call[1] == "route" and route, "review optional Studio GET")
+                item = (route[1], "get")
+                require(item not in found, f"duplicate Axum operation: {item}")
+                found[item] = "browser_identity::attach"
+                continue
             route = re.match(r'\s*"([^"]+)"\s*,\s*([a-z]+)\s*\(([^()]*)\)'
                              r'(\.layer\(map_response\(no_store\)\)|\.layer\(DefaultBodyLimit::max\((?:4096|32 \* 1024)\)\))?'
                              r'\s*,?\s*\)', text[call.end():])
@@ -196,6 +217,11 @@ def operations(doc, actual):
                         f"{name}: must target the dedicated agent listener")
             elif path == "/healthz":
                 security = []
+            elif name == "browserIdentity":
+                security = []
+                require(path == "/v1/browser-identity" and method == "get" and not params
+                        and "requestBody" not in op and "servers" not in entry and "servers" not in op,
+                        "browser identity must use the human API origin without input")
             require(op["security"] == security, f"{name}: wrong security requirements")
     listed = {(path, method) for path, method, _ in declared.values()}
     require(listed == actual.keys(),
@@ -246,6 +272,16 @@ def release_wire(doc, ops, sources):
 
 def wire(doc, ops, samples):
     fleet_projection(samples)
+    browser = ops["browserIdentity"]["responses"]
+    require(set(browser) == {"200"}, "only configured browser identity has a response")
+    cache = resolve(doc, browser["200"]["headers"]["Cache-Control"])
+    require(cache["required"] and cache["schema"]["const"] == "no-store", "browser identity cache")
+    check = validator(doc, browser["200"]["content"]["application/json"]["schema"])
+    identity = samples["browserIdentity"]["200"]
+    require(not check.is_valid({**identity, "client_secret": "synthetic"}), "private identity field accepted")
+    for key in ("tenant", "audience", "client_id"):
+        require(not check.is_valid({**identity, key: "invalid"}), f"browser identity {key} must be a UUID")
+        require(not check.is_valid({k: v for k, v in identity.items() if k != key}), f"missing {key} accepted")
     require("410" not in ops["lookupOrder"]["responses"], "expiry applies only at submission")
     for name, status, errors in (
         ("lookupOrder", "409", {"stale_publication"}),

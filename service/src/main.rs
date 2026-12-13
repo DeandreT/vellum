@@ -7,7 +7,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use uuid::Uuid;
 use vellum_service::{
     MIGRATIONS,
-    api::{App, Surface, router},
+    api::{App, Surface, browser_identity, router},
     auth::{Auth, Entra},
     database,
     recovery::{self, VerifiedPending},
@@ -122,10 +122,11 @@ async fn main() -> Result<()> {
                 !local || address.ip().is_loopback(),
                 "local auth requires a loopback listener"
             );
-            let (auth, surface) = if local {
+            let (auth, surface, identity) = if local {
                 (
                     Auth::local(&env::var("VELLUM_LOCAL_IDENTITIES")?)?,
                     Surface::Local,
+                    None,
                 )
             } else {
                 let tenant: Uuid = env::var("VELLUM_ENTRA_TENANT")?.parse()?;
@@ -135,7 +136,14 @@ async fn main() -> Result<()> {
                 } else {
                     Surface::Api
                 };
-                (Auth::Entra(Entra::start(tenant, audience).await?), surface)
+                let identity = browser_identity::configured(surface, tenant, audience, || {
+                    env::var("VELLUM_ENTRA_SPA_CLIENT_ID")
+                })?;
+                (
+                    Auth::Entra(Entra::start(tenant, audience).await?),
+                    surface,
+                    identity,
+                )
             };
             let studio = if matches!(surface, Surface::Agent) {
                 None
@@ -150,21 +158,21 @@ async fn main() -> Result<()> {
                     .transpose()?,
                 Surface::Api => None,
             };
-            axum::serve(
-                listener,
-                router(
-                    App {
-                        db,
-                        storage,
-                        auth,
-                        claim_epoch,
-                    },
-                    surface,
-                    studio,
-                ),
-            )
-            .with_graceful_shutdown(shutdown())
-            .await?;
+            let has_studio = studio.is_some();
+            let routes = router(
+                App {
+                    db,
+                    storage,
+                    auth,
+                    claim_epoch,
+                },
+                surface,
+                studio,
+            );
+            let routes = browser_identity::attach(routes, identity, has_studio);
+            axum::serve(listener, routes)
+                .with_graceful_shutdown(shutdown())
+                .await?;
         }
         _ => bail!("unknown service process"),
     }

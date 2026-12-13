@@ -41,6 +41,7 @@ syn = { version = "2", features = ["extra-traits"] }
 [dev-dependencies]
 base64 = "0.22"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

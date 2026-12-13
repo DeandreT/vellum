@@ -7,6 +7,21 @@
   },
   "servers": [{"url": "https://api.example.invalid", "description": "Human API"}],
   "paths": {
+    "/v1/browser-identity": {
+      "get": {
+        "operationId": "browserIdentity",
+        "summary": "Read the optional public sign-in settings for the same-origin Studio",
+        "description": "No token is required. Only the Azure human API serving Studio (VELLUM_STUDIO_DIST set) registers this route, with VELLUM_ENTRA_TENANT, VELLUM_ENTRA_AUDIENCE and an approved VELLUM_ENTRA_SPA_CLIENT_ID. An invalid or nil SPA UUID prevents Azure API startup even without Studio. With no SPA setting, without Studio, in local mode or on the agent listener, the route is absent and ordinary fallback handling applies. Enable browser sign-in only for a valid configuration response. These identifiers are not credentials and grant no access.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public Entra directory, API audience and browser application identifiers.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BrowserIdentity"}}}
+          }
+        }
+      }
+    },
     "/healthz": {
       "servers": [
         {"url": "https://api.example.invalid"},
@@ -1074,6 +1089,14 @@
         "properties": {"operator_id": {"$ref": "#/components/schemas/Id"}}
       },
       "Id": {"type": "string", "format": "uuid"},
+      "BrowserIdentity": {
+        "type": "object", "additionalProperties": false, "required": ["tenant", "audience", "client_id"],
+        "properties": {
+          "tenant": {"$ref": "#/components/schemas/Id", "description": "Entra directory ID."},
+          "audience": {"$ref": "#/components/schemas/Id", "description": "API application ID."},
+          "client_id": {"$ref": "#/components/schemas/Id", "not": {"const": "00000000-0000-0000-0000-000000000000"}, "description": "Approved public SPA client ID."}
+        }
+      },
       "Digest": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
       "Printer": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Case-sensitive registered printer ID."},
       "Length": {"type": "integer", "minimum": 1, "maximum": 2097152},

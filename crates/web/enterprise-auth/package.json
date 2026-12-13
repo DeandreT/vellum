@@ -1,0 +1,8 @@
+{
+  "name": "vellum-enterprise-auth",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@azure/msal-browser": "5.31.2"
+  }
+}

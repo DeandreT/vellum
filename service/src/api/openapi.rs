@@ -131,6 +131,57 @@ fn checked_package(template: &ir::Template, version: u16) -> RevisionPackage {
     request
 }
 
+async fn browser_identity_sample() -> Value {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let tenant = Uuid::from_u128(1);
+    let audience = Uuid::from_u128(2);
+    let client_id = Uuid::from_u128(3);
+    let configured =
+        |surface, value| browser_identity::configured(surface, tenant, audience, || value);
+    for bad in ["invalid".to_owned(), Uuid::nil().to_string()] {
+        assert!(configured(Surface::Api, Ok(bad)).is_err());
+    }
+    let request = || {
+        Request::get("/v1/browser-identity")
+            .body(Body::empty())
+            .unwrap()
+    };
+    // An absent route leaves the original fallback in control, including Studio files.
+    for (surface, studio, value) in [
+        (Surface::Api, true, Err(std::env::VarError::NotPresent)),
+        (Surface::Api, false, Ok(client_id.to_string())),
+        (Surface::Local, true, Ok(client_id.to_string())),
+        (Surface::Agent, true, Ok(client_id.to_string())),
+    ] {
+        let fallback = Router::new().fallback(|| async { StatusCode::NO_CONTENT });
+        let routes =
+            browser_identity::attach(fallback, configured(surface, value).unwrap(), studio);
+        assert_eq!(
+            routes.oneshot(request()).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let identity = configured(Surface::Api, Ok(client_id.to_string())).unwrap();
+    let response = browser_identity::attach(Router::new(), identity, true)
+        .oneshot(request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body,
+        json!({"tenant": tenant, "audience": audience, "client_id": client_id})
+    );
+    body
+}
+
 fn disposition_samples(samples: &mut Value, mut status: JobStatus) {
     let initial = json!({
         "site_id": status.site_id, "finding": "unresolved", "evidence_ref": "inspection/17"
@@ -252,6 +303,7 @@ async fn wire_samples() {
         "recordReceipt": {"request": receipt},
     });
     release::openapi_samples(&mut samples);
+    samples["browserIdentity"] = json!({"200": browser_identity_sample().await});
     samples["operatorContext"] = release::lookup::openapi_context().await;
     let mut lookup = body.clone();
     lookup.as_object_mut().unwrap().remove("data");

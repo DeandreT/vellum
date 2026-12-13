@@ -26,6 +26,9 @@ runs:
       run: |
         rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
         if [[ $BUILD_WEB == true ]]; then
+          # The hosted Ubuntu image supplies Node and npm for the locked Studio assets.
+          node --version
+          npm --version
           rustup target add wasm32-unknown-unknown --toolchain "$RUSTUP_TOOLCHAIN"
           bash scripts/ci-tool.sh trunk "$RUNNER_TEMP/vellum-bin"
           bash scripts/ci-tool.sh cargo-about "$RUNNER_TEMP/vellum-bin"

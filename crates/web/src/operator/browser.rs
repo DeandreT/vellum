@@ -28,7 +28,13 @@ pub fn app() -> impl IntoView {
         Ok(StationEntry::Connected(profile, station)) => {
             super::connected_view::app(profile, station).into_any()
         }
-        Ok(StationEntry::CartonFixture) => carton_station().into_any(),
+        Ok(StationEntry::CartonFixture) if super::identity::local_station() => {
+            carton_station().into_any()
+        }
+        Ok(StationEntry::CartonFixture) => view! {
+            <main class="operator-start" role="alert">"Open a configured station link."</main>
+        }
+        .into_any(),
         Err(error) => view! { <main class="operator-start" role="alert">{error}</main> }.into_any(),
     }
 }

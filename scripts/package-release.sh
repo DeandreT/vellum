@@ -39,6 +39,7 @@ bash scripts/package-licenses.sh "$stage/native/THIRD-PARTY-NOTICES" x86_64-unkn
 bash scripts/package-licenses.sh "$stage/web/THIRD-PARTY-NOTICES" wasm32-unknown-unknown web
 # The served index contains the Trunk v0.22.2 JavaScript bootstrap.
 cp scripts/release-notices/trunk-LICENSE-MIT "$stage/web/THIRD-PARTY-NOTICES/"
+bash crates/web/enterprise-auth/pack.sh "$stage/web"
 
 tar --sort=name -czf "$output/$name-linux-x86_64.tar.gz" -C "$stage/native" .
 tar --sort=name -czf "$output/$name-web.tar.gz" -C "$stage/web" .

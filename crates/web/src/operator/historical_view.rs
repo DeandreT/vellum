@@ -10,7 +10,7 @@ use super::{
     historical::{
         AgentOutcome, Attempt, Conclusion, Finding, Instance, Job, JobRoute, RecordFinding,
     },
-    service,
+    identity, service,
 };
 
 fn params() -> Option<UrlSearchParams> {
@@ -37,7 +37,9 @@ pub fn app() -> impl IntoView {
                 <span class="operator-mode">"Original revision and route"</span>
             </header>
             {match route {
-                Ok(route) => history(route).into_any(),
+                Ok(route) => identity::require(identity::STATION_SCOPE, move |_| {
+                    history(route).into_any()
+                }),
                 Err(error) => view! { <p class="operator-start" role="alert">{error}</p> }.into_any(),
             }}
         </main>

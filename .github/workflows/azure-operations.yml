@@ -10,7 +10,7 @@ on:
       operation:
         required: true
         type: choice
-        options: [api-traffic, close-print, begin-restore, release-print, teardown-expired, teardown-failed]
+        options: [api-canary, api-promote, api-rollback, close-print, begin-restore, release-print, teardown-expired, teardown-failed]
       image_digest:
         type: string
         description: Verified service OCI digest for routing/release
@@ -34,7 +34,7 @@ on:
         description: Percent of HTTP traffic for this revision (1–100)
       stable_api_revision:
         type: string
-        description: Named healthy API revision for remaining canary traffic
+        description: Previously promoted, healthy API revision for remaining canary traffic
 
 permissions: {}
 
@@ -52,7 +52,7 @@ env:
 
 jobs:
   traffic:
-    if: github.ref == 'refs/heads/main' && inputs.operation == 'api-traffic'
+    if: github.ref == 'refs/heads/main' && startsWith(inputs.operation, 'api-')
     environment: azure-${{ inputs.stage }}-deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -69,6 +69,9 @@ jobs:
       INSTANCE: ${{ vars.VELLUM_INSTANCE }}
       API_REVISION: ${{ inputs.api_revision }}
       API_WEIGHT: ${{ inputs.api_weight }}
+      API_OPERATION: ${{ inputs.operation }}
+      STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
+      API_STABLE_REVISIONS: ${{ vars.VELLUM_API_STABLE_REVISIONS }}
       STABLE_API_REVISION: ${{ inputs.stable_api_revision }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -85,6 +88,7 @@ jobs:
         run: |
           bash infra/tools.sh "$RUNNER_TEMP/vellum-bin" cosign
           export PATH="$RUNNER_TEMP/vellum-bin:$PATH"
+          export API_INTENT="${API_OPERATION#api-}"
           bash infra/api-traffic.sh
 
   print:
@@ -156,6 +160,7 @@ jobs:
       ENTRA_AUDIENCE: ${{ vars.VELLUM_ENTRA_AUDIENCE }}
       DB_SECRET_VERSIONS: ${{ vars.VELLUM_DB_SECRET_VERSIONS }}
       RECOVERY_APPROVAL: ${{ vars.VELLUM_RECOVERY_APPROVAL }}
+      STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
       RESTORE_OPEN_INSTANCE: ${{ needs.print.outputs.restored_instance }}
       RESTORE_OPEN_EPOCH: ${{ needs.print.outputs.restored_epoch }}
       GH_TOKEN: ${{ github.token }}

@@ -39,6 +39,19 @@ foundation_output() {
     --query "properties.outputs.$1.value" -o tsv
 }
 
+monitor_environment_id() {
+  printf '/subscriptions/%s/resourceGroups/%s/providers/Microsoft.App/managedEnvironments/%s-apps\n' \
+    "$AZURE_SUBSCRIPTION_ID" "$GROUP" "$VELLUM_NAME"
+}
+
+environment_diagnostics() {
+  local id
+  id=$(monitor_environment_id)
+  az rest --method get --url "$id/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview" \
+    --only-show-errors -o json |
+    jq -ce 'select(.nextLink == null) | .value | arrays | select(all(.[]; .name | type == "string"))'
+}
+
 # Stored on the API by the deployment job that follows the successful
 # restore-only fence operation. Keep it scoped to this database and custody ID.
 restore_activation_epoch() {

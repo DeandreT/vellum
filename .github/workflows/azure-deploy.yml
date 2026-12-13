@@ -71,6 +71,7 @@ jobs:
       INSTANCE: ${{ vars.VELLUM_INSTANCE }}
       ENTRA_AUDIENCE: ${{ vars.VELLUM_ENTRA_AUDIENCE }}
       DB_SECRET_VERSIONS: ${{ vars.VELLUM_DB_SECRET_VERSIONS }}
+      STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +117,7 @@ jobs:
       INSTANCE: ${{ vars.VELLUM_INSTANCE }}
       PGUSER: ${{ vars.VELLUM_FENCE_PGUSER }}
       FENCE_SANDBOX_SECRET: ${{ vars.VELLUM_FENCE_SECRET_VERSION }}
+      STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,6 +159,7 @@ jobs:
       FENCED_INSTANCE: ${{ needs.fence.outputs.instance }}
       FENCED_EPOCH: ${{ needs.fence.outputs.epoch }}
       RECOVERY_APPROVAL: ${{ vars.VELLUM_RECOVERY_APPROVAL }}
+      STAGE_APPROVAL: ${{ vars.VELLUM_STAGE_APPROVAL }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

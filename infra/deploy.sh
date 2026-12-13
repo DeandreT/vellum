@@ -2,11 +2,14 @@
 set -euo pipefail
 # shellcheck source=infra/azure-target.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
+# shellcheck source=infra/stage-gate.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/stage-gate.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 command=${1:?Usage: deploy.sh what-if|bootstrap-schema|rollout|restore-ingress}
 require_live_target
 verify_artifact vellum-service "${IMAGE_DIGEST:-}"
+[[ $command == what-if ]] || require_stage_approval deploy
 : "${ENTRA_AUDIENCE:?}" "${CLAIM_EPOCH:?}" "${DB_SECRET_VERSIONS:?}"
 [[ $ENTRA_AUDIENCE =~ $uuid && $AZURE_TENANT_ID =~ $uuid && $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]] ||
   fail 'Invalid audience, tenant or claim epoch.'

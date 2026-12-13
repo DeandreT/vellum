@@ -2,6 +2,8 @@
 set -euo pipefail
 # shellcheck source=infra/azure-target.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
+# shellcheck source=infra/stage-gate.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/stage-gate.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 operation=${1:?Usage: fence-target.sh close|begin-restore|drain|open}
@@ -47,10 +49,12 @@ case "$operation" in
       [[ $EXPECTED_EPOCH != "$CLAIM_EPOCH" ]] || fail 'Specify a fresh epoch for a normal rollout.'
     fi
     record_fence=true
+    require_stage_approval deploy
     ;;
   open)
     : "${CLAIM_EPOCH:?}" "${IMAGE_DIGEST:?}"
     require_artifact
+    require_stage_approval release
     [[ $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]]
     if [[ $STAGE == production ]]; then
       python3 cohort-gate.py || fail 'Production cohort evidence is incomplete or outside the approved scope.'

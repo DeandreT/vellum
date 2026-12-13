@@ -70,6 +70,14 @@ synthetic record shape; these examples do not qualify a site or set policy.
 
 ## Signed rollout and rollback
 
+**Exception: first serial-production upgrade.** The overlapping rollout, stable
+API canary and traffic rollback below do not apply to 0001 + 0003 → 0001 +
+0002 + 0003. Follow the maintenance boundary in `service/README.md`. Disable
+prior revisions, triggers, queued deployments and automatic restart/rollback;
+a zero traffic weight is insufficient. If old and new revisions share access,
+require independently verified isolation before granting the new generation
+access. Stop if the deployment path cannot enforce this separation.
+
 1. Dispatch **Azure service image** from protected `main` after service and studio code are present. Record both `vellum-service` and `vellum-operations` digest references and the source commit. The workflow records SLSA GitHub provenance and a separate keyless Cosign signature for each exact registry digest. Deploy verifies both against the workflow path, protected `main`, source SHA and GitHub OIDC issuer. No placeholder revision or mutable tag is used by ACA. The `what-if` deploy operation runs ARM validation and what-if with the verified service digest without mutating the target.
 2. For an empty database, dispatch `bootstrap-schema`. It runs only the exact `migrate` execution. An administrator on the private admin path applies `service/deploy/postgresql-grants.sql` and `infra/print-fence-grants.sql`, binds the principals to their roles and verifies effective grants. Check that the new database starts with the nil epoch and grants disabled. Run `rollout` with expected nil epoch, a fresh non-nil UUID and both signed digests. For an upgrade, pin current API traffic to a named stable revision first and supply its name; separate DB secret rotation from the app canary. New schemas must remain compatible with the current stable API and the draining workers.
 3. `rollout` closes grants using the same advisory lock as the service, waits for SQL to confirm no unreceipted attempts by failing closed when there are any, then sets the next epoch while still closed. Reconcile remaining attempts with agent journals and evidence before retrying. Never turn a possible physical handoff into a synthetic successful receipt or resubmit work of unknown disposition. Migrate using the signed image, then install API, agent and worker revisions. The old agent epoch cannot grant; do not release during replica overlap. Workers may finish authorized outbox transactions while draining; an HTTP traffic split is not a worker or agent rollout. The shared GitHub concurrency group serializes operations for a stage. Other direct administrators must use the same custody window.

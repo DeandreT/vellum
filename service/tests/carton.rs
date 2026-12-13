@@ -29,6 +29,8 @@ use vellum_service::{
 
 #[path = "carton/faults.rs"]
 mod faults;
+#[path = "carton/production.rs"]
+mod production;
 #[path = "carton/release.rs"]
 mod release;
 #[path = "carton/release_browser.rs"]
@@ -930,5 +932,18 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
                 .unwrap()
                 .success()
         );
+    }
+    if env::var_os("VELLUM_PRODUCTION_FIXTURE").is_some() {
+        production::verify(&production::Fixture {
+            db: &db,
+            worker_db: &worker_db,
+            storage: &storage,
+            api_url: api_url.as_str(),
+            identities: &identities,
+            operator,
+            agent,
+            other_operator,
+        })
+        .await;
     }
 }

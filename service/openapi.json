@@ -46,8 +46,8 @@
     "/v1/tenants/{tenant}/jobs": {
       "post": {
         "operationId": "submitJob",
-        "summary": "Admit one label for a published revision",
-        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision for 203 dpi ZPL (2 MiB maximum). Uncontrolled tenants send data. Controlled tenants send the scoped lookup_id and publication_proof, never raw data. The service verifies operator, route, current activation, revision, expiry and rendered digest against the retained lookup. Retry unchanged with the same tenant, operator and key: authorized normalized replay precedes expiry and current-publication checks. Admission is not a send grant.",
+        "summary": "Admit one carton or an atomic production batch",
+        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision for 203 dpi ZPL (2 MiB maximum). Uncontrolled tenants send data. Controlled tenants send either lookup_id and publication_proof (operator, route, activation, revision, expiry and render must match) or production with a current publication and matching counter. Reservation, rendering and admission are atomic. Preserve record order: reordering changes the request. Exact normalized replay by the same tenant/operator/key checks current access but precedes new reservation, expiry and publication checks. Keys share a namespace with historical reprints. Admission is not a send grant.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Key"}],
         "requestBody": {
@@ -77,7 +77,7 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "Changed input under an existing key (idempotency_conflict for lookup submissions, otherwise conflict), or stale_publication for missing or changed authority, proof or render.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdmissionConflict"}}}},
+          "409": {"description": "Changed input under an existing key (idempotency_conflict for lookup submissions, otherwise conflict), incompatible queue position or unavailable counter range (conflict), or stale_publication for missing or changed authority, proof or render.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdmissionConflict"}}}},
           "410": {"description": "Lookup expired. Resolve the order again before new work.", "content": {"application/json": {"schema": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "lookup_expired"}}}}}},
           "413": {"$ref": "#/components/responses/TooLarge"},
           "415": {"$ref": "#/components/responses/MediaType"},
@@ -229,11 +229,74 @@
         }
       }
     },
+    "/v1/tenants/{tenant}/counters/{counter}": {
+      "put": {
+        "operationId": "seedCounter",
+        "summary": "Import a verified counter once",
+        "description": "Requires Revisions.Publish, tenant publish membership and the label publisher grant. The counter ID and tenant-unique handoff source identify an immutable cutover. Retry the same seed without an Idempotency-Key; never resets the cursor. A changed seed or competing source conflicts.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"name": "counter", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CounterSeed"}}}},
+        "responses": {
+          "201": {"description": "Imported.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Seeded"}}}},
+          "200": {"description": "Identical cutover.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Seeded"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/jobs/{job}/instances": {
+      "get": {
+        "operationId": "jobInstances",
+        "summary": "Read committed instance identities in original serial and copy order",
+        "description": "Jobs.Operate, tenant operate membership and job site assignment. Allocation does not prove output. A reprint returns the selected original IDs and serials. Jobs without allocations return an empty array.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Job"}],
+        "responses": {
+          "200": {"description": "Ordered instances.", "content": {"application/json": {"schema": {"type": "array", "maxItems": 2000, "items": {"$ref": "#/components/schemas/Instance"}}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/jobs/{job}/reprints": {
+      "post": {
+        "operationId": "reprintJob",
+        "summary": "Select retained instances from a captured production job",
+        "description": "Jobs.Operate, tenant operate membership, original site and printer access and label reprint grant. New work requires eligible retained history and captured output; accepted or uncertain is insufficient. The new linked job uses the original revision, route and selected bytes in historical order without new serials. Retry with the same operator, tenant and key: identity includes original job, sorted instance IDs and trimmed reason. The key namespace is shared with job submission.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Job"}, {"$ref": "#/components/parameters/Key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Reprint"}}}},
+        "responses": {
+          "201": {"description": "Linked reprint job.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
+          "200": {"description": "Same reprint job on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict", "description": "Ineligible history or conflicting key."},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
     "/v1/agent/claims": {
       "servers": [{"url": "https://agent.example.invalid"}],
       "post": {
         "operationId": "claimAttempt",
-        "summary": "Request one send grant for an assigned printer",
+        "summary": "Claim one assigned job; ordered production grants only the current queue position",
         "description": "No body. Persist a fresh UUID v4 before each new poll. Both a grant and an empty result are durable per tenant/site/agent/key. Retry a lost response with the same key, even across grant epoch changes. A replay is not another send grant. Only new claims require an enabled, current grant epoch and no restore in progress. An abandoned attempt remains held.",
         "security": [{"Agent": [], "AgentCertificate": []}],
         "parameters": [{"$ref": "#/components/parameters/Key"}],
@@ -294,7 +357,7 @@
           "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Receipt"}, "example": {"outcome": "uncertain"}}}
         },
         "responses": {
-          "204": {"description": "Recorded or identical replay."},
+          "204": {"description": "Recorded or identical replay. Only a new captured or accepted receipt advances an ordered queue; uncertain holds the position."},
           "400": {"$ref": "#/components/responses/BadInput"},
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
@@ -315,6 +378,7 @@
       "AgentCertificate": {"type": "mutualTLS", "description": "Present the unexpired certificate enrolled for this service principal at the dedicated ingress. The ingress supplies certificate identity to the backend; clients do not supply forwarding headers."}
     },
     "parameters": {
+      "Job": {"name": "job", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Label": {"name": "label", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Tenant": {"name": "tenant", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Attempt": {"name": "attempt", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
@@ -477,7 +541,68 @@
       },
       "StalePublication": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"const": "stale_publication"}}},
       "AdmissionConflict": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"enum": ["conflict", "stale_publication", "idempotency_conflict"]}}},
-      "Submit": {"oneOf": [{"$ref": "#/components/schemas/DirectJob"}, {"$ref": "#/components/schemas/LookupJob"}]},
+      "Submit": {"oneOf": [{"$ref": "#/components/schemas/DirectJob"}, {"$ref": "#/components/schemas/LookupJob"}, {"$ref": "#/components/schemas/ProductionJob"}]},
+      "Name": {"type": "string", "maxLength": 200, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"},
+      "CounterSeed": {
+        "type": "object", "additionalProperties": false,
+        "required": ["label_id", "serial_field", "digits", "first_value", "last_value", "handoff"],
+        "description": "Inclusive range must fit digits. Cycle zero is zero-padded decimal; subsequent cycles add a visible cycle-number prefix and hyphen.",
+        "properties": {
+          "label_id": {"$ref": "#/components/schemas/Id"},
+          "serial_field": {"$ref": "#/components/schemas/Name", "maxLength": 128},
+          "digits": {"type": "integer", "minimum": 1, "maximum": 12},
+          "first_value": {"type": "integer", "minimum": 0, "maximum": 999999999999},
+          "last_value": {"type": "integer", "minimum": 0, "maximum": 999999999999},
+          "last_cycle": {"type": "integer", "minimum": 0, "maximum": 9999, "default": 0},
+          "handoff": {
+            "type": "object", "additionalProperties": false, "required": ["source_name", "source_sha256", "verified_next"],
+            "properties": {
+              "source_name": {"$ref": "#/components/schemas/Name"},
+              "source_sha256": {"$ref": "#/components/schemas/Digest"},
+              "verified_next": {"type": "string", "pattern": "^[0-9]{1,12}$", "description": "Exact verified next value within range, with exactly digits characters."}
+            }
+          }
+        }
+      },
+      "Seeded": {"type": "object", "additionalProperties": false, "required": ["counter_id"], "properties": {"counter_id": {"$ref": "#/components/schemas/Id"}}},
+      "ProductionJob": {
+        "type": "object", "additionalProperties": false, "required": ["revision_id", "site_id", "printer_id", "production"],
+        "properties": {
+          "revision_id": {"$ref": "#/components/schemas/Id"}, "site_id": {"$ref": "#/components/schemas/Id"}, "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "production": {
+            "type": "object", "additionalProperties": false, "required": ["counter_id", "publication", "records"],
+            "description": "Unique record IDs. Sum of serial_count multiplied by copies_per_serial must not exceed 2000. Omit counts to default to one; null counts are invalid.",
+            "properties": {
+              "counter_id": {"$ref": "#/components/schemas/Id"},
+              "publication": {"$ref": "#/components/schemas/PublicationProof"},
+              "copies_per_serial": {"$ref": "#/components/schemas/Count"},
+              "queue_sequence": {"type": ["integer", "null"], "minimum": 1, "maximum": 9223372036854775806, "description": "Required on ordered routes, unique and at or above the cursor. Omit for unordered printers."},
+              "records": {"type": "array", "minItems": 1, "maxItems": 500, "items": {"$ref": "#/components/schemas/ProductionRecord"}}
+            }
+          }
+        }
+      },
+      "Count": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 1},
+      "ProductionRecord": {
+        "type": "object", "additionalProperties": false, "required": ["record_id", "data"],
+        "properties": {
+          "record_id": {"$ref": "#/components/schemas/Name"},
+          "serial_count": {"$ref": "#/components/schemas/Count"},
+          "data": {"type": "object", "description": "Omit the counter's serial field; the server binds it as text.", "additionalProperties": {"$ref": "#/components/schemas/Value"}}
+        }
+      },
+      "Instance": {
+        "type": "object", "additionalProperties": false, "required": ["instance_id", "record_id", "serial", "copy_number"],
+        "properties": {
+          "instance_id": {"$ref": "#/components/schemas/Id"}, "record_id": {"$ref": "#/components/schemas/Name"},
+          "serial": {"type": "string", "pattern": "^([1-9][0-9]{0,3}-)?[0-9]{1,12}$"},
+          "copy_number": {"type": "integer", "minimum": 1, "maximum": 2000}
+        }
+      },
+      "Reprint": {
+        "type": "object", "additionalProperties": false, "required": ["instance_ids", "reason"],
+        "properties": {"instance_ids": {"type": "array", "minItems": 1, "maxItems": 2000, "uniqueItems": true, "items": {"$ref": "#/components/schemas/Id"}}, "reason": {"$ref": "#/components/schemas/Reason"}}
+      },
       "LookupJob": {
         "type": "object", "additionalProperties": false, "required": ["revision_id", "site_id", "printer_id", "lookup_id", "publication_proof"],
         "properties": {
@@ -502,6 +627,7 @@
         "type": "object", "additionalProperties": false,
         "required": ["job_id", "revision_id", "site_id", "printer_id", "content_sha256", "content_length", "state"],
         "properties": {
+          "original_job_id": {"$ref": "#/components/schemas/Id", "description": "Present only for a historical reprint, linking to its original production job."},
           "job_id": {"$ref": "#/components/schemas/Id"},
           "revision_id": {"$ref": "#/components/schemas/Id"},
           "site_id": {"$ref": "#/components/schemas/Id"},

@@ -23,6 +23,14 @@ The harness verifies immutability, duplicate submissions and deliveries, tenant
 and agent isolation, service restart, receipt replay, and held and uncertain
 output. Its client writes to a capture file. Nothing goes to a printer.
 
+Set `VELLUM_PRODUCTION_FIXTURE=1` on that same runner to exercise the verified
+counter cutover, release changes, 20 concurrent production batches, duplicate
+and reversed queue deliveries, and the original-value reprint. Optionally set
+`VELLUM_COUNTER_HANDOFF_BIN` to a verified `vellum` executable to feed the
+fixture through `vellum counter-handoff` before submitting the counter proof.
+`VELLUM_BATCH_INTAKE_BIN` runs the production batch submissions and instance
+queries through a verified `vellum-integrations` executable.
+
 An optional `VELLUM_FIXTURE_HOOK` executable runs after those assertions.
 It receives `VELLUM_FIXTURE_API_URL`, `VELLUM_FIXTURE_OPERATOR_TOKEN`, `VELLUM_FIXTURE_AGENT_TOKEN`,
 `VELLUM_FIXTURE_PUBLICATION` (JSON), `VELLUM_FIXTURE_TENANT_ID`,
@@ -88,9 +96,9 @@ Use the actual published `revision_id`. Printer IDs are case-sensitive ASCII
 letters, digits, `.`, `_` and `-`, from 1 to 64 bytes. The response is
 `{"job_id":"<UUID>"}` (`201`). Replay of the same normalized request and key by
 the same operator and tenant returns `200` and the same ID; reusing that key
-with different inputs returns `409`. `sscc` is supplied by the caller; v1 does
-not allocate serials, accept quantities, resolve order IDs, or select a current
-revision automatically.
+with different inputs returns `409`. The single-carton request accepts one
+label and a caller-supplied `sscc`. Packed product `units` does not affect
+label quantity.
 
 `GET /v1/tenants/{tenant_id}/jobs/{job_id}` (`Jobs.Operate`) returns `job_id`,
 `revision_id`, `site_id`, `printer_id`, `content_sha256`, `content_length`, and
@@ -98,6 +106,82 @@ revision automatically.
 `uncertain`, and `queue_failed`. `held` is an unresolved claim or an unverified
 restored job. Neither held nor uncertain output may be printed again
 automatically.
+
+### Production serial batches and reprints
+
+Use the same submit route and operator/site/printer permissions, replacing
+`data` with `production`. The top-level `revision_id` remains required:
+
+```json
+{
+  "counter_id": "56000000-0000-4000-8000-000000000001",
+  "publication": {
+    "label_id": "55000000-0000-4000-8000-000000000001",
+    "package_sha256": "<sha256 from the active publication>",
+    "revision_number": 1,
+    "activation": 3
+  },
+  "copies_per_serial": 2,
+  "queue_sequence": 1,
+  "records": [
+    {
+      "record_id": "J01-0001",
+      "serial_count": 1,
+      "data": {"item":{"type":"text","value":"J01-0001"}}
+    }
+  ]
+}
+```
+
+`serial_count` and `copies_per_serial` default to one. Both are positive. A
+batch accepts up to 500 uniquely identified records and 2,000 total label
+instances, subject to the 2 MiB input and rendered payload limits. Each
+distinct serial is bound as text into the counter's configured template field;
+the client omits that field from the record. Records and their copies retain
+submitted order. Failure to validate, reserve the entire range, render, or
+commit rejects the entire batch. A permitted exact retry returns the same job
+even after publication changes; a fresh key requires the exact current
+publication.
+
+An administrator configures a printer's ordered stream with its initial
+sequence. On such a route, give each production job its intended sequence.
+Out-of-order Azure deliveries cannot grant a job ahead of the cursor. A captured
+or accepted receipt advances the cursor; a pending, held or uncertain position
+does not. The queue still carries only job IDs.
+
+`GET /v1/tenants/{tenant_id}/jobs/{job_id}/instances` returns committed
+`{instance_id,record_id,serial,copy_number}` entries in original record, serial,
+and copy order. This is a record of allocation, independent of physical output.
+On the same job path, `POST .../reprints` with `{instance_ids,reason}` requires
+the operator's original site access, the label's reprint role, and an
+`Idempotency-Key`. Only eligible captured history on the original route can be
+selected. The new job uses the exact stored bytes of the selected original
+instances in original order, with its own attempt and audit. Existing serials,
+original revision, and original data are retained. Reprint does not allocate
+new serials.
+
+### Import a verified counter
+
+`PUT /v1/tenants/{tenant_id}/counters/{counter_id}` requires `Revisions.Publish`
+and the target label's `publisher` role. Supply `label_id`, `serial_field`, `digits`,
+`first_value`, `last_value`, optional `last_cycle` (default zero), and
+`handoff:{source_name,source_sha256,verified_next}`. The fingerprint is the
+SHA-256 of the operator's source evidence; `verified_next` is the exact live
+next value as text, including zeros. Use a tenant-unique source counter key.
+The service never substitutes a saved start or computes the next value from
+printed history. `201` creates the counter with its cutover audit; a repeated
+identical `PUT` returns `200` without resetting its cursor. A different cutover
+for the same identity or source conflicts.
+
+Production records omit the counter field. Bind it as Text in unconditional
+printed content, directly or through concatenation, formatting or GS1. Using
+it only in a condition, a conditional copy or a lookup key is insufficient:
+the service rejects that batch with `422` before allocating any serial.
+
+Cycle zero emits the decimal field at its configured width. An explicitly
+configured subsequent cycle prefixes the decimal field with its cycle number
+and `-` to prevent reuse. A request that does not fit the remaining range
+conflicts without consuming any positions.
 
 ### Controlled release and order proof
 
@@ -119,7 +203,8 @@ The preview hash and length describe the corresponding ZPL bytes. For a new
 controlled job, submit that lookup ID, the exact publication proof, the revision
 ID and the permitted destination. The service reads the authoritative order
 snapshot and compares the active publication and rendered hash in the job
-transaction. It rejects raw caller-supplied records for a controlled tenant.
+transaction. A controlled tenant cannot submit a bare `data` record.
+Production batches use the separate `production` proof and counter contract.
 An authorized exact replay returns the already accepted job even if its lookup
 has expired or its publication has since been withdrawn. `stale_publication`,
 `lookup_expired`, and `idempotency_conflict` distinguish the safe refusals.
@@ -173,6 +258,23 @@ after interruption, record `uncertain` and hold the output for reconciliation.
 
 Build with `cargo build --locked --release --manifest-path service/Cargo.toml`.
 The `vellum-service` processes are `migrate`, `api`, `agent`, and `worker`.
+
+**First serial-production upgrade (applied 0001 + 0003): maintenance only.**
+Pause submissions and publication changes, suspend restarts and autoscaling,
+close grants under the expected epoch as described below, and drain authorized
+attempts and outbox work. Reconcile journals and receipts. Stop every old API,
+agent and worker, block old database and storage access including restart paths,
+and verify no writers or sessions remain. A closed grant only prevents new
+claims; neither an old migrator refusal nor an epoch change isolates writers.
+
+Keep the fence closed. Verify successful 0001 and 0003 checksums, run the new
+migrator to add 0002, and verify all three checksums. If acknowledgement is lost,
+inspect history and resume with that same migrator. Stop on a dirty or divergent
+history. Reapply matching grants and check effective roles before starting only
+the new generation on a fresh closed epoch. Verify publication, lookup and
+same-key replay before separate print release. On failure stay closed and
+repair forward; never reactivate the pre-production revision or remove 0002.
+
 Run migrations as a dedicated role before starting or promoting a
 revision. Runtime processes need a database role with the relevant table
 privileges but no DDL access; use distinct roles and short-lived system

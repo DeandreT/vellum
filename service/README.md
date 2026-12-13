@@ -116,6 +116,14 @@ label quantity.
 restored job. Neither held nor uncertain output may be printed again
 automatically.
 
+For an original connected job with an uncertain receipt, check
+`can_record_disposition`. If true, post `site_id`, `finding` and `evidence_ref`
+to `.../jobs/{job_id}/attempts/{attempt_id}/dispositions` with an `Idempotency-Key`.
+Use `unresolved`, `confirmed_output` or `confirmed_no_output`. Only an unresolved
+finding can be replaced; send its ID as `previous_disposition_id` with a new key.
+A finding leaves the agent receipt and job state unchanged. It does not advance
+the queue or authorize another print.
+
 ### Production serial batches and reprints
 
 Use the same submit route and operator/site/printer permissions, replacing
@@ -163,8 +171,11 @@ does not. The queue still carries only job IDs.
 and copy order. This is a record of allocation, independent of physical output.
 On the same job path, `POST .../reprints` with `{instance_ids,reason}` requires
 the operator's original site access, the label's reprint role, and an
-`Idempotency-Key`. Only eligible captured history on the original route can be
-selected. The new job uses the exact stored bytes of the selected original
+`Idempotency-Key`. For a new reprint, check `can_reprint` on the original job.
+It requires retained history, reprints enabled, no restore hold and either a
+captured receipt or an uncertain receipt with `confirmed_output`. Changing
+retention or reprint policy does not delete evidence or settle open attempts.
+The new job uses the exact stored bytes of the selected original
 instances in original order, with its own attempt and audit. Existing serials,
 original revision, and original data are retained. Reprint does not allocate
 new serials.
@@ -222,7 +233,7 @@ controlled job, submit that lookup ID, the exact publication proof, the revision
 ID and the permitted destination. The service reads the authoritative order
 snapshot and compares the active publication and rendered hash in the job
 transaction. A controlled tenant cannot submit a bare `data` record.
-Production batches use the separate `production` proof and counter contract.
+For explicit batches, supply `production` instead of a lookup.
 An authorized exact replay returns the already accepted job even if its lookup
 has expired or its publication has since been withdrawn. `stale_publication`,
 `lookup_expired`, and `idempotency_conflict` distinguish the safe refusals.
@@ -230,6 +241,31 @@ has expired or its publication has since been withdrawn. `stale_publication`,
 Label mutations and checkout verification share a transaction lock scoped to
 tenant and label. The agent can verify an eligible publication with read-only
 database privileges; it cannot advance or withdraw the publication.
+
+### Bind an operator order to a production counter
+
+Drain old writers before migrating and use matching API, agent and worker
+binaries. Apply the role grants and verify the exact migration history before
+provisioning a binding. Existing orders and lookup snapshots remain unbound.
+When converting an order, pause new lookups and let outstanding unbound
+previews expire before changing the binding.
+
+For a single carton on an unordered printer, the order provisioner can set
+`operator_orders.counter_id` to a counter for the same tenant and label.
+Omit its serial field from the order data. The published design must print
+that Text field unconditionally, as for explicit production batches.
+The service previews the current value without reserving it.
+The operator submits only the scoped lookup and publication proof
+with its route, revision and idempotency key. Operators cannot enter a serial.
+An exhausted counter returns `409 stale_publication` at lookup. Wait for
+availability before looking up the order again. If the candidate is no longer
+available or does not match at submission (`409 stale_publication`), or the
+lookup expired (`410 lookup_expired`), review a fresh preview and submit
+its lookup and proof with a new key. A different lookup under an admitted
+key returns `409 idempotency_conflict`. For a lost response, retry the
+original request with the same key, even after expiry or consumption.
+Use the job's `/instances` endpoint to read the allocated serial. The record
+ID is the lookup UUID.
 
 ### Claim and receipt
 
@@ -329,15 +365,16 @@ or concurrent changes before acting on a roster.
 
 - `agent`: `agent_id`, `enabled`, `enrollment_available` (an unexpired
   enrollment exists), `last_contact`, `contact` and `needs_reconciliation`
-  (number of attempts listed for this agent). Enrollment and enablement are
-  separate. The inventory returns no certificate or principal details.
+  (missing receipts plus uncertain receipts without a terminal finding).
+  Enrollment and enablement are separate. The inventory returns no certificate
+  or principal details.
 - `printer`: `printer_id`. Agents and printers appear even without an
   `assignment` linking their `agent_id` and `printer_id`.
 - `attempt`: `attempt_id`, `agent_id`, `printer_id`, `claimed_at`, `offline`
   and `state`. `awaiting_receipt` includes reserved offline work; follow its
-  original journal procedure. `uncertain` is a recorded outcome requiring
-  manual reconciliation, not permission to submit another receipt or print.
-  The count can remain nonzero after manual investigation.
+  original journal procedure. An `uncertain` attempt stays visible after
+  `confirmed_output` or `confirmed_no_output` removes it from both the fleet
+  and label policy counts. Offline uncertainty still counts.
 
 `last_contact` is the server's sampled time of an authenticated, enabled
 agent's ordinary claim or receipt request, or a successful offline checkout
@@ -447,6 +484,12 @@ Verify retained publication, scoped lookup, exact job replay, counter and queue
 continuity before separate print release. Configure stock under the print lock
 before enabling offline preparation. On failure stay closed and repair forward;
 never remove migrations or reactivate a three-migration writer.
+
+**Upgrading from 0006:** Pause new work, close claims, reconcile outstanding
+attempts and isolate all old writers as above. Run the target release's
+`migrate` through 0010 in order in one maintenance window. Reapply matching
+grants and verify the full history for each role before restarting. Migration
+0009 does not grant anyone permission to change retention policy.
 
 `api`, `agent` and `worker` check the exact successful SQLx migration versions
 and checksums before serving or processing work. `vellum-service check-compatibility`

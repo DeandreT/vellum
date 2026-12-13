@@ -57,6 +57,25 @@ pub(crate) struct RenderedBatch {
 }
 
 impl Batch {
+    pub(crate) fn from_lookup(
+        counter_id: Uuid,
+        publication: PublicationProof,
+        lookup_id: Uuid,
+        data: Record,
+    ) -> Self {
+        Self {
+            counter_id,
+            publication,
+            copies_per_serial: 1,
+            queue_sequence: None,
+            records: vec![InputRecord {
+                record_id: lookup_id.to_string(),
+                serial_count: 1,
+                data,
+            }],
+        }
+    }
+
     pub(crate) fn check_offline(&self) -> Result<(), ApiError> {
         if self.serial_count()? != 1 || self.copies_per_serial != 1 || self.queue_sequence.is_some()
         {

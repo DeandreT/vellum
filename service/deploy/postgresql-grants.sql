@@ -37,6 +37,8 @@ GRANT SELECT (epoch, enabled) ON print_grants TO vellum_api;
 GRANT SELECT ON agents, agent_printers, printer_stock_profiles TO vellum_api;
 GRANT INSERT (id, tenant_id, site_id, agent_id, printer_id, job_id) ON attempts TO vellum_api;
 GRANT SELECT, INSERT ON offline_print_grants TO vellum_api;
+GRANT SELECT, INSERT ON attempt_dispositions TO vellum_api;
+GRANT SELECT ON current_dispositions TO vellum_api;
 GRANT SELECT ON agents, agent_printers, agent_certificates, print_grants, jobs, attempts, claim_requests, receipts TO vellum_agent;
 GRANT SELECT (job_id, tenant_id, site_id, printer_id, queue_sequence) ON production_jobs TO vellum_agent;
 GRANT SELECT ON production_queues TO vellum_agent;
@@ -81,4 +83,10 @@ GRANT INSERT ON agent_heartbeats TO vellum_agent;
 GRANT UPDATE (last_emitted) ON agent_heartbeats TO vellum_agent;
 GRANT SELECT ON service_queue_sample TO vellum_worker;
 GRANT SELECT (created_at) ON jobs TO vellum_worker;
+
+GRANT SELECT (tenant_id, label_id, generation, actor_id, action, reason, revision_number)
+    ON release_events TO vellum_api, vellum_worker;
+GRANT SELECT ON release_approval_keys, release_approval_challenges, release_approval_signatures
+    TO vellum_api, vellum_worker;
+GRANT INSERT ON release_approval_challenges, release_approval_signatures TO vellum_api;
 COMMIT;

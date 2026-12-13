@@ -128,7 +128,6 @@ async fn reprint_job(
     );
     let mut tx = app.db.begin().await?;
     let original = reprint::Original::load(&mut tx, tenant, actor, original_job).await?;
-    require_label_role(&mut tx, tenant, original.label_id, actor, "reprint").await?;
     let route = JobRoute {
         tenant,
         site: original.site_id,
@@ -141,7 +140,9 @@ async fn reprint_job(
         request_sha: &request_sha,
         revision_id: original.revision_id,
     };
-    if let Some(job_id) = admission.replay(&mut tx).await? {
+    let replay = admission.replay(&mut tx).await?;
+    require_label_role(&mut tx, tenant, original.label_id, actor, "reprint").await?;
+    if let Some(job_id) = replay {
         tx.commit().await?;
         return Ok((StatusCode::OK, Json(Submitted { job_id })));
     }

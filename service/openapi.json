@@ -72,13 +72,13 @@
         },
         "responses": {
           "201": {"description": "Admitted and queued for dispatch.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
-          "200": {"description": "Same job on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
+          "200": {"description": "Same job on replay. After a lost response, retry the original request with the same operator and key, even if the lookup has expired or its serial was consumed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Submitted"}}}},
           "400": {"$ref": "#/components/responses/BadInput"},
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "Changed input under an existing key (idempotency_conflict for lookup submissions, otherwise conflict), incompatible queue position or unavailable counter range (conflict), or stale_publication for missing or changed authority, proof or render.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdmissionConflict"}}}},
-          "410": {"description": "Lookup expired. Resolve the order again before new work.", "content": {"application/json": {"schema": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "lookup_expired"}}}}}},
+          "409": {"description": "Changed input under an existing key (idempotency_conflict for lookup submissions, otherwise conflict), incompatible queue position or unavailable explicit production range (conflict), or stale_publication for missing or changed authority, proof or render. A bound lookup also returns stale_publication if the previewed serial is unavailable or no longer matches. For a stale lookup, resolve the order again and review the new preview. A different lookup is a new request: use its proof and a fresh key.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdmissionConflict"}}}},
+          "410": {"description": "Lookup expired. For new work, resolve the order again, review the preview and submit the new lookup and proof with a fresh key.", "content": {"application/json": {"schema": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "lookup_expired"}}}}}},
           "413": {"$ref": "#/components/responses/TooLarge"},
           "415": {"$ref": "#/components/responses/MediaType"},
           "422": {"$ref": "#/components/responses/Invalid"},
@@ -90,7 +90,7 @@
       "get": {
         "operationId": "jobStatus",
         "summary": "Read job state and payload metadata",
-        "description": "Requires Jobs.Operate, tenant operate membership and assignment to the job site. Inaccessible jobs return 404. This does not return label bytes. Includes authorized offline reservations without an outbox row; unresolved attempts are held.",
+        "description": "Requires Jobs.Operate, tenant operate membership and assignment to the job site. Inaccessible jobs return 404. Includes authorized offline reservations without an outbox row. The agent outcome and state remain uncertain even after an operator records a terminal finding. The current finding and caller capabilities are separate from the receipt. Neither a finding nor a status read authorizes dispatch.",
         "security": [{"Human": []}],
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
@@ -123,6 +123,62 @@
         }
       }
     },
+    "/v1/tenants/{tenant}/labels/{label}/versions/{number}/package": {
+      "get": {
+        "operationId": "downloadPackage",
+        "summary": "Download an exact verified label version for review",
+        "description": "Requires a controlled tenant, Releases.Review and the label reviewer grant. The version must be the in-review candidate, current publication or a retained publication with history enabled. Review access is independent of reprint permission. Keep the attachment private. Verify the SHA-256 of the entire .vpack against the expected revision before review, not just its embedded template digest.",
+        "security": [{"Human": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"},
+          {"name": "number", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact retained .vpack bytes, not base64.",
+            "headers": {
+              "Cache-Control": {"$ref": "#/components/headers/NoStore"},
+              "Content-Disposition": {"required": true, "schema": {"type": "string"}, "description": "attachment; filename=\"{label}-{number}.vpack\""},
+              "X-Vellum-Revision-Id": {"required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+              "X-Vellum-Revision-Number": {"required": true, "schema": {"$ref": "#/components/schemas/Positive"}},
+              "X-Vellum-Package-Sha256": {"required": true, "schema": {"$ref": "#/components/schemas/Digest"}}
+            },
+            "content": {"application/octet-stream": {}}
+          },
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "Version absent or unavailable for inspection."},
+          "503": {"$ref": "#/components/responses/Unavailable", "description": "Stored object unavailable, corrupt or unverifiable, or dependency unavailable."}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/labels/{label}/approval-challenges": {
+      "post": {
+        "operationId": "approvalChallenge",
+        "summary": "Request a five-minute challenge for independent approval",
+        "description": "Requires a controlled tenant, Releases.Review, the label reviewer grant, an eligible reviewer distinct from the author and an active key bound to the reviewer. Echo the current expected state and provide the reason for approval. Maximum 32768 bytes. A challenge neither approves nor publishes. Inspect the transcript and sign its exact UTF-8 bytes without parsing and reserializing it. Submit the detached Ed25519 signature with the same expected state and trimmed reason to transitions before expiry. Single use; no idempotency key.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChallengeRequest"}}}},
+        "responses": {
+          "201": {
+            "description": "Challenge issued to this reviewer.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChallengeReceipt"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden", "description": "Reviewer, scope, independence or active key requirement not met."},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/ReleaseConflict"},
+          "413": {"$ref": "#/components/responses/DecisionTooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
     "/v1/tenants/{tenant}/labels/{label}/candidates": {
       "post": {
         "operationId": "createCandidate",
@@ -149,7 +205,7 @@
       "post": {
         "operationId": "transitionRelease",
         "summary": "Apply a conditional release decision",
-        "description": "Requires the corresponding stored label grant and delegated scope. The author submits a draft (Releases.Author); a distinct reviewer approves or rejects in review (Releases.Review); a publisher distinct from author and reviewer publishes an approved revision (Releases.Publish). A publisher can withdraw the current publication. Refresh expected and allowed_actions after a conflict.",
+        "description": "Maximum 32768 bytes. Requires the corresponding stored label grant and delegated scope in a controlled tenant. The author submits a draft (Releases.Author); a distinct reviewer approves or rejects in review (Releases.Review). Only approve accepts a proof, required when the label mandates it. A publisher distinct from author and reviewer publishes an approved revision (Releases.Publish) after required evidence is verified. A publisher can withdraw the current publication. Refresh expected and allowed_actions after a conflict.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Change"}}}},
@@ -159,10 +215,16 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"$ref": "#/components/responses/ReleaseConflict"},
-          "413": {"$ref": "#/components/responses/TooLarge"},
+          "409": {"$ref": "#/components/responses/DecisionConflict"},
+          "413": {"$ref": "#/components/responses/DecisionTooLarge"},
           "415": {"$ref": "#/components/responses/MediaType"},
-          "422": {"$ref": "#/components/responses/Invalid"},
+          "422": {
+            "description": "Malformed JSON shape (text), invalid request or invalid signed approval, including wrong action, mismatched binding, revoked key, expired or already consumed challenge, or invalid signature.",
+            "content": {
+              "text/plain": {"schema": {"type": "string"}},
+              "application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/InvalidRequest"}, {"$ref": "#/components/schemas/InvalidApproval"}]}}
+            }
+          },
           "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
@@ -171,7 +233,7 @@
       "post": {
         "operationId": "scheduleRelease",
         "summary": "Schedule a future publication or withdrawal",
-        "description": "Requires Releases.Publish and label publisher authority for the decision. The worker rechecks authority and expected release at execution. Creation returns the current snapshot, not an executed change. No idempotency key; do not blindly retry.",
+        "description": "Requires Releases.Publish and label publisher authority for the decision. Required signed approval evidence is verified for publication both at scheduling and at dispatch. The worker rechecks authority and expected release at execution. Creation returns the current snapshot, not an executed change. No idempotency key; do not blindly retry.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Label"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TimedChange"}}}},
@@ -181,7 +243,7 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"$ref": "#/components/responses/ReleaseConflict"},
+          "409": {"$ref": "#/components/responses/DecisionConflict"},
           "413": {"$ref": "#/components/responses/TooLarge"},
           "415": {"$ref": "#/components/responses/MediaType"},
           "422": {"$ref": "#/components/responses/Invalid"},
@@ -252,17 +314,17 @@
       "post": {
         "operationId": "lookupOrder",
         "summary": "Resolve an assigned order into a scoped preview",
-        "description": "Jobs.Operate, tenant operate membership and site assignment required. A fresh lookup is bound to the operator, route, activation and order data (default lifetime 15 minutes). The SVG is for display; digest and length describe the ZPL bytes. This does not submit a job.",
+        "description": "Jobs.Operate, tenant operate membership and site assignment required. A fresh lookup is bound to the operator, route, activation and order data (default lifetime 15 minutes). The SVG is for display; digest and length describe the ZPL bytes. Preview does not submit a job or reserve a serial. For a bound order the service selects the serial; the operator cannot supply or edit it.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"name": "site", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Scan"}, "example": {"order_key": "SO-482613"}}}},
         "responses": {
-          "200": {"description": "Scoped preview and publication details. The full order record stays on the server.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Lookup"}}}},
+          "200": {"description": "Scoped preview and publication details. Optional operator_form contains presentation labels only, never variable names or order data. It grants no permission and supplies no submitted values or routing.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Lookup"}}}},
           "400": {"$ref": "#/components/responses/BadInput"},
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"$ref": "#/components/responses/Stale"},
+          "409": {"$ref": "#/components/responses/Stale", "description": "No matching active publication or no available serial for the bound order (including an exhausted counter). Resolve the order again once availability is restored."},
           "413": {"$ref": "#/components/responses/TooLarge"},
           "415": {"$ref": "#/components/responses/MediaType"},
           "422": {"$ref": "#/components/responses/Invalid"},
@@ -310,11 +372,38 @@
         }
       }
     },
+    "/v1/tenants/{tenant}/jobs/{job}/attempts/{attempt_id}/dispositions": {
+      "post": {
+        "operationId": "recordDisposition",
+        "summary": "Record operator evidence for an uncertain connected attempt",
+        "description": "Requires Jobs.Operate, tenant operate membership and current site assignment. Only an original connected job with an outbox row qualifies. A new finding requires an uncertain receipt and no restore hold. Omit previous_disposition_id or send null for the first finding; to supersede an unresolved finding, send its current ID with a fresh key. Terminal findings cannot be superseded. Replay is scoped to tenant, actor and key, rechecks access and returns the original result even after supersession. Preserve the exact evidence reference, finding, attempt and predecessor. A new finding records the site audit event attempt_disposition_recorded. It does not alter the receipt, advance a queue, grant a send or create a reprint.",
+        "security": [{"Human": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Job"},
+          {"name": "attempt_id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+          {"$ref": "#/components/parameters/Key"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DispositionRequest"}}}},
+        "responses": {
+          "201": {"description": "New evidence recorded.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Finding"}}}},
+          "200": {"description": "Authorized replay, not necessarily the current finding.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Finding"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "Attempt missing, outside the requested job or assigned site, offline or a historical reprint."},
+          "409": {"$ref": "#/components/responses/Conflict", "description": "Changed replay, held job, absent or non-uncertain receipt, stale predecessor or terminal finding."},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid", "description": "Invalid key, finding, evidence reference or JSON shape."},
+          "503": {"$ref": "#/components/responses/Unavailable", "description": "New writes fenced during restore or dependency unavailable."}
+        }
+      }
+    },
     "/v1/tenants/{tenant}/jobs/{job}/reprints": {
       "post": {
         "operationId": "reprintJob",
-        "summary": "Select retained instances from a captured production job",
-        "description": "Jobs.Operate, tenant operate membership, original site and printer access and label reprint grant. New work requires eligible retained history and captured output; accepted or uncertain is insufficient. The new linked job uses the original revision, route and selected bytes in historical order without new serials. Retry with the same operator, tenant and key: identity includes original job, sorted instance IDs and trimmed reason. The key namespace is shared with job submission.",
+        "summary": "Request a separate historical reprint of selected production instances",
+        "description": "Requires Jobs.Operate, tenant operate membership, original site and printer access and the label reprint grant, including on replay. New work requires retained history, reprint policy enabled, no restore hold and either captured without a finding or uncertain with confirmed_output. Missing receipts, accepted, unresolved and confirmed_no_output do not qualify. The new linked job uses the original revision, route and selected bytes in historical order without new serials. Retry with the same operator, tenant and key: identity includes original job, sorted instance IDs and trimmed reason. The key namespace is shared with job submission.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Job"}, {"$ref": "#/components/parameters/Key"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Reprint"}}}},
@@ -641,6 +730,11 @@
       }
     },
     "responses": {
+      "DecisionTooLarge": {"description": "JSON body exceeds 32768 bytes.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+      "DecisionConflict": {
+        "description": "A stage conflict, stale expected state or required signed approval evidence missing or unverifiable.",
+        "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/Conflict"}, {"$ref": "#/components/schemas/StalePublication"}, {"$ref": "#/components/schemas/SignedApprovalRequired"}]}}}
+      },
       "Snapshot": {"description": "Actor-specific release snapshot.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Snapshot"}}}},
       "Stale": {"description": "No matching active publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StalePublication"}}}},
       "ReleaseConflict": {"description": "Refresh stale expected state; a stage or revision conflict requires a different decision.", "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/StalePublication"}, {"$ref": "#/components/schemas/Conflict"}]}}}},
@@ -755,7 +849,7 @@
               "enrollment_available": {"type": "boolean"},
               "last_contact": {"oneOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]},
               "contact": {"enum": ["never", "recent", "stale"]},
-              "needs_reconciliation": {"type": "integer", "minimum": 0}
+              "needs_reconciliation": {"type": "integer", "minimum": 0, "description": "Counts missing receipts and uncertain receipts without a current confirmed_output or confirmed_no_output finding for that tenant, site, job and attempt. Offline uncertainty still counts. Terminal findings reduce the count but do not remove raw uncertain attempt rows."}
             }
           },
           {
@@ -1079,7 +1173,7 @@
           },
           "published": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/PublicationRef"}]},
           "expected": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Expected"}]},
-          "allowed_actions": {"type": "array", "items": {"enum": ["create_candidate", "submit_for_review", "approve", "reject", "publish", "withdraw", "schedule_publish", "schedule_withdraw"]}}
+          "allowed_actions": {"type": "array", "description": "Caller-specific. publish and schedule_publish are omitted when required signed evidence is unavailable.", "items": {"enum": ["create_candidate", "submit_for_review", "approve", "reject", "publish", "withdraw", "schedule_publish", "schedule_withdraw"]}}
         }
       },
       "Reason": {"type": "string", "pattern": "\\S", "description": "After trimming, 1–1000 characters."},
@@ -1087,33 +1181,55 @@
         "type": "object", "additionalProperties": false, "required": ["package", "reason"],
         "properties": {"package": {"$ref": "#/components/schemas/RevisionPackage"}, "reason": {"$ref": "#/components/schemas/Reason"}, "expected": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Expected"}]}}
       },
+      "SignedApprovalRequired": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "signed_approval_required"}}},
+      "InvalidApproval": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "invalid_signed_approval"}}},
+      "ChallengeRequest": {
+        "type": "object", "additionalProperties": false, "required": ["key_id", "expected", "reason"],
+        "properties": {"key_id": {"$ref": "#/components/schemas/Id"}, "expected": {"$ref": "#/components/schemas/Expected"}, "reason": {"$ref": "#/components/schemas/Reason"}}
+      },
+      "ChallengeReceipt": {
+        "type": "object", "additionalProperties": false, "required": ["challenge_id", "transcript", "expires_at"],
+        "properties": {
+          "challenge_id": {"$ref": "#/components/schemas/Id"},
+          "transcript": {"type": "string", "minLength": 1, "description": "Exact text to sign, bound to domain, meaning, tenant, label, reviewer, key, expected release, action, reason, times and challenge."},
+          "expires_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "ApprovalProof": {
+        "type": "object", "additionalProperties": false, "required": ["challenge_id", "signature"],
+        "properties": {"challenge_id": {"$ref": "#/components/schemas/Id"}, "signature": {"type": "string", "minLength": 128, "maxLength": 128, "pattern": "^[0-9a-f]{128}$"}}
+      },
       "Change": {
         "type": "object", "additionalProperties": false, "required": ["expected", "action", "reason"],
-        "properties": {"expected": {"$ref": "#/components/schemas/Expected"}, "action": {"enum": ["submit_for_review", "approve", "reject", "publish", "withdraw"]}, "reason": {"$ref": "#/components/schemas/Reason"}}
+        "properties": {
+          "expected": {"$ref": "#/components/schemas/Expected"}, "action": {"enum": ["submit_for_review", "approve", "reject", "publish", "withdraw"]},
+          "reason": {"$ref": "#/components/schemas/Reason"}, "approval": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/ApprovalProof"}]}
+        },
+        "if": {"properties": {"action": {"const": "approve"}}},
+        "else": {"properties": {"approval": {"type": "null"}}}
       },
       "TimedChange": {
         "type": "object", "additionalProperties": false, "required": ["expected", "action", "reason", "due_at"],
         "properties": {"expected": {"$ref": "#/components/schemas/Expected"}, "action": {"enum": ["publish", "withdraw"]}, "reason": {"$ref": "#/components/schemas/Reason"}, "due_at": {"type": "string", "format": "date-time", "description": "RFC 3339, strictly in the future."}}
       },
       "Scan": {"type": "object", "additionalProperties": false, "required": ["order_key"], "properties": {"order_key": {"type": "string", "pattern": "\\S", "description": "Trimmed key must be 1–128 UTF-8 bytes with no control characters."}}},
+      "DisplayLabel": {"type": "string", "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$", "maxLength": 256, "description": "Printable, nonblank, at most 256 UTF-8 bytes."},
+      "OperatorPresentation": {
+        "type": "object", "additionalProperties": false, "required": ["title", "fields"],
+        "properties": {
+          "title": {"$ref": "#/components/schemas/DisplayLabel"},
+          "fields": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"type": "object", "additionalProperties": false, "required": ["label"], "properties": {"label": {"$ref": "#/components/schemas/DisplayLabel"}}}}
+        }
+      },
       "Lookup": {
         "type": "object", "additionalProperties": false, "required": ["lookup_id", "label_id", "publication", "stock", "printer_ids", "max_copies", "preview"],
         "properties": {
           "lookup_id": {"$ref": "#/components/schemas/Id"}, "label_id": {"$ref": "#/components/schemas/Id"},
+          "operator_form": {"$ref": "#/components/schemas/OperatorPresentation", "description": "Ordered display labels from the verified template. Omitted when the template has no form."},
           "publication": {"$ref": "#/components/schemas/PublicationRef"},
           "stock": {"type": "object", "additionalProperties": false, "required": ["width_mm", "height_mm", "dpi", "format"], "properties": {"width_mm": {"const": 101.6}, "height_mm": {"const": 152.4}, "dpi": {"const": 203}, "format": {"const": "zpl"}}},
           "printer_ids": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/components/schemas/Printer"}},
           "max_copies": {"const": 1},
-          "operator_form": {
-            "type": "object", "additionalProperties": false, "required": ["title", "fields"],
-            "properties": {
-              "title": {"type": "string", "minLength": 1, "maxLength": 256},
-              "fields": {
-                "type": "array", "minItems": 1, "maxItems": 128,
-                "items": {"type": "object", "additionalProperties": false, "required": ["label"], "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 256}}}
-              }
-            }
-          },
           "preview": {"type": "object", "additionalProperties": false, "required": ["svg", "content_sha256", "content_length"], "properties": {"svg": {"type": "string"}, "content_sha256": {"$ref": "#/components/schemas/Digest"}, "content_length": {"$ref": "#/components/schemas/Length"}}}
         }
       },
@@ -1201,10 +1317,62 @@
         "type": "object", "additionalProperties": false, "required": ["job_id"],
         "properties": {"job_id": {"$ref": "#/components/schemas/Id"}}
       },
+      "FindingKind": {"type": "string", "enum": ["unresolved", "confirmed_output", "confirmed_no_output"], "description": "Operator evidence, not device confirmation. Neither terminal finding clears a restore hold or dispatches work."},
+      "EvidenceRef": {
+        "type": "string", "minLength": 1, "maxLength": 500,
+        "allOf": [{"pattern": "\\S"}, {"not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"}}],
+        "description": "Nonblank evidence reference, at most 500 characters including whitespace, no control characters. Compared verbatim on replay."
+      },
+      "DispositionRequest": {
+        "type": "object", "additionalProperties": false, "required": ["site_id", "finding", "evidence_ref"],
+        "properties": {
+          "site_id": {"$ref": "#/components/schemas/Id"},
+          "finding": {"$ref": "#/components/schemas/FindingKind"},
+          "evidence_ref": {"$ref": "#/components/schemas/EvidenceRef"},
+          "previous_disposition_id": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Id"}]}
+        }
+      },
+      "Finding": {
+        "type": "object", "additionalProperties": false, "required": ["id", "actor_id", "recorded_at", "finding", "evidence_ref"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Id"},
+          "actor_id": {"$ref": "#/components/schemas/Id"},
+          "recorded_at": {"type": "string", "format": "date-time"},
+          "finding": {"$ref": "#/components/schemas/FindingKind"},
+          "evidence_ref": {"$ref": "#/components/schemas/EvidenceRef"}
+        }
+      },
       "JobStatus": {
         "type": "object", "additionalProperties": false,
-        "required": ["job_id", "revision_id", "site_id", "printer_id", "content_sha256", "content_length", "state"],
+        "required": ["job_id", "revision_id", "site_id", "printer_id", "content_sha256", "content_length", "state", "attempt_id", "agent_outcome", "disposition", "can_record_disposition", "reprint_eligible", "can_reprint"],
+        "allOf": [
+          {
+            "if": {"properties": {"disposition": {"type": "object"}}},
+            "then": {"properties": {"agent_outcome": {"const": "uncertain"}, "state": {"const": "uncertain"}}}
+          },
+          {
+            "if": {"properties": {"can_record_disposition": {"const": true}}},
+            "then": {"properties": {"agent_outcome": {"const": "uncertain"}, "disposition": {"properties": {"finding": {"const": "unresolved"}}}}}
+          },
+          {
+            "if": {"properties": {"can_reprint": {"const": true}}},
+            "then": {"properties": {"reprint_eligible": {"const": true}}}
+          },
+          {
+            "if": {"properties": {"reprint_eligible": {"const": true}}},
+            "then": {"oneOf": [
+              {"properties": {"agent_outcome": {"const": "captured"}, "disposition": {"type": "null"}}},
+              {"properties": {"agent_outcome": {"const": "uncertain"}, "disposition": {"type": "object", "properties": {"finding": {"const": "confirmed_output"}}}}}
+            ]}
+          }
+        ],
         "properties": {
+          "attempt_id": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Id"}]},
+          "agent_outcome": {"enum": [null, "captured", "accepted", "uncertain"], "description": "Original agent receipt outcome, null before receipt."},
+          "disposition": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Finding"}], "description": "Current operator finding, null when absent."},
+          "can_record_disposition": {"type": "boolean", "description": "Connected original, uncertain receipt, no terminal finding, restore fence or hold."},
+          "reprint_eligible": {"type": "boolean", "description": "History, policy, hold and outcome checks pass, independent of this caller's reprint grant."},
+          "can_reprint": {"type": "boolean", "description": "Eligible and caller has the label reprint role. A separate authorized reprint request is still required."},
           "original_job_id": {"$ref": "#/components/schemas/Id", "description": "Present only for a historical reprint, linking to its original production job."},
           "job_id": {"$ref": "#/components/schemas/Id"},
           "revision_id": {"$ref": "#/components/schemas/Id"},

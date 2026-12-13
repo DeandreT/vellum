@@ -17,6 +17,7 @@ use super::{PublicationProof, active_publication, check_current, routes::Publica
 use crate::{
     api::{ApiError, App, carton_template, human},
     auth::Scope,
+    production::SerialRange,
 };
 
 #[cfg(test)]
@@ -54,13 +55,23 @@ pub(super) fn openapi_samples(
     samples["activePublication"] = json!({"200": active});
     samples["lookupOrder"] = json!({"request": scan, "200": lookup});
     assert!(samples["lookupOrder"]["200"].get("data").is_none());
-    lookup.operator_form = Some(OperatorForm {
-        title: "Dispatch".into(),
-        fields: vec![FieldLabel {
-            label: "Quantity".into(),
-        }],
-    });
-    samples["lookupOrder"]["200:form"] = json!(lookup);
+    assert!(samples["lookupOrder"]["200"].get("operator_form").is_none());
+    let package: ir::RevisionPackage =
+        from_value(samples["publishRevision"]["request:v2"].clone()).unwrap();
+    lookup.operator_form = package
+        .verify()
+        .unwrap()
+        .operator_form
+        .map(OperatorForm::from);
+    let presented = json!(lookup);
+    assert_eq!(
+        presented["operator_form"],
+        json!({
+            "title": "Confirm carton", "fields": [{"label": "Order number"}]
+        })
+    );
+    assert!(presented.get("data").is_none());
+    samples["lookupOrder"]["200:form"] = presented;
 }
 
 #[cfg(test)]
@@ -212,16 +223,44 @@ async fn order(
         return Err(ApiError::Invalid);
     }
     let mut tx = app.db.begin().await?;
-    let (label_id, printer_id, DbJson(data)): (Uuid, String, DbJson<Record>) = sqlx::query_as(
-        "SELECT o.label_id, o.printer_id, o.data FROM operator_orders o JOIN site_operators so USING (tenant_id, site_id)
+    let (label_id, printer_id, DbJson(mut data), counter): (Uuid, String, DbJson<Record>, Option<Uuid>) = sqlx::query_as(
+        "SELECT o.label_id, o.printer_id, o.data, o.counter_id FROM operator_orders o JOIN site_operators so USING (tenant_id, site_id)
          WHERE o.tenant_id = $1 AND o.site_id = $2 AND o.order_key = $3 AND so.subject = $4",
     )
     .bind(tenant).bind(site).bind(order_key).bind(subject).fetch_optional(&mut *tx).await?
     .ok_or(ApiError::NotFound)?;
     let published = active_publication(&mut tx, tenant, label_id).await?;
     let template = carton_template(&app, tenant, &published.revision.package_sha256).await?;
+    // Advisory only: no row lock or cursor write while the operator reviews.
+    let candidate: Option<SerialRange> =
+        if let Some(id) = counter {
+            let range: SerialRange = sqlx::query_as(
+            "SELECT serial_field, digits, first_value, last_value, next_ordinal AS first_ordinal
+             FROM serial_counters WHERE tenant_id=$1 AND id=$2 AND label_id=$3
+               AND next_ordinal < (last_value-first_value+1)*(last_cycle+1)",
+        )
+        .bind(tenant).bind(id).bind(label_id).fetch_optional(&mut *tx).await?
+        .ok_or(ApiError::StalePublication)?;
+            if data.contains_key(&range.serial_field) {
+                return Err(ApiError::Invalid);
+            }
+            Some(range)
+        } else {
+            None
+        };
+    let ordinal = candidate.as_ref().map(|range| range.first_ordinal);
     let (data, stock, preview, operator_form) = tokio::task::spawn_blocking(move || {
+        if let Some(range) = &candidate {
+            data.insert(
+                range.serial_field.clone(),
+                ir::Value::Text(range.text(range.first_ordinal)),
+            );
+        }
         let (stock, preview) = render_preview(&template, &data)?;
+        // Never persist an operator-supplied or guessed serial as input data.
+        if let Some(range) = candidate {
+            data.remove(&range.serial_field);
+        }
         Ok::<_, ApiError>((
             data,
             stock,
@@ -240,11 +279,13 @@ async fn order(
     let lookup_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO operator_lookups
-         (id, tenant_id, site_id, operator_id, label_id, revision_id, publication_proof, printer_id, data, content_sha256)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+         (id, tenant_id, site_id, operator_id, label_id, revision_id, publication_proof, printer_id, data, content_sha256,
+          counter_id, candidate_ordinal)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(lookup_id).bind(tenant).bind(site).bind(subject).bind(label_id).bind(published.revision.id)
     .bind(DbJson(proof)).bind(&printer_id).bind(DbJson(&data)).bind(preview.content_sha256.as_str())
+    .bind(counter).bind(ordinal)
     .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(Lookup {
@@ -396,26 +437,38 @@ pub(crate) struct ScopedLookup<'a> {
     pub proof: &'a PublicationProof,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct Snapshot {
+    #[sqlx(json)]
+    pub data: Record,
+    #[sqlx(json)]
+    publication_proof: PublicationProof,
+    expires_at: OffsetDateTime,
+    pub content_sha256: String,
+    pub counter_id: Option<Uuid>,
+    pub candidate_ordinal: Option<i64>,
+}
+
 pub(crate) async fn resolve(
     tx: &mut PgConnection,
     request: ScopedLookup<'_>,
-) -> Result<(Record, String), ApiError> {
-    let (DbJson(data), DbJson(proof), expires, hash): (DbJson<Record>, DbJson<PublicationProof>, OffsetDateTime, String) = sqlx::query_as(
-        "SELECT data, publication_proof, expires_at, content_sha256 FROM operator_lookups
+) -> Result<Snapshot, ApiError> {
+    let snapshot: Snapshot = sqlx::query_as(
+        "SELECT data, publication_proof, expires_at, content_sha256, counter_id, candidate_ordinal FROM operator_lookups
          WHERE id = $1 AND tenant_id = $2 AND site_id = $3 AND operator_id = $4 AND printer_id = $5 AND revision_id = $6",
     )
     .bind(request.id).bind(request.tenant).bind(request.site).bind(request.operator).bind(request.printer)
     .bind(request.revision).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
-    if &proof != request.proof {
+    if &snapshot.publication_proof != request.proof {
         return Err(ApiError::StalePublication);
     }
     check_current(tx, request.tenant, request.revision, request.proof).await?;
     let expired: bool = sqlx::query_scalar("SELECT clock_timestamp() >= $1")
-        .bind(expires)
+        .bind(snapshot.expires_at)
         .fetch_one(tx)
         .await?;
     if expired {
         return Err(ApiError::LookupExpired);
     }
-    Ok((data, hash))
+    Ok(snapshot)
 }

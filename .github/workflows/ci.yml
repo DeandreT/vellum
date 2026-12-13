@@ -35,6 +35,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Check restore preflight and recovery dispatch with the tested CLI
+        run: bash infra/test-restore-preflight.sh target/debug/vellum
       - name: Replay managed capture after lost claim and receipt acknowledgements
         if: github.event_name == 'pull_request'
         run: python3 scripts/check-managed-print.py target/debug/vellum

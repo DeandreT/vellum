@@ -22,6 +22,10 @@ param budgetStart string
 param budgetEnd string
 @minLength(1)
 param budgetEmails array
+@description('Approved in-region workspace retention in days; confirm under the workload budget before provisioning.')
+@minValue(30)
+@maxValue(365)
+param telemetryRetentionDays int = 30
 
 @description('Approved shared ACR in the same Entra tenant and region; lives beyond sandbox teardown.')
 param registryName string
@@ -233,7 +237,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
     sku: {
       name: 'PerGB2018'
     }
-    retentionInDays: 30
+    retentionInDays: telemetryRetentionDays
     workspaceCapping: {
       dailyQuotaGb: stage == 'sandbox' ? json('0.1') : 1
     }
@@ -262,19 +266,6 @@ resource appsEnvironment 'Microsoft.App/managedEnvironments@2025-01-01' = {
     appLogsConfiguration: {
       destination: 'azure-monitor'
     }
-  }
-}
-
-resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
-  scope: appsEnvironment
-  name: 'vellum-logs'
-  properties: {
-    workspaceId: logs.id
-    logAnalyticsDestinationType: 'Dedicated'
-    logs: [
-      { category: 'ContainerAppConsoleLogs', enabled: true }
-      { category: 'ContainerAppSystemLogs', enabled: true }
-    ]
   }
 }
 
@@ -344,3 +335,4 @@ output pullAssignmentId string = acrPull.outputs.assignmentId
 output blobUrl string = '${storage.properties.primaryEndpoints.blob}${blob.name}'
 output queueUrl string = '${storage.properties.primaryEndpoints.queue}${queue.name}'
 output environmentName string = appsEnvironment.name
+output workspaceId string = logs.id

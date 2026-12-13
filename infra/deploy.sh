@@ -2,11 +2,14 @@
 set -euo pipefail
 # shellcheck source=infra/azure-target.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/azure-target.sh"
+# shellcheck source=infra/stage-gate.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/stage-gate.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 command=${1:?Usage: deploy.sh what-if|bootstrap-schema|rollout|restore-ingress}
 require_live_target
 verify_artifact vellum-service "${IMAGE_DIGEST:-}"
+[[ $command == what-if ]] || require_stage_approval deploy
 : "${ENTRA_AUDIENCE:?}" "${CLAIM_EPOCH:?}" "${DB_SECRET_VERSIONS:?}"
 [[ $ENTRA_AUDIENCE =~ $uuid && $AZURE_TENANT_ID =~ $uuid && $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]] ||
   fail 'Invalid audience, tenant or claim epoch.'
@@ -102,6 +105,11 @@ run_migration() {
   run_job "$VELLUM_NAME-migrate" 720
 }
 
+incumbent=''
+admit_roles() {
+  timeout 32m python3 role-admission.py "$command" "$postgres_host" "$(foundation_output vaultUri)" "$IMAGE" "$stable" "$incumbent"
+}
+
 check_workload_edges() {
   local name="$VELLUM_NAME" state
   state=$(az containerapp list -g "$GROUP" --only-show-errors -o json)
@@ -128,12 +136,34 @@ case "$command" in
   rollout)
     [[ ${FENCED_INSTANCE:-} == "$INSTANCE" && ${FENCED_EPOCH:-} == "$CLAIM_EPOCH" ]] ||
       fail 'The independent database fence did not approve this target and epoch.'
+    # Live overlap is only for an already identical history (no pending up).
+    # A schema transition instead needs an isolated, app-free target.
+    if (( app_count )); then
+      incumbent='{}'
+      for role in api agent worker; do
+        if [[ $role == api ]]; then
+          revision=$stable
+          source_pin=${STABLE_SOURCE_COMMIT:?}
+        else
+          revision=$(jq -er --arg app "$VELLUM_NAME-$role" '
+            [.[] | select(.name == $app)] | select(length == 1) |
+            .[0].properties.latestReadyRevisionName | strings | select(length > 0)' <<< "$apps")
+          source_pin=$(jq -er --arg role "$role" '.[$role] | strings' <<< "${INCUMBENT_SOURCES:?}")
+        fi
+        signed=$(verified_incumbent_image "$role" "$revision" "$source_pin")
+        incumbent=$(jq -c --arg role "$role" --arg revision "$revision" --arg image "$signed" \
+          --arg source "$source_pin" '.[$role]={$revision,$image,$source}' <<< "$incumbent")
+      done
+      admit_roles
+    fi
     run_migration
+    admit_roles
     template create application -o none
     check_workload_edges
     printf 'Installed %s with printing closed at %s. Stable API revision: %s\n' "$IMAGE" "$CLAIM_EPOCH" "${stable:-first deployment}"
     ;;
   restore-ingress)
+    admit_roles
     template create application -o none
     check_workload_edges
     ;;

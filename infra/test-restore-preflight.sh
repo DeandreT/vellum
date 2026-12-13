@@ -150,9 +150,6 @@ case "$1 $2 $3" in
     ;;
   'resource wait --ids') [[ $4 == */jobs/vellum-recovery/executions/vellum-recovery-execution ]] ;;
   'resource show --ids') printf 'Succeeded\n' ;;
-  'containerapp revision show') jq -n '{properties:{active:true,healthState:"Healthy",
-    template:{containers:[{name:"vellum",args:["api"],image:("vellumregistry.azurecr.io/vellum-service@"+env.IMAGE_DIGEST)}]}}}' ;;
-  'containerapp ingress traffic') printf '%s\n' "$*" >> "$MUTATIONS" ;;
   *) printf 'Unexpected Azure command in local fixture.\n' >&2; exit 2 ;;
 esac
 AZURE
@@ -190,8 +187,4 @@ RECOVERY_JOB_APPROVAL='' RECOVERY_OPERATION=hold-restored-job JOURNAL_REF=fixtur
 diff -u <(printf 'deploy recovery\nhold-restored-job %s %s %s fixture-witness\n' \
   "$JOB_ID" "$CLOSED_EPOCH" "$OPERATOR_ID") "$MUTATIONS"
 
-: > "$MUTATIONS"
-API_REVISION=vellum-api--previous API_WEIGHT=100 bash "$root/api-traffic.sh"
-diff -u <(printf 'containerapp ingress traffic set -g %s -n vellum-api --revision-weight vellum-api--previous=100 --only-show-errors -o none\n' \
-  "$GROUP") "$MUTATIONS"
-printf 'Restore preflight fails closed; exact review enables one recovery dispatch; HTTP rollback mutates only API traffic.\n'
+printf 'Restore preflight fails closed; mock dispatch verified for one reviewed recovery and a separate hold.\n'

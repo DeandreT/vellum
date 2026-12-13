@@ -56,6 +56,37 @@ pub async fn post<T: DeserializeOwned>(
 }
 
 async fn fetch(path: &str, body: Option<&str>, key: Option<Uuid>) -> Result<String, Error> {
+    let response = send(path, body, key).await?;
+    let status = response.status();
+    let text = JsFuture::from(response.text().map_err(|_| Error::Decode)?)
+        .await
+        .ok()
+        .and_then(|body| body.as_string());
+    if response.ok() {
+        text.ok_or(Error::Decode)
+    } else {
+        let code = text
+            .and_then(|body| serde_json::from_str::<ErrorBody>(&body).ok())
+            .map(|body| body.code);
+        Err(Error::Status(status, code))
+    }
+}
+
+pub async fn package(path: &str) -> Result<(web_sys::Headers, Vec<u8>), Error> {
+    let response = send(path, None, None).await?;
+    let headers = response.headers();
+    if response.status() != 200
+        || headers.get("content-type").ok().flatten().as_deref() != Some("application/octet-stream")
+    {
+        return Err(Error::Decode);
+    }
+    let buffer = JsFuture::from(response.array_buffer().map_err(|_| Error::Decode)?)
+        .await
+        .map_err(|_| Error::Decode)?;
+    Ok((headers, js_sys::Uint8Array::new(&buffer).to_vec()))
+}
+
+async fn send(path: &str, body: Option<&str>, key: Option<Uuid>) -> Result<Response, Error> {
     let options = RequestInit::new();
     options.set_mode(RequestMode::SameOrigin);
     options.set_cache(RequestCache::NoStore);
@@ -83,17 +114,5 @@ async fn fetch(path: &str, body: Option<&str>, key: Option<Uuid>) -> Result<Stri
         .map_err(|_| Error::Unavailable)?
         .dyn_into::<Response>()
         .map_err(|_| Error::Decode)?;
-    let status = response.status();
-    let text = JsFuture::from(response.text().map_err(|_| Error::Decode)?)
-        .await
-        .ok()
-        .and_then(|body| body.as_string());
-    if response.ok() {
-        text.ok_or(Error::Decode)
-    } else {
-        let code = text
-            .and_then(|body| serde_json::from_str::<ErrorBody>(&body).ok())
-            .map(|body| body.code);
-        Err(Error::Status(status, code))
-    }
+    Ok(response)
 }

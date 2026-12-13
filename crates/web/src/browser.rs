@@ -109,13 +109,17 @@ pub fn download(artifact: &Artifact, output: Output) -> Result<(), String> {
 }
 
 pub fn download_as(artifact: &Artifact, output: Output, filename: &str) -> Result<(), String> {
+    download_bytes(&artifact.bytes, output.media_type(), filename)
+}
+
+pub fn download_bytes(bytes: &[u8], media_type: &str, filename: &str) -> Result<(), String> {
     let window = web_sys::window().ok_or("No browser window")?;
     let document = window.document().ok_or("No browser document")?;
     let body = document.body().ok_or("No browser body")?;
     let chunks = js_sys::Array::new();
-    chunks.push(&js_sys::Uint8Array::from(artifact.bytes.as_slice()));
+    chunks.push(&js_sys::Uint8Array::from(bytes));
     let options = BlobPropertyBag::new();
-    options.set_type(output.media_type());
+    options.set_type(media_type);
     let blob = Blob::new_with_u8_array_sequence_and_options(&chunks, &options)
         .map_err(|e| js_error("Download", &e))?;
     let anchor = document

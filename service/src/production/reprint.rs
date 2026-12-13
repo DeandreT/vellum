@@ -1,5 +1,5 @@
 use ir::Sha256Digest;
-use release_policy::{Actor, Denial, HistoricalLabel, OriginalJob, Outcome, Revision, Role};
+use release_policy::{Actor, Denial, HistoricalLabel, OriginalJob, Revision, Role};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -46,7 +46,6 @@ pub(super) struct Original {
     pub label_id: Uuid,
     content_sha256: String,
     content_length: i64,
-    outcome: Option<String>,
 }
 
 impl Original {
@@ -58,11 +57,9 @@ impl Original {
     ) -> Result<Self, ApiError> {
         sqlx::query_as(
             "SELECT j.tenant_id, j.site_id, j.printer_id, j.revision_id, p.label_id,
-                    j.content_sha256, j.content_length, r.outcome
+                    j.content_sha256, j.content_length
              FROM jobs j JOIN production_jobs p ON p.job_id = j.id
              JOIN site_operators o ON (o.tenant_id, o.site_id) = (j.tenant_id, j.site_id)
-             LEFT JOIN attempts a ON a.job_id = j.id
-             LEFT JOIN receipts r ON r.attempt_id = a.id
              WHERE j.id = $1 AND j.tenant_id = $2 AND o.subject = $3",
         )
         .bind(job)
@@ -82,12 +79,20 @@ impl Original {
         request: &ReprintRequest,
         revision: &Revision,
     ) -> Result<Vec<u8>, ApiError> {
-        let outcome = match self.outcome.as_deref() {
-            Some("captured") => Outcome::Captured,
-            Some("accepted") => Outcome::Accepted,
-            Some("uncertain") => Outcome::Uncertain,
-            _ => return Err(ApiError::Conflict),
-        };
+        let (receipt, finding): (String, Option<String>) = sqlx::query_as(
+            "SELECT r.outcome, d.finding FROM attempts a JOIN receipts r ON r.attempt_id=a.id
+             LEFT JOIN current_dispositions d ON d.attempt_id=a.id
+             WHERE a.job_id=$1 AND a.tenant_id=$2 AND a.site_id=$3
+               AND NOT EXISTS (SELECT FROM restore_job_holds WHERE job_id=a.job_id)",
+        )
+        .bind(original_job)
+        .bind(self.tenant_id)
+        .bind(self.site_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::Conflict)?;
+        let outcome = crate::api::disposition::eligible_history(Some(&receipt), finding.as_deref())
+            .ok_or(ApiError::Conflict)?;
         let selected: Vec<LabelSlice> = sqlx::query_as(
             "SELECT i.id, s.serial, s.payload_sha256,
                     s.payload_offset + (i.copy_number - 1) * s.payload_length AS payload_offset,

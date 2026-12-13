@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 use super::{controlled, load, publication_lock};
 use crate::api::{ApiError, App, pin_revision, retain_revision};
+
+mod approval;
+mod package;
 
 #[cfg(test)]
 pub(super) fn openapi_samples(samples: &mut serde_json::Value, publication: &Publication) {
@@ -35,31 +38,31 @@ pub(super) fn openapi_samples(samples: &mut serde_json::Value, publication: &Pub
         expected: Some(expected),
         allowed_actions: vec!["withdraw", "schedule_withdraw"],
     };
-    let author = Actor {
-        id: Uuid::from_u128(1),
-        roles: &[Role::Author],
+    let empty = Snapshot {
+        generation: 0,
+        candidate: None,
+        published: None,
+        expected: None,
+        allowed_actions: vec!["create_candidate"],
     };
-    samples["releaseSnapshot"] =
-        json!({"200": snapshot_of(None, author), "200:published": snapshot});
+    samples["releaseSnapshot"] = json!({"200": empty, "200:published": snapshot});
     let candidate =
         json!({"package": samples["publishRevision"]["request"], "reason": "First carton"});
     let _: NewCandidate = from_value(candidate.clone()).unwrap();
-    let draft = Release {
+    let draft = Snapshot {
         generation: 1,
-        candidate: Candidate {
-            revision: publication.revision.clone(),
-            author: Uuid::from_u128(1),
-            stage: Stage::Draft,
-        },
+        candidate: Some(CandidateRef {
+            revision: (&publication.revision).into(),
+            stage: "draft",
+        }),
         published: None,
+        expected: Some(ExpectedRef {
+            generation: 1,
+            candidate: (&publication.revision).into(),
+            published: None,
+        }),
+        allowed_actions: vec!["create_candidate", "submit_for_review"],
     };
-    let draft = snapshot_of(
-        Some(&draft),
-        Actor {
-            id: Uuid::from_u128(1),
-            roles: &[Role::Author],
-        },
-    );
     samples["createCandidate"] = json!({"request": candidate, "201": draft});
     let mut change =
         json!({"expected": snapshot.expected, "action": "withdraw", "reason": "Replace stock"});
@@ -71,6 +74,7 @@ pub(super) fn openapi_samples(samples: &mut serde_json::Value, publication: &Pub
     withdrawn["expected"]["published"] = json!(null);
     withdrawn["allowed_actions"] = json!([]);
     samples["transitionRelease"] = json!({"request": change, "200": withdrawn});
+    approval::tests::openapi_samples(samples);
     change["due_at"] = json!("2099-01-01T00:00:00Z");
     let _: TimedChange = from_value(change.clone()).unwrap();
     samples["scheduleRelease"] = json!({"request": change, "201": snapshot});
@@ -81,12 +85,20 @@ pub(crate) fn routes() -> Router<App> {
         .merge(super::lookup::routes())
         .route("/v1/tenants/{tenant}/labels/{label}/release", get(snapshot))
         .route(
+            "/v1/tenants/{tenant}/labels/{label}/versions/{number}/package",
+            get(package::download),
+        )
+        .route(
             "/v1/tenants/{tenant}/labels/{label}/candidates",
             post(candidate),
         )
         .route(
             "/v1/tenants/{tenant}/labels/{label}/transitions",
-            post(transition),
+            post(transition).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/v1/tenants/{tenant}/labels/{label}/approval-challenges",
+            post(approval::challenge).layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route(
             "/v1/tenants/{tenant}/labels/{label}/schedules",
@@ -237,6 +249,7 @@ struct Change {
     expected: ExpectedRef,
     action: Transition,
     reason: String,
+    approval: Option<approval::Proof>,
 }
 
 #[derive(Deserialize)]
@@ -306,18 +319,27 @@ async fn actor(
         .await
         .ok_or(ApiError::Unauthorized)?;
     publication_lock(tx, tenant, label, for_change).await?;
-    let mut roles = stored_roles(tx, tenant, label, subject).await?;
-    roles.retain(|role| scopes.contains(role));
+    let roles = scoped_roles(stored_roles(tx, tenant, label, subject).await?, &scopes);
     if roles.is_empty() || !controlled(tx, tenant).await? {
         return Err(ApiError::Forbidden);
     }
     Ok((subject, roles))
 }
 
-fn snapshot_of(release: Option<&Release>, actor: Actor<'_>) -> Snapshot {
+fn scoped_roles(mut grants: Vec<Role>, scopes: &[Role]) -> Vec<Role> {
+    grants.retain(|role| scopes.contains(role));
+    grants
+}
+
+async fn snapshot_of(
+    db: &mut PgConnection,
+    scope: approval::LabelScope,
+    release: Option<&Release>,
+    actor: Actor<'_>,
+) -> Result<Snapshot, ApiError> {
     let author = actor.roles.contains(&Role::Author);
     let Some(release) = release else {
-        return Snapshot {
+        return Ok(Snapshot {
             generation: 0,
             candidate: None,
             published: None,
@@ -327,7 +349,7 @@ fn snapshot_of(release: Option<&Release>, actor: Actor<'_>) -> Snapshot {
             } else {
                 vec![]
             },
-        };
+        });
     };
     let expected = release.expected();
     let mut actions = Vec::new();
@@ -347,6 +369,13 @@ fn snapshot_of(release: Option<&Release>, actor: Actor<'_>) -> Snapshot {
             )
             .is_ok()
         {
+            if matches!(action, Transition::Publish) {
+                match approval::require_publish(db, scope, release).await {
+                    Ok(()) => {}
+                    Err(ApiError::SignedApprovalRequired) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
             actions.push(name);
             match action {
                 Transition::Publish => actions.push("schedule_publish"),
@@ -356,7 +385,7 @@ fn snapshot_of(release: Option<&Release>, actor: Actor<'_>) -> Snapshot {
         }
     }
     let published = release.published.as_ref().map(PublicationRef::from);
-    Snapshot {
+    Ok(Snapshot {
         generation: release.generation,
         candidate: Some(CandidateRef {
             revision: (&release.candidate.revision).into(),
@@ -369,7 +398,7 @@ fn snapshot_of(release: Option<&Release>, actor: Actor<'_>) -> Snapshot {
             published,
         }),
         allowed_actions: actions,
-    }
+    })
 }
 
 async fn snapshot(
@@ -380,14 +409,18 @@ async fn snapshot(
     let mut tx = app.db.begin().await?;
     let (subject, roles) = actor(&app, &headers, &mut tx, tenant, label, false).await?;
     let current = load(&mut tx, tenant, label).await?;
-    tx.commit().await?;
-    Ok(Json(snapshot_of(
+    let view = snapshot_of(
+        &mut tx,
+        approval::LabelScope { tenant, label },
         current.as_ref(),
         Actor {
             id: subject,
             roles: &roles,
         },
-    )))
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
 }
 
 async fn candidate(
@@ -481,17 +514,18 @@ async fn candidate(
         return Err(ApiError::Conflict);
     }
     persist(&mut tx, tenant, label, &decision, action).await?;
+    let view = snapshot_of(
+        &mut tx,
+        approval::LabelScope { tenant, label },
+        Some(&decision.next),
+        Actor {
+            id: subject,
+            roles: &roles,
+        },
+    )
+    .await?;
     tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(snapshot_of(
-            Some(&decision.next),
-            Actor {
-                id: subject,
-                roles: &roles,
-            },
-        )),
-    ))
+    Ok((StatusCode::CREATED, Json(view)))
 }
 
 async fn transition(
@@ -505,17 +539,28 @@ async fn transition(
     let current = load(&mut tx, tenant, label)
         .await?
         .ok_or(ApiError::StalePublication)?;
-    let decision = current
-        .decide(
-            &change.expected.into(),
-            Actor {
-                id: subject,
-                roles: &roles,
-            },
-            change.action.action(),
-            &change.reason,
-        )
-        .map_err(denial)?;
+    let scope = approval::LabelScope { tenant, label };
+    let decision = approval::decide(
+        &current,
+        &change.expected.into(),
+        Actor {
+            id: subject,
+            roles: &roles,
+        },
+        change.action,
+        &change.reason,
+        change.approval.is_some(),
+    )?;
+    let signature = match decision.audit.operation {
+        Operation::Approved => {
+            approval::authorize(&mut tx, scope, &current, &decision, change.approval).await?
+        }
+        Operation::Published => {
+            approval::require_publish(&mut tx, scope, &current).await?;
+            None
+        }
+        _ => None,
+    };
     persist(
         &mut tx,
         tenant,
@@ -524,14 +569,23 @@ async fn transition(
         operation(decision.audit.operation),
     )
     .await?;
-    tx.commit().await?;
-    Ok(Json(snapshot_of(
+    if let Some(signature) = signature {
+        signature
+            .retain(&mut tx, scope, decision.next.generation)
+            .await?;
+    }
+    let view = snapshot_of(
+        &mut tx,
+        scope,
         Some(&decision.next),
         Actor {
             id: subject,
             roles: &roles,
         },
-    )))
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
 }
 
 async fn schedule(
@@ -561,6 +615,10 @@ async fn schedule(
         change.due_at.into(),
     )
     .map_err(denial)?;
+    if matches!(change.action, TimedAction::Publish) {
+        approval::require_publish(&mut tx, approval::LabelScope { tenant, label }, &release)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO release_schedules (id, tenant_id, label_id, actor_id, action, expected, reason, due_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -568,17 +626,18 @@ async fn schedule(
     .bind(Uuid::new_v4()).bind(tenant).bind(label).bind(subject).bind(change.action)
     .bind(DbJson(ExpectedRef::from(&intent.expected))).bind(intent.reason).bind(change.due_at)
     .execute(&mut *tx).await?;
+    let view = snapshot_of(
+        &mut tx,
+        approval::LabelScope { tenant, label },
+        Some(&release),
+        Actor {
+            id: subject,
+            roles: &roles,
+        },
+    )
+    .await?;
     tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(snapshot_of(
-            Some(&release),
-            Actor {
-                id: subject,
-                roles: &roles,
-            },
-        )),
-    ))
+    Ok((StatusCode::CREATED, Json(view)))
 }
 
 #[derive(sqlx::FromRow)]
@@ -629,15 +688,30 @@ pub async fn dispatch_schedule(db: &PgPool) -> Result<bool, ApiError> {
             now.into(),
         ) {
             Ok(decision) => {
-                persist(
-                    &mut tx,
-                    due.tenant_id,
-                    due.label_id,
-                    &decision,
-                    operation(decision.audit.operation),
-                )
-                .await?;
-                result = "applied";
+                let check = if decision.audit.operation == Operation::Published {
+                    let scope = approval::LabelScope {
+                        tenant: due.tenant_id,
+                        label: due.label_id,
+                    };
+                    approval::require_publish(&mut tx, scope, &current).await
+                } else {
+                    Ok(())
+                };
+                match check {
+                    Ok(()) => {
+                        persist(
+                            &mut tx,
+                            due.tenant_id,
+                            due.label_id,
+                            &decision,
+                            operation(decision.audit.operation),
+                        )
+                        .await?;
+                        result = "applied";
+                    }
+                    Err(ApiError::SignedApprovalRequired) => {}
+                    Err(error) => return Err(error),
+                }
             }
             Err(Denial::NotDue) => return Ok(false),
             Err(_) => {}

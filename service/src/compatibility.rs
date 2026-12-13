@@ -91,6 +91,13 @@ mod tests {
             .filter(|m| m.migration_type.is_up_migration())
             .map(|m| (m.version, true, m.checksum.to_vec()))
             .collect();
+        // Pin the pre-landing history independently of the embedded migrator.
+        assert_eq!(
+            match_history(&rows[..9], MIGRATIONS.iter().take(9))
+                .unwrap()
+                .as_str(),
+            "8b1e7622fcd04592adba6095282d358afbefb378aef49b35f1a0dab731b0384a"
+        );
         history(&rows).unwrap();
         // Independent SHA-384 of the original three immutable SQL files.
         assert_eq!(

@@ -1,9 +1,13 @@
 -- Scope each source independently: unassigned and retired rows must survive.
--- No receipt and an uncertain receipt both need attention, but only the
--- former can still take an initial receipt from the original agent.
-WITH pending AS (
+-- Keep raw attempt rows even after a finding resolves the operational count.
+WITH evidence AS (
     SELECT a.id, a.agent_id, a.printer_id, a.claimed_at,
-           r.outcome IS NOT NULL AS uncertain, g.job_id IS NOT NULL AS offline
+           r.outcome IS NOT NULL AS uncertain, g.job_id IS NOT NULL AS offline,
+           (r.attempt_id IS NULL OR (r.outcome = 'uncertain' AND NOT EXISTS (
+               SELECT FROM public.current_dispositions d
+               WHERE (d.tenant_id,d.site_id,d.job_id,d.attempt_id) = (a.tenant_id,a.site_id,a.job_id,a.id)
+                 AND d.finding IN ('confirmed_output','confirmed_no_output')
+           ))) AS needs_reconciliation
     FROM attempts a
     LEFT JOIN receipts r ON r.attempt_id = a.id
     LEFT JOIN offline_print_grants g ON g.job_id = a.job_id
@@ -26,7 +30,7 @@ WITH pending AS (
            ) AS item
     FROM agents a
     LEFT JOIN agent_heartbeats h ON (h.tenant_id, h.site_id, h.agent_id) = (a.tenant_id, a.site_id, a.id)
-    LEFT JOIN (SELECT agent_id, count(*) AS total FROM pending GROUP BY agent_id) p ON p.agent_id = a.id
+    LEFT JOIN (SELECT agent_id, count(*) AS total FROM evidence WHERE needs_reconciliation GROUP BY agent_id) p ON p.agent_id = a.id
     WHERE a.tenant_id = $1 AND a.site_id = $2
     UNION ALL
     SELECT 'printer:' || id, jsonb_build_object('kind', 'printer', 'printer_id', id)
@@ -40,7 +44,7 @@ WITH pending AS (
            jsonb_build_object('kind', 'attempt', 'attempt_id', id, 'agent_id', agent_id,
                'printer_id', printer_id, 'claimed_at', claimed_at, 'offline', offline,
                'state', CASE WHEN uncertain THEN 'uncertain' ELSE 'awaiting_receipt' END)
-    FROM pending
+    FROM evidence
 )
 SELECT position, item FROM fleet
 WHERE position COLLATE "C" > $3

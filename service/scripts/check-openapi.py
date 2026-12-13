@@ -23,9 +23,12 @@ HANDLERS = {
     "publishRevision": "publish",
     "submitJob": "submit",
     "jobStatus": "job_status",
+    "recordDisposition": "disposition::record",
     "releaseSnapshot": "snapshot",
     "createCandidate": "candidate",
     "transitionRelease": "transition",
+    "approvalChallenge": "approval::challenge",
+    "downloadPackage": "package::download",
     "scheduleRelease": "schedule",
     "activePublication": "publication",
     "lookupOrder": "order",
@@ -89,6 +92,14 @@ def function(source, name):
     return match[0]
 
 
+def on_listener(text, offset, surface):
+    branch = re.search(
+        rf"(?ms)^    if matches!\(surface, Surface::Local \| Surface::{surface}\) {{\n.*?^    }}",
+        text,
+    )
+    return branch and branch.start() < offset < branch.end()
+
+
 def routes(sources):
     # All service routers use literal paths and Axum method constructors.
     # Scan child modules too, not just calls in api::router. Refuse unfamiliar
@@ -111,11 +122,7 @@ def routes(sources):
                 # Both builders live in offline/mod.rs. A swap between the
                 # two rustfmt-delimited branches preserves every path and verb.
                 surface = {"operator_routes": "Api", "agent_routes": "Agent"}.get(child[3])
-                branch = re.search(
-                    rf"(?ms)^    if matches!\(surface, Surface::Local \| Surface::{surface}\) {{\n.*?^    }}",
-                    text,
-                )
-                require(name == "api" and branch and branch.start() < merge.start() < branch.end(),
+                require(name == "api" and on_listener(text, merge.start(), surface),
                         f"offline::{child[3]} must be on Surface::{surface}")
             candidates = [key for key in (module, f"{module}/routes") if key in sources]
             routers = [key for key in candidates if re.search(rf"\bfn {child[3]}\s*\(", sources[key])]
@@ -123,7 +130,7 @@ def routes(sources):
             pending.append((routers[0], child[3]))
         for call in re.finditer(r"\.\s*(route|route_service|nest|nest_service)\s*\(", text):
             route = re.match(r'\s*"([^"]+)"\s*,\s*([a-z]+)\s*\(([^()]*)\)'
-                             r'(\.layer\(map_response\(no_store\)\)|\.layer\(DefaultBodyLimit::max\(4096\)\))?'
+                             r'(\.layer\(map_response\(no_store\)\)|\.layer\(DefaultBodyLimit::max\((?:4096|32 \* 1024)\)\))?'
                              r'\s*,?\s*\)', text[call.end():])
             require(call[1] == "route" and route and route[2] in METHODS,
                     f"{name}: unsupported router expression: {text[call.start():call.start()+90]}")
@@ -135,15 +142,22 @@ def routes(sources):
             layers = {
                 ("release/lookup", "get", "context"): ".layer(map_response(no_store))",
                 ("administration", "post", "change_identity"): ".layer(DefaultBodyLimit::max(4096))",
+                ("release/routes", "post", "transition"): ".layer(DefaultBodyLimit::max(32 * 1024))",
+                ("release/routes", "post", "approval::challenge"): ".layer(DefaultBodyLimit::max(32 * 1024))",
             }
             require(route[4] == layers.get((name, route[2], handler)), f"{item}: unexpected or missing layer")
             # Keep both the listener-specific router and handler namespace:
             # connected and offline receipts have the same local function name.
             found[item] = (f"{name}::{builder}::{handler}"
                            if name in {"offline", "administration"} or handler == "receipt" else handler)
-            if handler in {"publish", "submit", "seed_counter", "reprint_job", "prepare::job"}:
-                body = (function(sources["offline/prepare"], "job") if handler == "prepare::job"
-                        else function(sources[name], handler))
+            if handler == "disposition::record":
+                require(name == "api" and on_listener(text, call.start(), "Api"),
+                        "disposition must be on the human listener")
+            if handler in {"publish", "submit", "seed_counter", "reprint_job", "prepare::job",
+                           "disposition::record"}:
+                module, target = {"prepare::job": ("offline/prepare", "job"),
+                                  "disposition::record": ("api/disposition", "record")}.get(handler, (name, handler))
+                body = function(sources[module], target)
                 codes = {HTTPStatus[status].value for status in
                          re.findall(r"StatusCode::([A-Z_]+)", body)}
                 require(codes == {200, 201}, f"{handler}: review replay statuses {codes}")
@@ -164,7 +178,7 @@ def operations(doc, actual):
             params = [resolve(doc, p) for p in op.get("parameters", [])]
             keys = {(p["in"], p["name"]) for p in params if p["required"]}
             expected = {("path", field) for field in re.findall(r"{([^}]+)}", path)}
-            if name in ("submitJob", "claimAttempt", "reprintJob", "prepareOffline"):
+            if name in ("submitJob", "claimAttempt", "reprintJob", "prepareOffline", "recordDisposition"):
                 expected.add(("header", "Idempotency-Key"))
             if name in ("exportSiteAudit", "exportTenantAudit"):
                 expected.update({("query", "from"), ("query", "to")})
@@ -209,8 +223,42 @@ def fleet_projection(samples):
     require(projected == expected and len(rows) == len(expected), "fleet SQL item keys differ from samples")
 
 
+def release_wire(doc, ops, sources):
+    download = ops["downloadPackage"]
+    response = download["responses"]["200"]
+    require(set(response["content"]) == {"application/octet-stream"}, "expected raw package")
+    number = next(p for p in download["parameters"] if p.get("name") == "number")
+    require(number["schema"]["format"] == "int64", "package version path must be i64")
+    source = function(sources["release/routes/package"], "download")
+    require("application/octet-stream" in source and "RevisionPackage::reopen(" in source,
+            "review package download encoding and verification")
+    for key in ("Content-Disposition", "X-Vellum-Revision-Id", "X-Vellum-Revision-Number",
+                "X-Vellum-Package-Sha256"):
+        require(response["headers"][key]["required"] and f'"{key.lower()}"' in source,
+                f"package header mismatch: {key}")
+    require("StatusCode::CREATED" in function(sources["release/routes/approval"], "challenge"),
+            "challenge creation status changed")
+    for name in ("approvalChallenge", "transitionRelease"):
+        limit = resolve(doc, ops[name]["responses"]["413"])
+        require("32768" in limit["description"] and "text/plain" in limit["content"],
+                f"{name}: expected 32 KiB limit")
+
+
 def wire(doc, ops, samples):
     fleet_projection(samples)
+    require("410" not in ops["lookupOrder"]["responses"], "expiry applies only at submission")
+    for name, status, errors in (
+        ("lookupOrder", "409", {"stale_publication"}),
+        ("submitJob", "409", {"conflict", "stale_publication", "idempotency_conflict"}),
+        ("submitJob", "410", {"lookup_expired"}),
+    ):
+        actual = {body["error"] for case, body in samples[name].items()
+                  if case.partition(":")[0] == status}
+        require(actual == errors, f"{name} {status}: unexpected wire errors {actual}")
+        response = resolve(doc, ops[name]["responses"][status])
+        check = validator(doc, response["content"]["application/json"]["schema"])
+        for error in {"conflict", "stale_publication", "idempotency_conflict", "lookup_expired"} - errors:
+            require(not check.is_valid({"error": error}), f"{name} {status} accepted {error}")
     context = ops["operatorContext"]["responses"]
     require(set(context) == {"200", "400", "401", "403", "404", "503"}, "context statuses")
     for status, response in context.items():
@@ -242,6 +290,14 @@ def controls(doc, sources, ops, samples):
     agent = sources["agent"]
     lookup = sources["release/lookup"]
     admin = sources["administration"]
+    release = sources["release/routes"]
+    for handler in ("approval::challenge", "transition"):
+        layered = f"post({handler}).layer(DefaultBodyLimit::max(32 * 1024))"
+        try:
+            routes(sources | {"release/routes": release.replace(layered, f"post({handler})")})
+        except ValueError:
+            continue
+        raise ValueError(f"{handler}: missing decision body limit went undetected")
     swapped = (api.replace("offline::operator_routes()", "offline::tmp()")
                .replace("offline::agent_routes()", "offline::operator_routes()")
                .replace("offline::tmp()", "offline::agent_routes()"))
@@ -279,6 +335,8 @@ def controls(doc, sources, ops, samples):
         raise ValueError(f"unexpected context expression accepted: {replacement}")
     moved = '.route("/v1/agent/claims", post(claim))'
     mutations = {
+        "wrong disposition handler": {"api": api.replace("post(disposition::record)", "post(submit)")},
+        "wrong download handler": {"release/routes": release.replace("get(package::download)", "get(snapshot)")},
         "missing agent router": {"api": api.replace(".merge(offline::agent_routes())", "")},
         "missing operator router": {"api": api.replace(".merge(offline::operator_routes())", "")},
         "wrong qualified handler": {"administration": admin.replace("get(fleet::inventory)", "get(inventory)")},
@@ -307,6 +365,22 @@ def controls(doc, sources, ops, samples):
     response = resolve(doc, ops["lookupOrder"]["responses"]["200"])
     schema = response["content"]["application/json"]["schema"]
     require(not validator(doc, schema).is_valid(leaked), "lookupOrder 200 accepted full order data")
+    submit = ops["submitJob"]["requestBody"]["content"]["application/json"]["schema"]
+    for field, value in (("counter_id", leaked["lookup_id"]), ("candidate_ordinal", 1), ("serial", "001")):
+        require(not validator(doc, schema).is_valid({**samples["lookupOrder"]["200"], field: value}),
+                f"lookupOrder 200 exposed {field}")
+        require(not validator(doc, submit).is_valid({**samples["submitJob"]["request:lookup"], field: value}),
+                f"lookup submission accepted {field}")
+    presented = samples["lookupOrder"]["200:form"]
+    form = presented["operator_form"]
+    for extra in ({"variable": "order"}, {"value": "private"}, {"printer_id": "carton"}):
+        private = {**form, "fields": [{**form["fields"][0], **extra}]}
+        require(not validator(doc, schema).is_valid({**presented, "operator_form": private}),
+                f"presentation accepted private or routing fields: {extra.keys()}")
+    signed = samples["transitionRelease"]["request:signed"]
+    proof = signed["approval"]
+    require(proof["challenge_id"] == samples["approvalChallenge"]["201"]["challenge_id"],
+            "signed transition does not reference the issued challenge")
     for status, body in samples["operatorContext"].items():
         part = ops["operatorContext"]["responses"][status]
         check = validator(doc, part["content"]["application/json"]["schema"])
@@ -317,7 +391,28 @@ def controls(doc, sources, ops, samples):
         else:
             require(not check.is_valid({**body, **samples["operatorContext"]["200"]}),
                     f"context {status}: operator identity disclosed")
+    disposition = samples["recordDisposition"]["request"]
+    confirmed = samples["jobStatus"]["200:confirmed_output"]
+    negative = samples["jobStatus"]["200:confirmed_no_output"]
     cases = [
+        ("DispositionRequest", {**disposition, "agent_outcome": "captured"}),
+        ("DispositionRequest", {**disposition, "finding": "accepted"}),
+        ("DispositionRequest", {**disposition, "evidence_ref": " "}),
+        ("DispositionRequest", {**disposition, "evidence_ref": "case:12\n"}),
+        ("DispositionRequest", {**disposition, "evidence_ref": "x" * 501}),
+        ("Finding", {**confirmed["disposition"], "previous_disposition_id": None}),
+        ("JobStatus", {**confirmed, "agent_outcome": "captured"}),
+        ("JobStatus", {**confirmed, "state": "confirmed_output"}),
+        ("JobStatus", {**negative, "reprint_eligible": True}),
+        ("JobStatus", {**negative, "can_reprint": True}),
+        ("JobStatus", {**confirmed, "can_record_disposition": True}),
+        ("JobStatus", {k: v for k, v in confirmed.items() if k != "attempt_id"}),
+        ("Change", {**signed, "action": "reject"}),
+        ("Change", {**signed, "approval": {**proof, "signature": "A" * 128}}),
+        ("Change", {**signed, "approval": {**proof, "signature": "a" * 126}}),
+        ("ChallengeRequest", {**samples["approvalChallenge"]["request"], "approval": proof}),
+        ("Lookup", {**presented, "operator_form": None}),
+        ("Lookup", {**presented, "operator_form": {**form, "fields": []}}),
         ("IdentityChange", {**samples["changeIdentity"]["request"], "role": "identity_admin"}),
         ("IdentityChange", {**samples["changeIdentity"]["request"], "operation": "Role"}),
         ("FleetItem", {**samples["fleetInventory"]["200"]["items"][0], "principal": leaked["label_id"]}),
@@ -400,6 +495,7 @@ def main():
                p.read_text(encoding="utf-8") for p in root.rglob("*.rs")}
     actual = routes(sources)
     ops = operations(doc, actual)
+    release_wire(doc, ops, sources)
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "wire.json"
         subprocess.run(["cargo", "test", "--locked", "--lib", "api::openapi::wire_samples"],

@@ -17,10 +17,12 @@ azure_identity = { version = "1.0", default-features = false, features = ["tokio
 azure_storage_blob = { version = "=1.1.0", default-features = false, features = ["tokio"] }
 azure_storage_queue = { version = "=1.1.0", default-features = false }
 formats = { path = "../crates/formats" }
+hex = "0.4"
 ir = { path = "../crates/ir" }
 jsonwebtoken = { version = "9", default-features = false }
 release-policy = { path = "../crates/release-policy" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -131,6 +131,59 @@ fn checked_package(template: &ir::Template, version: u16) -> RevisionPackage {
     request
 }
 
+fn disposition_samples(samples: &mut Value, mut status: JobStatus) {
+    let initial = json!({
+        "site_id": status.site_id, "finding": "unresolved", "evidence_ref": "inspection/17"
+    });
+    let _: disposition::Request = serde_json::from_value(initial.clone()).unwrap();
+    let mut extra = initial.clone();
+    extra["agent_outcome"] = json!("captured");
+    assert!(serde_json::from_value::<disposition::Request>(extra).is_err());
+    let initial_id = Uuid::from_u128(21);
+    let prior: disposition::Finding = serde_json::from_value(json!({
+        "id": initial_id, "actor_id": Uuid::from_u128(12), "recorded_at": "2026-01-01T00:00:00Z",
+        "finding": initial["finding"], "evidence_ref": initial["evidence_ref"]
+    }))
+    .unwrap();
+    samples["recordDisposition"] = json!({"request": initial, "201": prior, "200": prior});
+    status.attempt_id = Some(Uuid::from_u128(2));
+    status.agent_outcome = Some("uncertain".into());
+    status.state = "uncertain".into();
+    status.can_record_disposition = true;
+    status.disposition = Some(prior);
+    samples["jobStatus"]["200:unresolved"] = json!(status);
+    for (index, finding) in ["confirmed_output", "confirmed_no_output"]
+        .into_iter()
+        .enumerate()
+    {
+        let request = json!({
+            "site_id": status.site_id, "finding": finding, "evidence_ref": "inspection/18",
+            "previous_disposition_id": initial_id
+        });
+        let _: disposition::Request = serde_json::from_value(request.clone()).unwrap();
+        let result: disposition::Finding = serde_json::from_value(json!({
+            "id": Uuid::from_u128(22 + index as u128), "actor_id": Uuid::from_u128(12),
+            "recorded_at": "2026-01-01T00:05:00Z", "finding": finding,
+            "evidence_ref": request["evidence_ref"]
+        }))
+        .unwrap();
+        samples["recordDisposition"][format!("request:{finding}")] = request;
+        samples["recordDisposition"][format!("201:{finding}")] = json!(result);
+        status.can_record_disposition = false;
+        status.reprint_eligible =
+            disposition::eligible_history(status.agent_outcome.as_deref(), Some(&result.finding))
+                .is_some();
+        assert_eq!(status.reprint_eligible, finding == "confirmed_output");
+        status.disposition = Some(result);
+        samples["jobStatus"][format!("200:{finding}")] = json!(status);
+        if status.reprint_eligible {
+            status.can_reprint = true;
+            samples["jobStatus"]["200:authorized"] = json!(status);
+            status.can_reprint = false;
+        }
+    }
+}
+
 #[tokio::test]
 async fn wire_samples() {
     let spec: Value = serde_json::from_str(include_str!("../../openapi.json")).unwrap();
@@ -174,7 +227,13 @@ async fn wire_samples() {
     let submitted = Submitted {
         job_id: Uuid::from_u128(1),
     };
-    let mut status = JobStatus {
+    let status = JobStatus {
+        attempt_id: None,
+        agent_outcome: None,
+        disposition: None,
+        can_record_disposition: false,
+        reprint_eligible: false,
+        can_reprint: false,
         original_job_id: None,
         job_id: submitted.job_id,
         revision_id: request.revision_id,
@@ -182,7 +241,7 @@ async fn wire_samples() {
         printer_id: request.printer_id.clone(),
         content_sha256: Sha256Digest::of(b"sample").as_str().into(),
         content_length: 6,
-        state: "held".into(),
+        state: "pending".into(),
     };
     let mut samples = json!({
         "publishRevision": {"request": package, "request:v2": with_form, "201": published, "200": published},
@@ -205,7 +264,33 @@ async fn wire_samples() {
         .unwrap();
     lookup["publication_proof"] = proof;
     let scoped: Submit = serde_json::from_value(lookup.clone()).unwrap();
-    assert_eq!(serde_json::to_value(scoped).unwrap(), lookup);
+    assert_eq!(serde_json::to_value(&scoped).unwrap(), lookup);
+    for (field, value) in [
+        ("counter_id", json!(Uuid::from_u128(7))),
+        ("candidate_ordinal", json!(1)),
+        ("serial", json!("0043")),
+    ] {
+        let mut injected = lookup.clone();
+        injected[field] = value;
+        assert!(serde_json::from_value::<Submit>(injected).is_err());
+    }
+    let lookup_id = scoped.lookup_id.unwrap();
+    let mut order = request.data.clone().unwrap();
+    order.remove("sscc").unwrap();
+    let bound = Batch::from_lookup(
+        Uuid::from_u128(7),
+        scoped.publication_proof.unwrap(),
+        lookup_id,
+        order.clone(),
+    );
+    assert_eq!(bound.serial_count().unwrap(), 1);
+    let retained = json!(bound);
+    assert_eq!(retained["copies_per_serial"], 1);
+    assert!(retained.get("queue_sequence").is_none());
+    assert_eq!(
+        retained["records"],
+        json!([{"record_id": lookup_id, "serial_count": 1, "data": order}])
+    );
     samples["submitJob"]["request:lookup"] = lookup;
     let mut batch = body.clone();
     batch.as_object_mut().unwrap().remove("data");
@@ -224,17 +309,48 @@ async fn wire_samples() {
     samples["submitJob"]["request:normalized"] = serde_json::to_value(parsed).unwrap();
     batch["production"]["copies_per_serial"] = Value::Null;
     assert!(serde_json::from_value::<Submit>(batch).is_err());
-    status.original_job_id = Some(status.job_id);
-    status.job_id = Uuid::from_u128(9);
-    samples["jobStatus"]["200:reprint"] = json!(status);
+    let reprint = JobStatus {
+        original_job_id: Some(status.job_id),
+        job_id: Uuid::from_u128(9),
+        printer_id: status.printer_id.clone(),
+        content_sha256: status.content_sha256.clone(),
+        disposition: None,
+        agent_outcome: None,
+        state: "pending".into(),
+        ..status
+    };
+    samples["jobStatus"]["200:reprint"] = json!(reprint);
+    disposition_samples(&mut samples, status);
     production::openapi_samples(
         &mut samples,
         Submitted {
-            job_id: status.job_id,
+            job_id: reprint.job_id,
         },
     );
     crate::administration::openapi::samples(&mut samples);
     offline::openapi::samples(&mut samples);
+    for (error, expected, targets) in [
+        (
+            ApiError::SignedApprovalRequired,
+            StatusCode::CONFLICT,
+            &["transitionRelease", "scheduleRelease"][..],
+        ),
+        (
+            ApiError::InvalidApproval,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &["transitionRelease"][..],
+        ),
+    ] {
+        let response = error.into_response();
+        assert_eq!(response.status(), expected);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        for target in targets {
+            samples[*target][expected.as_str()] = serde_json::from_slice(&bytes).unwrap();
+        }
+    }
     for error in [
         ApiError::Unauthorized,
         ApiError::Forbidden,
@@ -257,8 +373,21 @@ async fn wire_samples() {
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let case = format!("{}:{}", status.as_str(), body["error"]);
+        if body["error"] == "stale_publication" {
+            samples["lookupOrder"][case.as_str()] = body.clone();
+        }
+        if matches!(status.as_u16(), 401 | 403 | 404 | 503) {
+            samples["downloadPackage"][case.as_str()] = body.clone();
+        }
+        if matches!(status.as_u16(), 401 | 403 | 404 | 422 | 503)
+            || body["error"] == "stale_publication"
+            || body["error"] == "conflict"
+        {
+            samples["approvalChallenge"][case.as_str()] = body.clone();
+        }
         for operation in [
             "prepareOffline",
+            "recordDisposition",
             "checkoutOffline",
             "offlineReceipt",
             "changeIdentity",
@@ -274,7 +403,11 @@ async fn wire_samples() {
                 }
                 409 if body["error"] == "conflict" => matches!(
                     operation,
-                    "prepareOffline" | "checkoutOffline" | "offlineReceipt" | "changeIdentity"
+                    "prepareOffline"
+                        | "checkoutOffline"
+                        | "offlineReceipt"
+                        | "changeIdentity"
+                        | "recordDisposition"
                 ),
                 _ => false,
             };

@@ -193,6 +193,7 @@ async fn wire_samples() {
         "recordReceipt": {"request": receipt},
     });
     release::openapi_samples(&mut samples);
+    samples["operatorContext"] = release::lookup::openapi_context().await;
     let mut lookup = body.clone();
     lookup.as_object_mut().unwrap().remove("data");
     lookup["lookup_id"] = samples["lookupOrder"]["200"]["lookup_id"].clone();

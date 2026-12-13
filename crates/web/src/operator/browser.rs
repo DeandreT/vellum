@@ -8,6 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestCache, RequestInit, RequestRedirect, Response, Storage};
 
 use super::carton::{Carton, JobReceipt, JobState, PRINTER, TENANT};
+use super::connected::StationEntry;
 
 pub fn selected() -> bool {
     web_sys::window()
@@ -19,6 +20,20 @@ pub fn selected() -> bool {
 }
 
 pub fn app() -> impl IntoView {
+    let params = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query).ok());
+    let param = |name| params.as_ref().and_then(|params| params.get(name));
+    match StationEntry::from_query(param("profile").as_deref(), param("tenant"), param("site")) {
+        Ok(StationEntry::Connected(profile, station)) => {
+            super::connected_view::app(profile, station).into_any()
+        }
+        Ok(StationEntry::CartonFixture) => carton_station().into_any(),
+        Err(error) => view! { <main class="operator-start" role="alert">{error}</main> }.into_any(),
+    }
+}
+
+fn carton_station() -> impl IntoView {
     let station = RwSignal::new(None);
     leptos::task::spawn_local(async move {
         let result = match request("operator-publication.json", None).await {
@@ -253,7 +268,7 @@ fn form(carton: Arc<Carton>) -> impl IntoView {
     }
 }
 
-fn job_status(job_id: Uuid, state: JobState) -> impl IntoView {
+pub(super) fn job_status(job_id: Uuid, state: JobState) -> impl IntoView {
     let (summary, detail) = match state {
         JobState::Pending => (
             "Job queued",
@@ -293,7 +308,7 @@ fn job_status(job_id: Uuid, state: JobState) -> impl IntoView {
     }
 }
 
-fn storage() -> Result<Storage, String> {
+pub(super) fn storage() -> Result<Storage, String> {
     web_sys::window()
         .and_then(|window| window.session_storage().ok().flatten())
         .ok_or_else(|| "Allow browser session storage before submitting a job.".into())
@@ -323,18 +338,22 @@ fn remember_new(storage_key: &str) -> Result<Submission, String> {
     if let Some(outstanding) = restore(storage_key)? {
         return Ok(outstanding);
     }
+    let submission = Submission {
+        key: new_request_key()?,
+        job_id: None,
+    };
+    remember(storage_key, submission)?;
+    Ok(submission)
+}
+
+pub(super) fn new_request_key() -> Result<Uuid, String> {
     let mut random = [0; 16];
     web_sys::window()
         .and_then(|window| window.crypto().ok())
         .ok_or("Could not create a unique print request.")?
         .get_random_values_with_u8_array(&mut random)
         .map_err(|_| "Could not create a unique print request.")?;
-    let submission = Submission {
-        key: uuid::Builder::from_random_bytes(random).into_uuid(),
-        job_id: None,
-    };
-    remember(storage_key, submission)?;
-    Ok(submission)
+    Ok(uuid::Builder::from_random_bytes(random).into_uuid())
 }
 
 fn jobs_path() -> String {

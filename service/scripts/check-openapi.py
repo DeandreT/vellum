@@ -29,6 +29,7 @@ HANDLERS = {
     "scheduleRelease": "schedule",
     "activePublication": "publication",
     "lookupOrder": "order",
+    "operatorContext": "context",
     "seedCounter": "seed_counter",
     "jobInstances": "job_instances",
     "reprintJob": "reprint_job",
@@ -103,7 +104,8 @@ def routes(sources):
             require(len(routers) == 1, f"{name}: cannot resolve {module}::routes: {routers}")
             pending.extend(routers)
         for call in re.finditer(r"\.\s*(route|route_service|nest|nest_service)\s*\(", text):
-            route = re.match(r'\s*"([^"]+)"\s*,\s*([a-z]+)\s*\(([^()]*)\)\s*,?\s*\)', text[call.end():])
+            route = re.match(r'\s*"([^"]+)"\s*,\s*([a-z]+)\s*\(([^()]*)\)'
+                             r'(\.layer\(map_response\(no_store\)\))?\s*,?\s*\)', text[call.end():])
             require(call[1] == "route" and route and route[2] in METHODS,
                     f"{name}: unsupported router expression: {text[call.start():call.start()+90]}")
             item = (route[1], route[2])
@@ -111,6 +113,9 @@ def routes(sources):
             # Publish and submit explicitly return different statuses for
             # admission and replay. Check the actual branches, not just samples.
             handler = route[3].strip()
+            require(bool(route[4]) == (name == "release/lookup" and route[2] == "get"
+                                       and handler == "context"),
+                    f"{item}: unexpected or missing context response layer")
             found[item] = handler
             if handler in {"publish", "submit", "seed_counter", "reprint_job"}:
                 body = function(sources[name], handler)
@@ -161,6 +166,12 @@ def validator(doc, schema):
 
 
 def wire(doc, ops, samples):
+    context = ops["operatorContext"]["responses"]
+    require(set(context) == {"200", "400", "401", "403", "404", "503"}, "context statuses")
+    for status, response in context.items():
+        cache = resolve(doc, response["headers"]["Cache-Control"])
+        require(cache["required"] and cache["schema"]["const"] == "no-store",
+                f"context {status}: missing no-store")
     for name, cases in samples.items():
         op = ops[name]
         for case, body in cases.items():
@@ -184,6 +195,15 @@ def wire(doc, ops, samples):
 def controls(doc, sources, ops, samples):
     api = sources["api"]
     agent = sources["agent"]
+    lookup = sources["release/lookup"]
+    layered = "get(context).layer(map_response(no_store))"
+    for replacement in ("get(context)", "get(publication).layer(map_response(no_store))",
+                        "get(context).layer(map_response(other))"):
+        try:
+            routes(sources | {"release/lookup": lookup.replace(layered, replacement)})
+        except ValueError:
+            continue
+        raise ValueError(f"unexpected context expression accepted: {replacement}")
     moved = '.route("/v1/agent/claims", post(claim))'
     mutations = {
         "wrong method": {"api": api.replace('"/healthz", get(', '"/healthz", post(')},
@@ -210,6 +230,16 @@ def controls(doc, sources, ops, samples):
     response = resolve(doc, ops["lookupOrder"]["responses"]["200"])
     schema = response["content"]["application/json"]["schema"]
     require(not validator(doc, schema).is_valid(leaked), "lookupOrder 200 accepted full order data")
+    for status, body in samples["operatorContext"].items():
+        part = ops["operatorContext"]["responses"][status]
+        check = validator(doc, part["content"]["application/json"]["schema"])
+        require(not check.is_valid({**body, "data": leaked["data"]}), f"context {status}: order data")
+        if status == "200":
+            require(not check.is_valid({}) and not check.is_valid({"operator_id": "not-a-uuid"}),
+                    "context must require an operator UUID")
+        else:
+            require(not check.is_valid({**body, **samples["operatorContext"]["200"]}),
+                    f"context {status}: operator identity disclosed")
     cases = [
         ("Lookup", leaked),
         ("Submit", {**samples["submitJob"]["request"], "extra": True}),

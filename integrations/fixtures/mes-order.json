@@ -1,0 +1,22 @@
+{
+  "routes": [{"name": "mes", "mapping": {
+    "schema_version": 1, "mapping_version": 1,
+    "source_id": "d5397ada-08dc-4026-8244-116ac59af4a5",
+    "tenant_id": "10000000-0000-4000-8000-000000000001",
+    "site_id": "20000000-0000-4000-8000-000000000001",
+    "printer_id": "order-capture",
+    "revision_id": "40000000-0000-4000-8000-000000000004",
+    "item_key_column": "order_id", "copies_column": "copies",
+    "fields": {
+      "order_id": {"column": "order_id", "kind": "text"},
+      "item_id": {"column": "item_id", "kind": "text"},
+      "carton_id": {"column": "carton_id", "kind": "text"},
+      "station": {"column": "station", "kind": "text"},
+      "due": {"column": "due", "kind": "date"}
+    }
+  }}],
+  "items": [
+    {"route": "mes", "record": {"order_id": "WO-0107", "item_id": "000042", "carton_id": "CARTON-0042", "station": "CAPTURE-1", "due": "2026-02-03", "copies": 1}},
+    {"route": "mes", "record": {"order_id": "WO-0109", "item_id": "000042", "carton_id": "CARTON-0044", "station": "CAPTURE-1", "due": "2026-02-30", "copies": 1}}
+  ]
+}

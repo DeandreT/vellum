@@ -66,6 +66,11 @@ jobs:
           case_name=test_conditional_routes_exhaustion_and_same_key_recovery
           grep -Eq "^$case_name \\(.*ConditionalCartons\\.$case_name\\) \\.\\.\\. ok$" "$log"
           grep -Fxq OK "$log"
+          python3 -B integrations/tests/enterprise_f04.py "$client" "$VELLUM_WORKFLOW_SDK_BIN" "$VELLUM_WORKFLOW_VELLUM_BIN" 2>&1 | tee "$log"
+          for case_name in test_erp_item test_mes_order; do
+            grep -Eq "^$case_name \\(.*Enterprise\\.$case_name\\) \\.\\.\\. ok$" "$log"
+          done
+          grep -Fxq OK "$log"
 
   packages:
     name: Package and smoke test

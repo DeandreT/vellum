@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "F04 MES WORK ORDER",
+  "stock": { "width": 101.6, "height": 152.4, "gap": 2.5, "margins": { "top": 5, "right": 5, "bottom": 5, "left": 5 } },
+  "variables": {
+    "order_id": { "kind": "text" },
+    "item_id": { "kind": "text" },
+    "carton_id": { "kind": "text" },
+    "station": { "kind": "text" },
+    "due": { "kind": "date" }
+  },
+  "elements": [
+    { "id": "heading", "bounds": { "x": 7, "y": 6, "width": 87, "height": 7 },
+      "content": { "kind": "text", "text": "MES WORK ORDER", "style": { "size": 4 } } },
+    { "id": "line-order-id", "bounds": { "x": 7, "y": 17, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "ORDER "}, {"kind": "field", "value": "order_id"}]}, "style": { "size": 6 } } },
+    { "id": "line-item-id", "bounds": { "x": 7, "y": 28, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "ITEM "}, {"kind": "field", "value": "item_id"}]}, "style": { "size": 4 } } },
+    { "id": "line-carton-id", "bounds": { "x": 7, "y": 39, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "CARTON "}, {"kind": "field", "value": "carton_id"}]}, "style": { "size": 4 } } },
+    { "id": "line-station", "bounds": { "x": 7, "y": 50, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "STATION "}, {"kind": "field", "value": "station"}]}, "style": { "size": 4 } } },
+    { "id": "line-due", "bounds": { "x": 7, "y": 61, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "DUE "}, {"kind": "field", "value": "due"}]}, "style": { "size": 4 } } }
+  ]
+}

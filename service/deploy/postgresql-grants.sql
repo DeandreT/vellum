@@ -18,7 +18,12 @@ BEGIN
 END
 $roles$;
 GRANT USAGE ON SCHEMA public TO vellum_api, vellum_agent, vellum_worker;
+GRANT SELECT (version, success, checksum) ON public._sqlx_migrations TO vellum_api, vellum_agent, vellum_worker;
 GRANT SELECT ON memberships, site_operators, printers, revisions, jobs, outbox, attempts, receipts TO vellum_api;
+GRANT SELECT ON sites, site_auditors, agents, agent_printers, agent_certificates, audit TO vellum_api;
+GRANT INSERT ON memberships, site_operators, agents, agent_printers, agent_certificates TO vellum_api;
+GRANT DELETE ON memberships, site_operators, agent_printers, agent_certificates TO vellum_api;
+GRANT UPDATE (enabled) ON agents TO vellum_api;
 GRANT SELECT (job_id) ON restore_job_holds TO vellum_api, vellum_agent;
 GRANT SELECT (singleton, restoring) ON print_grants TO vellum_api;
 GRANT INSERT ON revisions, jobs, outbox, audit TO vellum_api;
@@ -28,11 +33,19 @@ GRANT EXECUTE ON FUNCTION reserve_serials(uuid, uuid, uuid, integer) TO vellum_a
 GRANT SELECT ON production_queues TO vellum_api;
 GRANT SELECT, INSERT ON production_jobs, production_records, production_serials, production_instances TO vellum_api;
 GRANT SELECT, INSERT ON historical_reprints, historical_reprint_instances TO vellum_api;
+GRANT SELECT (epoch, enabled) ON print_grants TO vellum_api;
+GRANT SELECT ON agents, agent_printers, printer_stock_profiles TO vellum_api;
+GRANT INSERT (id, tenant_id, site_id, agent_id, printer_id, job_id) ON attempts TO vellum_api;
+GRANT SELECT, INSERT ON offline_print_grants TO vellum_api;
 GRANT SELECT ON agents, agent_printers, agent_certificates, print_grants, jobs, attempts, claim_requests, receipts TO vellum_agent;
 GRANT SELECT (job_id, tenant_id, site_id, printer_id, queue_sequence) ON production_jobs TO vellum_agent;
 GRANT SELECT ON production_queues TO vellum_agent;
 GRANT UPDATE (next_sequence) ON production_queues TO vellum_agent;
 GRANT INSERT ON attempts, claim_requests, receipts, audit TO vellum_agent;
+GRANT SELECT ON memberships, site_operators, printer_stock_profiles, offline_print_grants TO vellum_agent;
+GRANT SELECT (label_id, revision_number, activation) ON production_jobs TO vellum_agent;
+GRANT SELECT (job_id, ordinal, serial) ON production_serials TO vellum_agent;
+GRANT UPDATE (journal_id, started_unix_ms, finished_unix_ms) ON offline_print_grants TO vellum_agent;
 GRANT SELECT ON outbox TO vellum_worker;
 GRANT SELECT (id, ready_at), UPDATE (ready_at) ON jobs TO vellum_worker;
 GRANT UPDATE (failures, due_at, sent_at, failed_at) ON outbox TO vellum_worker;
@@ -62,4 +75,10 @@ GRANT UPDATE (generation, candidate_number, candidate_stage, reviewer_id, publis
     ON release_labels TO vellum_worker;
 GRANT UPDATE (completed_at, result) ON release_schedules TO vellum_worker;
 GRANT INSERT ON retained_publications, release_events TO vellum_worker;
+GRANT SELECT ON agent_heartbeats TO vellum_agent;
+GRANT SELECT (tenant_id, site_id, agent_id, last_emitted) ON agent_heartbeats TO vellum_api;
+GRANT INSERT ON agent_heartbeats TO vellum_agent;
+GRANT UPDATE (last_emitted) ON agent_heartbeats TO vellum_agent;
+GRANT SELECT ON service_queue_sample TO vellum_worker;
+GRANT SELECT (created_at) ON jobs TO vellum_worker;
 COMMIT;

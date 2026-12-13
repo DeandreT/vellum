@@ -57,6 +57,14 @@ pub(crate) struct RenderedBatch {
 }
 
 impl Batch {
+    pub(crate) fn check_offline(&self) -> Result<(), ApiError> {
+        if self.serial_count()? != 1 || self.copies_per_serial != 1 || self.queue_sequence.is_some()
+        {
+            return Err(ApiError::Invalid);
+        }
+        Ok(())
+    }
+
     pub fn serial_count(&self) -> Result<i32, ApiError> {
         if self.records.is_empty()
             || self.records.len() > MAX_RECORDS

@@ -3069,6 +3069,7 @@ dependencies = [
  "azure_identity",
  "azure_storage_blob",
  "azure_storage_queue",
+ "base64 0.22.1",
  "formats",
  "ir",
  "jsonwebtoken",

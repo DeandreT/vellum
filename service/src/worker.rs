@@ -3,7 +3,10 @@ use azure_storage_queue::models::{QueueClientReceiveMessagesOptions, ReceivedMes
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::storage::{STORAGE_TIMEOUT, Storage};
+use crate::{
+    storage::{STORAGE_TIMEOUT, Storage},
+    telemetry,
+};
 
 pub async fn dispatch(db: &PgPool, storage: &Storage) -> Result<bool> {
     let mut tx = db.begin().await?;
@@ -17,7 +20,8 @@ pub async fn dispatch(db: &PgPool, storage: &Storage) -> Result<bool> {
     let Some((job_id, failures)) = next else {
         return Ok(false);
     };
-    if storage.enqueue(job_id).await.is_ok() {
+    let failed = storage.enqueue(job_id).await.is_err();
+    if !failed {
         sqlx::query("UPDATE outbox SET sent_at = now() WHERE job_id = $1")
             .bind(job_id)
             .execute(&mut *tx)
@@ -35,9 +39,11 @@ pub async fn dispatch(db: &PgPool, storage: &Storage) -> Result<bool> {
         .bind(exhausted)
         .execute(&mut *tx)
         .await?;
-        tracing::warn!(job_id = %job_id, failures, exhausted, event = "queue_dispatch_failed");
     }
     tx.commit().await?;
+    if failed {
+        tracing::warn!(event = "queue_dispatch_failed");
+    }
     Ok(true)
 }
 
@@ -68,28 +74,36 @@ pub async fn consume(db: &PgPool, storage: &Storage, message: ReceivedMessage) -
         .as_deref()
         .and_then(|text| Uuid::parse_str(text).ok());
     let failed = if let Some(job_id) = job_id {
-        let processed: bool = sqlx::query_scalar(
+        let (processed, latency): (bool, Option<f64>) = sqlx::query_as(
             "WITH ready AS (
-                UPDATE jobs SET ready_at = now() WHERE id = $1 AND ready_at IS NULL RETURNING id
+                UPDATE jobs j SET ready_at = now() WHERE j.id = $1 AND j.ready_at IS NULL
+                  AND EXISTS (SELECT 1 FROM outbox o WHERE o.job_id = j.id)
+                RETURNING id, greatest(0, extract(epoch FROM ready_at - created_at))::double precision AS latency
              )
-             SELECT EXISTS (SELECT 1 FROM ready UNION ALL SELECT 1 FROM jobs WHERE id = $1)",
+             SELECT EXISTS (SELECT 1 FROM ready UNION ALL SELECT 1 FROM outbox WHERE job_id = $1),
+                    (SELECT latency FROM ready)",
         )
         .bind(job_id)
         .fetch_one(db)
         .await?;
+        // SQLx drains the autocommit statement through completion. Only the
+        // row changed by this transaction can supply a latency measurement.
+        telemetry::first_ready(latency);
         (!processed).then_some("missing_job")
     } else {
         Some("invalid_job_id")
     };
     if let Some(reason) = failed {
-        sqlx::query(
+        let recorded = sqlx::query(
             "INSERT INTO failed_messages (message_id, reason) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(message_id)
         .bind(reason)
         .execute(db)
         .await?;
-        tracing::warn!(reason, event = "queue_message_quarantined");
+        if recorded.rows_affected() == 1 {
+            tracing::warn!(event = "queue_message_quarantined");
+        }
     }
 
     // Only acknowledge after the readiness update / quarantine commits. Old receipts

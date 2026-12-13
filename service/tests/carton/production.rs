@@ -16,6 +16,10 @@ use vellum_service::{storage::Storage, worker};
 
 use super::{OPERATOR_ID, SITE, Service, TENANT, checked, json_value};
 
+#[path = "joined_audit.rs"]
+mod joined_audit;
+pub(super) use joined_audit::BatchProof;
+
 const LABEL: &str = "55000000-0000-4000-8000-000000000001";
 const LOT_COUNTER: &str = "56000000-0000-4000-8000-000000000001";
 const BATCH_COUNTER: &str = "56000000-0000-4000-8000-000000000002";
@@ -368,7 +372,7 @@ async fn drain(fixture: &Fixture<'_>) -> BTreeSet<Uuid> {
     }
 }
 
-async fn capture(app: &Service, agent: Uuid) -> Option<(Uuid, Vec<u8>)> {
+async fn capture(app: &Service, agent: Uuid) -> Option<(Uuid, Uuid, Vec<u8>)> {
     let key = Uuid::new_v4();
     let response = app.claim(agent, key).await;
     if response.status() == StatusCode::NO_CONTENT {
@@ -413,6 +417,7 @@ async fn capture(app: &Service, agent: Uuid) -> Option<(Uuid, Vec<u8>)> {
     }
     Some((
         serde_json::from_value(claim["job_id"].clone()).unwrap(),
+        attempt.parse().unwrap(),
         bytes.to_vec(),
     ))
 }
@@ -595,7 +600,7 @@ pub(super) fn unreliable_serials(
     ]
 }
 
-pub(super) async fn verify(fixture: &Fixture<'_>) {
+pub(super) async fn verify(fixture: &Fixture<'_>) -> BatchProof {
     let mut identities = fixture.identities.clone();
     let actors = configure_release(fixture.db, &mut identities).await;
     let app = Service::start(&identities, fixture.api_url, Some(super::NEXT_EPOCH)).await;
@@ -924,7 +929,7 @@ pub(super) async fn verify(fixture: &Fixture<'_>) {
         captured.push(capture);
     }
     assert_eq!(captured.len(), 15);
-    assert!(!captured.iter().any(|(job, _)| *job == jobs[6]));
+    assert!(!captured.iter().any(|(job, _, _)| *job == jobs[6]));
     sqlx::query("UPDATE outbox SET due_at = now() WHERE job_id = $1")
         .bind(jobs[5])
         .execute(fixture.db)
@@ -935,7 +940,7 @@ pub(super) async fn verify(fixture: &Fixture<'_>) {
         captured.push(capture);
     }
     assert_eq!(captured.len(), 20);
-    let actual_jobs: Vec<_> = captured.iter().map(|(job, _)| *job).collect();
+    let actual_jobs: Vec<_> = captured.iter().map(|(job, _, _)| *job).collect();
     for queue in [&jobs[..10], &jobs[10..]] {
         assert_eq!(
             actual_jobs
@@ -949,9 +954,12 @@ pub(super) async fn verify(fixture: &Fixture<'_>) {
 
     let mut all_serials = BTreeSet::new();
     let mut old_label = Vec::new();
+    let mut original_serial = String::new();
     let mut instance_id = Value::Null;
-    for (job, bytes) in captured {
+    let mut attempts = [Uuid::nil(); 20];
+    for (job, attempt, bytes) in captured {
         let number = jobs.iter().position(|id| *id == job).unwrap() + 1;
+        attempts[number - 1] = attempt;
         let zpl = std::str::from_utf8(&bytes).unwrap();
         let labels: Vec<_> = zpl.split_inclusive("^XZ\n").collect();
         let instances = if let Some(consumer) = &consumer {
@@ -981,6 +989,7 @@ pub(super) async fn verify(fixture: &Fixture<'_>) {
                 assert_eq!(labels[cursor], labels[cursor + 1]);
                 if number == 7 && record == 250 {
                     instance_id = pair[0]["instance_id"].clone();
+                    original_serial = serial.to_owned();
                     old_label = labels[cursor].as_bytes().to_vec();
                 }
                 cursor += 2;
@@ -1086,11 +1095,10 @@ pub(super) async fn verify(fixture: &Fixture<'_>) {
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0]["instance_id"], selection["instance_ids"][0]);
     assert_eq!(retained[0]["record_id"], "J07-0250");
+    assert_eq!(retained[0]["serial"], original_serial);
     assert_eq!(drain(fixture).await, BTreeSet::from([reprint]));
-    assert_eq!(
-        capture(&client.app, fixture.agent).await.unwrap(),
-        (reprint, old_label)
-    );
+    let (child, child_attempt, bytes) = capture(&client.app, fixture.agent).await.unwrap();
+    assert_eq!((child, bytes), (reprint, old_label));
     let linked: (Uuid, String, bool, i64) = sqlx::query_as(
         "SELECT r.original_job_id, r.reason, original.revision_id = new.revision_id, c.next_ordinal
          FROM historical_reprints r JOIN jobs new ON new.id = r.job_id
@@ -1110,4 +1118,14 @@ pub(super) async fn verify(fixture: &Fixture<'_>) {
     println!(
         "F07 connected: 20 jobs, 10,000 records, 15,000 distinct serials, 30,000 instances; ordered redelivery and exact reprint passed"
     );
+    BatchProof {
+        jobs,
+        attempts,
+        reprint,
+        child_attempt,
+        revision: serde_json::from_value(revision["revision_id"].clone()).unwrap(),
+        instance: serde_json::from_value(instance_id).unwrap(),
+        serial: original_serial,
+        source: consumer.map(|cli| cli.source_id),
+    }
 }

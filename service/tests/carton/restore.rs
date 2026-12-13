@@ -172,6 +172,16 @@ pub(super) async fn verify(app: Service, fixture: Fixture<'_>) {
     ] {
         assert_success(recovery_command(&recovery_url, &args).await);
     }
+    let mut restored_worker_url = worker_url.clone();
+    restored_worker_url.set_path("/vellum_restore_fixture");
+    let restored_worker = database::connect(restored_worker_url.as_str(), false, None)
+        .await
+        .unwrap();
+    let held = queue_sample(&restored_worker).await.unwrap();
+    assert_eq!(held.logical_queue_depth, 0);
+    assert!(held.oldest_uncompleted_age_seconds.is_some());
+    assert!(held.oldest_pending_outbox_age_seconds.is_none());
+    println!("telemetry_case=restore_holds active_depth=0 unfinished_age_present=true");
     for job in [
         captured["job_id"].as_str().unwrap(),
         uncertain_job,

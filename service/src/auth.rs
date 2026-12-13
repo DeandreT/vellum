@@ -10,7 +10,7 @@ use ir::Sha256Digest;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use release_policy::Role;
 use serde::Deserialize;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -21,11 +21,41 @@ pub struct Agent {
     pub id: Uuid,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Principal {
-    Human { subject: Uuid },
+    Human {
+        subject: Uuid,
+    },
     Agent(Agent),
+    #[serde(skip)]
+    CertificateAgent {
+        agent: Agent,
+        pin: CertificatePin,
+    },
+}
+
+#[derive(Clone)]
+pub struct CertificatePin {
+    principal: Uuid,
+    digest: Sha256Digest,
+}
+
+impl CertificatePin {
+    pub(crate) async fn enrollment<'e>(
+        &self,
+        db: impl PgExecutor<'e>,
+    ) -> Result<Option<Agent>, sqlx::Error> {
+        let enrollment: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+            "SELECT tenant_id, site_id, agent_id FROM agent_certificates
+             WHERE certificate_sha256 = $1 AND principal_id = $2 AND not_after > clock_timestamp()",
+        )
+        .bind(self.digest.as_str())
+        .bind(self.principal)
+        .fetch_optional(db)
+        .await?;
+        Ok(enrollment.map(|(tenant, site, id)| Agent { tenant, site, id }))
+    }
 }
 
 #[derive(Clone)]
@@ -38,6 +68,8 @@ pub enum Auth {
 pub enum Scope {
     Publish,
     Operate,
+    ManageIdentity,
+    ExportAudit,
     Agent,
 }
 
@@ -46,6 +78,8 @@ impl Scope {
         match self {
             Self::Publish => "Revisions.Publish",
             Self::Operate => "Jobs.Operate",
+            Self::ManageIdentity => "Administration.Manage",
+            Self::ExportAudit => "Audit.Export",
             Self::Agent => "Jobs.Agent",
         }
     }
@@ -73,7 +107,7 @@ impl Auth {
         match self {
             Self::Local(entries) => Ok(entries
                 .get(Sha256Digest::of(token.as_bytes()).as_str())
-                .copied()),
+                .cloned()),
             Self::Entra(entra) => entra.authenticate(token, headers, scope, db).await,
         }
     }
@@ -143,6 +177,16 @@ struct Claims {
 }
 
 impl Entra {
+    #[cfg(test)]
+    pub(crate) fn test_authority(tenant: Uuid, audience: Uuid, keys: JwkSet) -> Auth {
+        Auth::Entra(Arc::new(Self {
+            tenant,
+            issuer: format!("https://login.microsoftonline.com/{tenant}/v2.0"),
+            audience: audience.to_string(),
+            keys: RwLock::new((Instant::now(), keys)),
+        }))
+    }
+
     pub async fn start(tenant: Uuid, audience: Uuid) -> Result<Arc<Self>> {
         let client = reqwest::Client::builder()
             .https_only(true)
@@ -217,15 +261,14 @@ impl Entra {
         let Some(digest) = certificate_digest(headers) else {
             return Ok(None);
         };
-        let enrollment: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-            "SELECT tenant_id, site_id, agent_id FROM agent_certificates
-             WHERE certificate_sha256 = $1 AND principal_id = $2 AND not_after > now()",
-        )
-        .bind(digest.as_str())
-        .bind(claims.oid)
-        .fetch_optional(db)
-        .await?;
-        Ok(enrollment.map(|(tenant, site, id)| Principal::Agent(Agent { tenant, site, id })))
+        let pin = CertificatePin {
+            principal: claims.oid,
+            digest,
+        };
+        Ok(pin
+            .enrollment(db)
+            .await?
+            .map(|agent| Principal::CertificateAgent { agent, pin }))
     }
 }
 

@@ -11,6 +11,7 @@ license = "GPL-3.0-only"
 [dependencies]
 anyhow = "1"
 axum = "0.8"
+base64 = "0.22"
 azure_core = { version = "1", default-features = false, features = ["reqwest", "tokio", "xml"] }
 azure_identity = { version = "1.0", default-features = false, features = ["tokio"] }
 azure_storage_blob = { version = "=1.1.0", default-features = false, features = ["tokio"] }
@@ -36,6 +37,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 syn = { version = "2", features = ["extra-traits"] }
 
 [dev-dependencies]
+base64 = "0.22"
 tempfile = "3"
 
 [lints.rust]

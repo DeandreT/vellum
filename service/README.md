@@ -23,6 +23,15 @@ The harness verifies immutability, duplicate submissions and deliveries, tenant
 and agent isolation, service restart, receipt replay, and held and uncertain
 output. Its client writes to a capture file. Nothing goes to a printer.
 
+For the enterprise administration subset, use
+`bash service/scripts/test-local.sh --admin-only -j 2`. It reuses the pinned
+F09 PostgreSQL image and tenant/site rows without starting Floci. It serves
+the real API and agent routes on loopback with ephemeral signed Entra-shaped
+tokens and separate runtime database logins. This verifies product enrollment,
+permission checks and audit export, including binding/revocation of an
+ingress-provided certificate fingerprint. It does not verify live Entra,
+Container Apps mTLS, Key Vault or Azure managed identities.
+
 Set `VELLUM_PRODUCTION_FIXTURE=1` on that same runner to exercise the verified
 counter cutover, release changes, 20 concurrent production batches, duplicate
 and reversed queue deliveries, and the original-value reprint. Optionally set
@@ -233,7 +242,7 @@ a scoped bearer in place of Entra and mTLS.
 - `POST /v1/agent/claims`: no body. Persist a fresh UUID v4 before sending it in
   `Idempotency-Key`. `204` means no grant; future polls use fresh keys. Both `204`
   and `200` replay exactly for the same agent/key. An abandoned attempt is held
-  indefinitely rather than reassigned. This is the only send grant.
+  indefinitely rather than reassigned. This is the connected send grant.
 - `GET /v1/agent/attempts`: array of unresolved claims for this enrolled agent,
   for reconciliation only. Discovery never grants permission to output a job.
 - `GET /v1/agent/attempts/{attempt_id}/payload`: `200 application/octet-stream`
@@ -263,6 +272,134 @@ the local journal. Preserve the result before sending the receipt. Replay the
 receipt after lost HTTP acknowledgement. If there is only a sending intent
 after interruption, record `uncertain` and hold the output for reconciliation.
 
+### Administer identity
+
+Use `POST /v1/tenants/{tenant_id}/admin/identities` on the human API with a
+delegated `Administration.Manage` access token and an `identity_admin`
+membership in the requested Vellum tenant. Use the Entra **object ID** (`oid`)
+of each person or service principal, rather than a display name or application
+client ID. A single operation returns `{"changed":true}` when it changes
+the database; a repeat with no change returns `{"changed":false}`. Changes
+and their audit entries commit together. Administrators cannot use this
+endpoint to grant themselves publishing or site operation access.
+
+- Assign or remove a `publish` or `operate` membership:
+  `{"operation":"role","subject":"<human_oid>","role":"operate","assigned":true}`.
+  To operate, the person also needs an assignment to the intended site:
+  `{"operation":"operator_site","subject":"<human_oid>","site":"<site_uuid>","assigned":true}`.
+  Use `assigned:false` to remove one site. Removing `operate` removes its site
+  assignments; assigning the role again does not silently restore them.
+- Remove a person's publishing and operating access in that tenant:
+  `{"operation":"revoke_human","subject":"<human_oid>"}`. Their history remains
+  available to auditors. Label-specific releases and designated privileged
+  memberships have their own approval and revocation procedures.
+- Register a site agent:
+  `{"operation":"agent","agent":"<agent_uuid>","site":"<site_uuid>","enabled":true}`.
+  Assign an existing printer at that site:
+  `{"operation":"agent_printer","agent":"<agent_uuid>","site":"<site_uuid>","printer":"carton-capture","assigned":true}`.
+  Use `assigned:false` to prevent new grants on that printer. Existing grants
+  remain tied to the agent for reconciliation and receipts.
+- Enroll an active agent certificate by supplying its lowercase SHA-256 of
+  the leaf certificate DER, the Entra service principal object ID, and the
+  leaf expiry in RFC 3339:
+  `{"operation":"enroll_certificate","agent":"<agent_uuid>","site":"<site_uuid>","principal":"<service_principal_oid>","certificate_sha256":"<64 lowercase hex>","not_after":"2027-01-01T00:00:00Z"}`.
+  Use `{"operation":"revoke_certificate","agent":"<agent_uuid>","site":"<site_uuid>","certificate_sha256":"<64 lowercase hex>"}` to remove that pin. To rotate, enroll and
+  verify the new certificate before revoking the old one. A pin cannot be
+  reassigned to a different agent or principal through a repeated enrollment.
+  To revoke the agent's access and all its pins, set `enabled:false`. Keep the
+  agent and its attempts for reconciliation; re-enabling needs a new certificate
+  enrollment before the agent can connect again.
+
+Set up `identity_admin`, `audit_tenant` and `audit_site` memberships through
+the approved private PostgreSQL bootstrap. The identity API cannot assign
+those privileges. Revoke them by removing the corresponding membership.
+For `audit_site`, insert each permitted `(tenant_id, site_id, subject)` in
+`site_auditors`; deleting the `audit_site` membership also removes those site
+grants. Auditing does not grant operation or printing rights.
+
+### Inspect and replace a site agent
+
+Use `GET /v1/tenants/{tenant_id}/sites/{site_id}/admin/fleet` on the human
+API with `Administration.Manage` and the tenant's `identity_admin` membership.
+The response is a read-only site snapshot: `tenant_id`, `site_id`, `as_of`,
+`items` and `next`. Read all pages (up to 200 items each) by sending each
+non-null `next` as the URL-encoded `after` parameter on the same path.
+Each page uses a fresh database snapshot. Refresh from the start after edits
+or concurrent changes before acting on a roster.
+
+- `agent`: `agent_id`, `enabled`, `enrollment_available` (an unexpired
+  enrollment exists), `last_contact`, `contact` and `needs_reconciliation`
+  (number of attempts listed for this agent). Enrollment and enablement are
+  separate. The inventory returns no certificate or principal details.
+- `printer`: `printer_id`. Agents and printers appear even without an
+  `assignment` linking their `agent_id` and `printer_id`.
+- `attempt`: `attempt_id`, `agent_id`, `printer_id`, `claimed_at`, `offline`
+  and `state`. `awaiting_receipt` includes reserved offline work; follow its
+  original journal procedure. `uncertain` is a recorded outcome requiring
+  manual reconciliation, not permission to submit another receipt or print.
+  The count can remain nonzero after manual investigation.
+
+`last_contact` is the server's sampled time of an authenticated, enabled
+agent's ordinary claim or receipt request, or a successful offline checkout
+or receipt (including an exact retry), at most once per minute. Even an
+empty or fenced ordinary claim can count. `recent` means within five minutes of
+`as_of`; otherwise it is `stale`. `never` means no sample is available
+(`last_contact: null`). Reads and disconnected printing do not refresh this time.
+Contact is not a readiness, connectivity or successful printing check.
+
+For a controlled handoff, use the audited identity operations above:
+register and enroll a distinct replacement agent, remove the old printer
+assignment, assign the replacement and read back the site. New eligible jobs
+can go to the replacement. Existing grants remain pinned to the original
+agent. Keep that agent enrolled for its outstanding receipts and reconcile
+its journal and uncertain outcomes before disabling it with `agent` and
+`enabled:false`. Read back the disabled row and removed enrollment. Neither
+stale contact nor retirement justifies a retry, grant transfer or queue skip.
+
+### Export audit history
+
+The human API requires the delegated `Audit.Export` scope as well as the
+applicable Vellum grant. `GET /v1/tenants/{tenant_id}/audit` requires
+`audit_tenant` and returns tenant-level events. It excludes site events.
+`GET /v1/tenants/{tenant_id}/sites/{site_id}/audit` requires an explicit
+`audit_site` assignment to that site, even for a tenant-level auditor.
+
+Provide URL-encoded RFC 3339 `from` (inclusive) and `to` (exclusive), at
+most 31 days apart. Use a completed time window for repeatable pages. Each
+response downloads `vellum-audit.json` with at most 1,000 events, oldest
+first. While `next` is present, repeat the same scope and window with its
+`recorded_at` as `after_time` and its `event_id` as `after_event`.
+Reports contain only audit metadata,
+including the event actor and object references, and record each successful
+export. They do not contain label contents, source records, tokens or
+private keys.
+
+### Prepare and reconcile an offline print
+
+While connected, an authorized site operator submits
+`POST /v1/tenants/{tenant}/offline/jobs` with an `Idempotency-Key` and
+`site_id`, `agent_id`, `printer_id`, `stock_id`, `revision_id`,
+`expires_unix_ms`, and `production`. Use the production shape above with one
+record, one serial and one copy, with no ordered queue sequence. Set expiry
+within one hour of preparation. The selected route must allow the exact
+released stock, ZPL, and 203 dpi in `printer_stock_profiles`; the stock
+fingerprint is the SHA-256 of the serialized typed `Template.stock`.
+
+Successful preparation returns the request selection. It pins the released
+revision, reserved serial, payload and attempt together. Preparing creates no
+outbox row. The managed agent stages the selection with
+`POST /v1/agent/offline/{job}/checkout`. Checkout rechecks the active release,
+stock, and enrolled scope. It binds the prepared bytes to the original
+enrollment and journal. A different journal cannot claim the same work.
+
+The original agent reconciles its journaled outcome and timestamps with
+`PUT /v1/agent/offline/{job}/receipt`. Exact replay returns `204`, including
+after expiry or a dispatch-epoch change. A changed outcome or timestamps
+conflict. Ordinary claim, payload and receipt routes cannot deliver an offline
+attempt. An expired, unconsumed reservation never returns to the serial pool.
+See [prepared offline prints](../PRINTING.md#prepared-offline-prints) for the
+managed CLI workflow.
+
 ## Service processes
 
 Build with `cargo build --locked --release --manifest-path service/Cargo.toml`.
@@ -283,6 +420,47 @@ history. Reapply matching grants and check effective roles before starting only
 the new generation on a fresh closed epoch. Verify publication, lookup and
 same-key replay before separate print release. On failure stay closed and
 repair forward; never reactivate the pre-production revision or remove 0002.
+
+**First offline and administration upgrade (0001-0003 to 0001-0006):**
+Use a maintenance window, not an overlapping rollout or traffic rollback.
+The previous service has no startup history check. Pause submissions and
+publication changes, disable automated deployments and restarts, close claims
+under the expected epoch, and drain authorized work. Reconcile outstanding
+attempts and journals. Stop all old API, agent and worker instances, isolate
+their database and storage access, and verify no writer sessions remain.
+Closing grants alone does not stop old writers.
+
+Preserve a baseline of production jobs, outbox, queue positions, counters,
+receipts, memberships and audit rows. Verify the three successful checksums,
+then run the six-migration binary's `migrate` once. Migrations 0004 (telemetry),
+0005 (offline history) and 0006 (administration) are ordered steps, not serving
+boundaries. Allow for the audit table rewrite and index build in 0006. Compare
+existing audit rows by ID and all original columns: `details` starts null and
+each new `export_id` must be non-null, distinct and stable on migration resume.
+After a lost acknowledgement inspect history and resume only with the same
+migrator. Stop on a dirty or divergent history.
+
+Keep old revisions isolated. Verify all six checksums and reapply the matching
+grants. Check each API, agent and worker login independently with
+`check-compatibility` before admitting new writers on a fresh closed epoch.
+Verify retained publication, scoped lookup, exact job replay, counter and queue
+continuity before separate print release. Configure stock under the print lock
+before enabling offline preparation. On failure stay closed and repair forward;
+never remove migrations or reactivate a three-migration writer.
+
+`api`, `agent` and `worker` check the exact successful SQLx migration versions
+and checksums before serving or processing work. `vellum-service check-compatibility`
+runs the same read-only check with the destination role's database configuration.
+Azure requires `VELLUM_EXPECTED_DATABASE_HOST` and the live `vellum` database.
+Success returns zero and one stdout JSON line with `schema` (`vellum.db-compat.v1`),
+`database` and `history_sha256`. The digest covers one `version:checksum` line
+per up migration in numeric order (decimal version, lowercase hex SQLx checksum,
+LF including the last line). Diagnostics go to stderr.
+
+Isolate incompatible incumbents before schema changes. Run `migrate` separately
+and apply the role grants before checking each candidate and retained serving
+revision. Bind fresh results to the verified image, role, target and rollout
+generation through activation. A saved JSON line cannot establish eligibility.
 
 Run migrations as a dedicated role before starting or promoting a
 revision. Runtime processes need a database role with the relevant table
@@ -312,15 +490,11 @@ credentials where available.
   and local fixture surfaces allow reconciliation and receipt replay but cannot
   grant new attempts.
 - Use Entra single-tenant v2 access tokens and include `idtyp` as an optional
-  access-token claim for the app-role flow. Register the actor's `oid` in tenant
-  memberships independently of Entra scopes. For agent enrollment pin the leaf
-  DER SHA-256, expiry, and app principal object ID in `agent_certificates`; add
-  the new pin before rotating and remove the old pin after cutover. Provision
-  membership, printer and enrollment rows through authorized administration.
-  To revoke one printer's eligibility without changing history, delete that
-  `agent_printers` assignment under `pg_advisory_xact_lock(48173905)` in the
-  administration transaction. Preserve the agent row, prior attempts and
-  receipts; existing grants and receipt replays remain pinned to the agent.
+  access-token claim for the app-role flow. Configure `Administration.Manage`
+  and `Audit.Export` as separate delegated scopes on the existing API audience
+  for the approved human clients. Bootstrap tenant and site rows, printers,
+  and privileged memberships privately; use the identity API for ongoing
+  publishing, operator and agent assignments.
 - `VELLUM_MODE=local` requires a loopback listener and loopback emulator URLs.
   `VELLUM_LOCAL_IDENTITIES` maps the hex SHA-256 of ephemeral local Bearer
   credentials to fixture actors; it has no effect in Azure mode.

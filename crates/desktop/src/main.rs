@@ -1,11 +1,14 @@
 mod app;
 mod batch_panel;
+mod documents;
+mod everyday;
 mod input;
 mod io;
 mod panels;
 mod presentation;
 mod sheet_panel;
 mod stage;
+mod station;
 mod stock_panel;
 
 use app::Desktop;
@@ -13,6 +16,9 @@ use editor::studio::{Sample, Studio};
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() {
+    if station::requested() {
+        return;
+    }
     let studio = match Studio::new(Sample::Carton) {
         Ok(studio) => studio,
         Err(error) => {
@@ -21,6 +27,9 @@ fn main() {
         }
     };
     Application::new().run(move |cx: &mut App| {
+        // GPUI's X11 and Wayland clients already stop when dropping their last
+        // window. Calling quit inside X11's close callback reborrows the client.
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

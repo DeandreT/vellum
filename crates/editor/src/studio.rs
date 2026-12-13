@@ -21,6 +21,7 @@ use crate::{Axis, EditError, Editor, Guide, Snap};
 
 mod authoring;
 pub mod batch;
+pub mod list;
 pub mod sheet;
 pub mod stock;
 pub mod styles;
@@ -329,6 +330,8 @@ pub struct Preview {
 struct VariableInputs {
     raw: BTreeMap<String, String>,
     errors: BTreeMap<String, String>,
+    // Only replacing the list snapshot can clear these, not an inspector edit.
+    list_errors: BTreeMap<String, String>,
 }
 
 struct Draft {
@@ -940,6 +943,9 @@ impl Studio {
     }
 
     pub fn variable_text(&self, name: &str) -> String {
+        if self.inputs.list_errors.contains_key(name) {
+            return String::new();
+        }
         self.inputs
             .raw
             .get(name)
@@ -962,7 +968,11 @@ impl Studio {
     }
 
     pub fn variable_error(&self, name: &str) -> Option<&str> {
-        self.inputs.errors.get(name).map(String::as_str)
+        self.inputs
+            .list_errors
+            .get(name)
+            .or_else(|| self.inputs.errors.get(name))
+            .map(String::as_str)
     }
 
     /// Swap this draft's preview snapshot after the complete record validates.
@@ -1026,7 +1036,13 @@ impl Studio {
     }
 
     fn check_variables(&self) -> Result<(), StudioError> {
-        if let Some(error) = self.inputs.errors.values().next() {
+        if let Some(error) = self
+            .inputs
+            .list_errors
+            .values()
+            .chain(self.inputs.errors.values())
+            .next()
+        {
             return Err(StudioError::PendingVariable(error.clone()));
         }
         Ok(())
@@ -1052,6 +1068,10 @@ impl Studio {
 
     /// Draft previews may omit individually invalid elements; printable output always uses `render`.
     pub fn preview(&self, format: OutputFormat, dpi: Dpi) -> Result<Preview, StudioError> {
+        // Draft omission cannot help when a missing list cell resolves to a saved default.
+        if !self.inputs.list_errors.is_empty() {
+            self.check_variables()?;
+        }
         let options = CompileOptions { dpi };
         let mut draft = None;
         let mut issues = Vec::new();

@@ -97,6 +97,27 @@ impl Carton {
         }
     }
 
+    pub fn shipping_details(&self) -> (Option<String>, String) {
+        let text = |key: &str| match self.data.get(key) {
+            Some(Value::Text(value)) if !value.trim().is_empty() => Some(value.clone()),
+            _ => None,
+        };
+        let route = text("route").map(|route| format!("Route {route}"));
+        let units = match self.data.get("units") {
+            Some(Value::Integer(1)) => Some("1 unit per carton".to_owned()),
+            Some(Value::Integer(n)) => Some(format!("{n} units per carton")),
+            _ => None,
+        };
+        (
+            text("destination"),
+            [route, units]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
     pub fn lookup(&self, scan: &str) -> Result<Proof, &'static str> {
         if scan.trim().is_empty() {
             return Err("Scan or enter an order number.");
@@ -165,6 +186,33 @@ mod tests {
             revision_id: PUBLISHED,
             sha256: Sha256Digest::of(&serde_json::to_vec(&package).unwrap()),
         }
+    }
+
+    #[test]
+    fn review_uses_only_supplied_shipping_fields_and_preserves_identifiers() {
+        let mut carton = Carton::from_publication(publication()).unwrap();
+        carton
+            .data
+            .insert("destination".into(), Value::Text("000042".into()));
+        carton
+            .data
+            .insert("route".into(), Value::Text("007".into()));
+        carton.data.insert("units".into(), Value::Integer(1));
+        assert_eq!(
+            carton.shipping_details(),
+            (
+                Some("000042".into()),
+                "Route 007 · 1 unit per carton".into()
+            )
+        );
+        carton.data.remove("destination");
+        carton.data.remove("route");
+        assert_eq!(
+            carton.shipping_details(),
+            (None, "1 unit per carton".into())
+        );
+        carton.data.remove("units");
+        assert_eq!(carton.shipping_details(), (None, String::new()));
     }
 
     #[test]

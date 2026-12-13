@@ -20,6 +20,14 @@ RUN rustup target add wasm32-unknown-unknown \
 WORKDIR /src/crates/web
 RUN CARGO_BUILD_JOBS=2 trunk build --release --locked --public-url ./ --dist /out/studio \
     && cp /src/LICENSE /out/studio/
+# The image builds Studio directly, without the portable archive's notice pass.
+RUN set -eu; for crate in csv-1.4.0 csv-core-0.1.13; do \
+        dest="/out/studio/THIRD-PARTY-NOTICES/$crate"; \
+        mkdir -p "$dest"; \
+        for file in COPYING LICENSE-MIT; do \
+            cp "$CARGO_HOME"/registry/src/*/"$crate/$file" "$dest/$file"; \
+        done; \
+    done
 
 # Export the actual Trunk output to the Azure pack step, not the toolchain.
 FROM scratch AS studio-export

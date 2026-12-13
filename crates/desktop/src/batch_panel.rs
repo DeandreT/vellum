@@ -81,7 +81,7 @@ impl BatchExport {
         )
         .map_err(|error| error.to_string())?;
         io::export(&self.output, &artifact.bytes).map_err(|error| error.to_string())?;
-        let saved = format!("Saved {}", self.output.display());
+        let saved = io::saved_notice(&self.output);
         Ok(match artifact.diagnostics.first() {
             Some(item) => format!("{saved} · {} · {}", item.location, item.message),
             None => saved,

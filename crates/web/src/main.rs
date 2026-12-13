@@ -1,5 +1,7 @@
 #[cfg(target_arch = "wasm32")]
 mod app;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod authoring;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]

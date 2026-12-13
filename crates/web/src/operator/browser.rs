@@ -52,13 +52,7 @@ fn carton_station() -> impl IntoView {
     });
     view! {
         <main class="operator">
-            <header class="top">
-                <div class="brand">
-                    <span class="brand-mark" aria-hidden="true">"V"</span>
-                    <div><h1>"Vellum Operator"</h1><span class="eyebrow">"CARTON PRINT STATION"</span></div>
-                </div>
-                <span class="operator-mode">"Capture only · Test station"</span>
-            </header>
+            {station_header("Carton labels", "Capture only · Test station")}
             {move || match station.get() {
                 Some(Ok(carton)) => form(carton).into_any(),
                 Some(Err(error)) => view! {
@@ -67,6 +61,39 @@ fn carton_station() -> impl IntoView {
                 None => view! { <p class="operator-start" role="status">"Checking publication…"</p> }.into_any(),
             }}
         </main>
+    }
+}
+
+pub(super) fn station_header(title: &'static str, mode: &'static str) -> impl IntoView {
+    view! {
+        <header class="top station-header">
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true">"V"</span>
+                <div><h1>"Vellum "<span>"Operator"</span></h1><span class="eyebrow">{title}</span></div>
+            </div>
+            <span class="operator-mode">{mode}</span>
+        </header>
+    }
+}
+
+pub(super) fn order_review(
+    order: String,
+    destination: Option<String>,
+    detail: String,
+) -> impl IntoView {
+    view! {
+        <div class="order-review">
+            <div><strong>"Order found"</strong><span>{order}</span></div>
+            {destination.map(|name| view! { <h2><span>"Ship to "</span>{name}</h2> })}
+            {(!detail.is_empty()).then(|| view! { <p>{detail}</p> })}
+        </div>
+    }
+}
+
+// A scanner's trailing Enter belongs to lookup, never to the print request.
+pub(super) fn quantity_key(event: web_sys::KeyboardEvent) {
+    if event.key() == "Enter" {
+        event.prevent_default();
     }
 }
 
@@ -79,6 +106,8 @@ struct Submission {
 fn form(carton: Arc<Carton>) -> impl IntoView {
     let revision = carton.revision_id().to_string();
     let example = carton.order().to_owned();
+    let (destination, detail) = carton.shipping_details();
+    let order = example.clone();
     let storage_key = format!("vellum.operator.carton.{revision}");
     let saved = restore(&storage_key);
     let issue = RwSignal::new(saved.as_ref().err().cloned());
@@ -152,6 +181,7 @@ fn form(carton: Arc<Carton>) -> impl IntoView {
             },
         };
         busy.set(true);
+        last_job.set(None);
         issue.set(None);
         let carton = carton.clone();
         let storage_key = storage_key.clone();
@@ -182,81 +212,29 @@ fn form(carton: Arc<Carton>) -> impl IntoView {
     };
 
     view! {
-        <div class="operator-workspace">
-            <section class="operator-controls" aria-label="Order and print controls">
-                <form class="operator-card" on:submit=lookup>
-                    <span class="eyebrow">"01 · ORDER LOOKUP"</span>
-                    <h2>"Find the carton order"</h2>
-                    <label for="operator-scan"><span>"Scan or enter order number"</span></label>
-                    <div class="operator-scan-row">
-                        <input id="operator-scan" type="text" autocomplete="off" autocapitalize="off"
-                            spellcheck="false" maxlength="80" autofocus
-                            prop:value=move || scan.get() disabled=move || submission.with(Option::is_some)
-                            on:input=move |event| {
-                                scan.set(event_target_value(&event));
-                                proof.set(None);
-                                issue.set(None);
-                            } />
-                        <button type="submit" disabled=move || submission.with(Option::is_some)>"Look up"</button>
-                    </div>
-                    <p class="small muted">"Synthetic order: " <code>{example}</code></p>
-                </form>
-                <form class="operator-card" novalidate on:submit=submit>
-                    <span class="eyebrow">"02 · PRINT REQUEST"</span>
-                    <h2>"Send one carton label"</h2>
-                    <div class="operator-fields">
-                        <label>
-                            <span>"Allowed printer"</span>
-                            <select prop:value=move || printer.get()
-                                disabled=move || proof.with(Option::is_none) || submission.with(Option::is_some)
-                                on:change=move |event| printer.set(event_target_value(&event))>
-                                <option value=PRINTER>"Carton capture"</option>
-                            </select>
-                        </label>
-                        <label>
-                            <span>"Quantity"</span>
-                            <input type="number" min="1" max="1" step="1" prop:value=move || copies.get()
-                                disabled=move || proof.with(Option::is_none) || submission.with(Option::is_some)
-                                on:input=move |event| copies.set(event_target_value(&event)) />
-                        </label>
-                    </div>
-                    <p class="small muted">"One 4 × 6 in label · ZPL at 203 dpi · No device output"</p>
-                    <button class="primary" type="submit" disabled=move || busy.get() || proof.with(Option::is_none)>
-                        {move || match (busy.get(), submission.get()) {
-                            (true, _) => "Contacting Vellum…",
-                            (false, Some(Submission { job_id: Some(_), .. })) => "Refresh job status",
-                            (false, Some(_)) => "Retry same request",
-                            (false, None) => "Submit capture job",
-                        }}
-                    </button>
-                </form>
-                <div class="operator-feedback">
-                    {move || issue.get().map(|error| view! { <p role="alert" class="operator-warning">{error}</p> })}
-                    <div role="status" aria-live="polite">
-                        {move || {
-                            let status = last_job.get();
-                            if let Some((job_id, state)) = status {
-                                return job_status(job_id, state).into_any();
-                            }
-                            match submission.get() {
-                                Some(Submission { job_id: Some(job_id), .. }) => view! {
-                                    <p>"The service received job " <code>{job_id.to_string()}</code>
-                                    ". Refresh to check its status."</p>
-                                }.into_any(),
-                                Some(_) if !busy.get() => view! {
-                                    <p>"No job receipt yet. Retry to check the same request without creating another job."</p>
-                                }.into_any(),
-                                _ => ().into_any(),
-                            }
-                        }}
-                    </div>
+        <div class="operator-workspace station-workspace" class:recovering=move || submission.with(Option::is_some)>
+            <form class="operator-card station-lookup" on:submit=lookup>
+                <h2>"Carton labels"</h2>
+                <label for="operator-scan"><span>"Scan or enter order number"</span></label>
+                <div class="operator-scan-row">
+                    <input id="operator-scan" type="text" autocomplete="off" autocapitalize="off"
+                        spellcheck="false" maxlength="80" autofocus enterkeyhint="search"
+                        prop:value=move || scan.get() disabled=move || submission.with(Option::is_some)
+                        on:input=move |event| {
+                            scan.set(event_target_value(&event));
+                            proof.set(None);
+                            issue.set(None);
+                        } />
+                    <button type="submit" disabled=move || submission.with(Option::is_some)>"Look up"</button>
                 </div>
-            </section>
+                <p class="small muted">"Synthetic order: " <code>{example}</code></p>
+                <div aria-live="polite">
+                    {move || proof.with(Option::is_some).then(|| {
+                        order_review(order.clone(), destination.clone(), detail.clone())
+                    })}
+                </div>
+            </form>
             <section class="operator-preview" aria-label="Published label preview">
-                <header>
-                    <div><span class="eyebrow">"LABEL PROOF"</span><h2>"Carton · GS1-128"</h2></div>
-                    <span class="operator-released">"Published revision"</span>
-                </header>
                 <div class="operator-paper-zone">
                     {move || match proof.get() {
                         Some(label) => view! {
@@ -268,7 +246,75 @@ fn form(carton: Arc<Carton>) -> impl IntoView {
                         }.into_any(),
                     }}
                 </div>
-                <footer><span>"EXACT REVISION"</span> <code>{revision}</code></footer>
+                <header hidden=move || proof.with(Option::is_none)>
+                    <h2>"Shipping carton · 4 × 6 in"</h2>
+                    <span class="operator-released">"Published label"</span>
+                </header>
+                <footer hidden=move || proof.with(Option::is_none)>
+                    <details prop:open=move || { proof.track(); false }>
+                        <summary>"Label details"</summary>
+                        <p>"GS1-128 · ZPL at 203 dpi"</p>
+                        <p>"Exact revision " <code>{revision}</code></p>
+                    </details>
+                </footer>
+            </section>
+            <section class="operator-controls" aria-label="Order and print controls">
+                <form class="operator-card" novalidate on:submit=submit>
+                    <div class="operator-fields">
+                        <label>
+                            <span>"Allowed printer"</span>
+                            <select prop:value=move || printer.get()
+                                disabled=move || proof.with(Option::is_none) || submission.with(Option::is_some)
+                                on:change=move |event| printer.set(event_target_value(&event))>
+                                <option value=PRINTER>"Carton capture"</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Quantity"</span>
+                            <input type="number" min="1" max="1" step="1" on:keydown=quantity_key prop:value=move || copies.get()
+                                disabled=move || proof.with(Option::is_none) || submission.with(Option::is_some)
+                                on:input=move |event| copies.set(event_target_value(&event)) />
+                        </label>
+                    </div>
+                    <p class="station-review-note">{move || if submission.with(Option::is_some) {
+                        "Carton capture · One label"
+                    } else {
+                        "Review one label before running the test."
+                    }}</p>
+                    <button class="primary" type="submit" disabled=move || busy.get() || proof.with(Option::is_none)>
+                        {move || match (busy.get(), submission.get()) {
+                            (true, _) => "Contacting Vellum…",
+                            (false, Some(Submission { job_id: Some(_), .. })) => "Refresh job status",
+                            (false, Some(_)) => "Retry same request",
+                            (false, None) => "Run test label",
+                        }}
+                    </button>
+                    <p class="station-output">"Sends one test label for capture. Nothing will print."</p>
+                </form>
+                <div class="operator-feedback">
+                    {move || issue.get().map(|error| view! { <p role="alert" class="operator-warning">{error}</p> })}
+                    <div role="status" aria-live="polite">
+                        {move || {
+                            if busy.get() {
+                                return view! { <p>"Waiting for Vellum. Checking this capture request…"</p> }.into_any();
+                            }
+                            let status = last_job.get();
+                            if let Some((job_id, state)) = status {
+                                return job_status(job_id, state).into_any();
+                            }
+                            match submission.get() {
+                                Some(Submission { job_id: Some(job_id), .. }) => view! {
+                                    <p>"The service received job " <code>{job_id.to_string()}</code>
+                                    ". Refresh to check its status."</p>
+                                }.into_any(),
+                                Some(_) => view! {
+                                    <p>"No job receipt yet. Retry to check the same request without creating another job."</p>
+                                }.into_any(),
+                                _ => ().into_any(),
+                            }
+                        }}
+                    </div>
+                </div>
             </section>
         </div>
     }
@@ -278,11 +324,11 @@ pub(super) fn job_status(job_id: Uuid, state: JobState) -> impl IntoView {
     let (summary, detail) = match state {
         JobState::Pending => (
             "Job queued",
-            "The output matches the preview. Refresh for dispatch progress.",
+            "Pending dispatch. Refresh this job to check its progress.",
         ),
         JobState::Ready => (
             "Ready for capture",
-            "The service output matches the preview.",
+            "Output verified. Capture is still pending.",
         ),
         JobState::Held => (
             "Job held",
@@ -298,7 +344,7 @@ pub(super) fn job_status(job_id: Uuid, state: JobState) -> impl IntoView {
         ),
         JobState::Uncertain => (
             "Handoff uncertain",
-            "Reconcile this job before submitting another print.",
+            "Check this job with a supervisor. Do not submit a replacement.",
         ),
         JobState::QueueFailed => (
             "Queue failed",

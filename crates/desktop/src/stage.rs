@@ -5,8 +5,9 @@ use gpui::{
 };
 
 use crate::{
-    app::{ACCENT, BLUE, BORDER, Desktop, MUTED},
-    panels::{button, eyebrow},
+    app::{BLUE, Desktop, MUTED},
+    everyday::{Screen, uses},
+    panels::button,
 };
 
 pub struct Drag {
@@ -32,10 +33,20 @@ pub fn motion(
     }
 }
 
-pub fn finish(view: &mut Desktop, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Desktop>) {
+pub fn finish(
+    view: &mut Desktop,
+    _: &MouseUpEvent,
+    window: &mut Window,
+    cx: &mut Context<Desktop>,
+) {
     if let Some(drag) = view.drag.take() {
         let [dx, dy] = drag.offset;
-        if dx.abs() + dy.abs() >= 0.05 {
+        if dx.abs() + dy.abs() < 0.05 {
+            if !drag.resize {
+                view.focus_selection(window, cx);
+            }
+            cx.notify();
+        } else {
             view.edit(cx, |state| {
                 if !state.editor.selection().contains(&drag.id) {
                     return Ok(());
@@ -46,8 +57,6 @@ pub fn finish(view: &mut Desktop, _: &MouseUpEvent, _: &mut Window, cx: &mut Con
                     state.drag(dx, dy).map(|_| ())
                 }
             });
-        } else {
-            cx.notify();
         }
     }
 }
@@ -90,13 +99,45 @@ fn pos(value: f64, scale: f64) -> Pixels {
     px((value * scale) as f32)
 }
 
-pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>) -> Div {
+pub fn render(
+    view: &Desktop,
+    viewport: Size<Pixels>,
+    side: f32,
+    focused: Option<&str>,
+    cx: &mut Context<Desktop>,
+) -> Div {
     let (width, height) = view.studio.editor.template().stock.page_size();
     let width = width.mm();
     let height = height.mm();
-    let page_w = (f64::from(f32::from(viewport.width)) - 674.0).max(175.0);
-    let page_h = (f64::from(f32::from(viewport.height)) - 265.0).clamp(140.0, 550.0);
-    let scale = (page_w / width).min(page_h / height) * f64::from(view.studio.zoom) / 100.0;
+    let advanced = view.ui.precision();
+    let edit = view.ui.screen == Screen::Edit;
+    let page_w = (f64::from(f32::from(viewport.width) - side) - 58.).max(160.);
+    let mut reserve = if advanced {
+        310.
+    } else if edit {
+        226.
+    } else {
+        172.
+    };
+    if !view.preview_issues.is_empty() || view.problem().is_some() {
+        reserve += 48.;
+    }
+    if !advanced && !view.notice.is_empty() {
+        reserve += 40.;
+    }
+    if view.ui.print_status.is_some() {
+        reserve += 40.;
+    }
+    if !view.studio.save_defaults || !view.studio.editor.preview_record().is_empty() {
+        reserve += 40.;
+    }
+    let page_h = (f64::from(f32::from(viewport.height)) - reserve).max(120.);
+    let scale = (page_w / width).min(page_h / height)
+        * if edit {
+            f64::from(view.studio.zoom) / 100.
+        } else {
+            1.
+        };
     let mut paper = div()
         .id("paper")
         .relative()
@@ -108,11 +149,23 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|view, _, window, cx| {
-                view.select(None, false, cx);
+                if view.ui.screen == Screen::Edit {
+                    view.select(None, false, cx);
+                }
                 view.focus.focus(window);
             }),
         );
-    if let Some(image) = &view.image {
+    if view.updating_preview() {
+        paper = paper.child(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(MUTED))
+                .child("Updating preview…"),
+        );
+    } else if let Some(image) = &view.image {
         paper = paper.child(
             img(image.clone())
                 .object_fit(ObjectFit::Contain)
@@ -120,7 +173,7 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
         );
     }
     let step = pos(5.0, scale);
-    if view.studio.grid && step >= px(5.0) {
+    if advanced && view.studio.grid && step >= px(5.0) {
         paper = paper.child(
             canvas(
                 |_, _, _| (),
@@ -150,7 +203,7 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
             .size_full(),
         );
     }
-    if let Some([x, y, w, h]) = view.studio.safe_stock_frame() {
+    if advanced && let Some([x, y, w, h]) = view.studio.safe_stock_frame() {
         paper = paper.child(
             div()
                 .absolute()
@@ -173,6 +226,17 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
             .filter_map(|element| {
                 let ([x, y, w, h], _) = view.studio.placed_element_frame(element)?;
                 let id = element.id.clone();
+                let binding = view
+                    .variables
+                    .iter()
+                    .find(|(n, _)| uses(element, n))
+                    .map(|(n, _)| n.clone());
+                let literal = matches!(element.content, ir::Content::Text { .. });
+                if view.ui.screen == Screen::Review || (!edit && binding.is_none() && !literal) {
+                    return None;
+                }
+                let active = focused.is_some_and(|n| uses(element, n));
+                let invalid = active && view.problem() == focused;
                 Some(
                     div()
                         .id((
@@ -184,25 +248,49 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
                         .top(pos(y, scale))
                         .w(pos(w, scale).max(px(3.0)))
                         .h(pos(h, scale).max(px(3.0)))
+                        .when(active, |d| {
+                            d.border_2()
+                                .rounded(px(3.))
+                                .border_color(rgb(if invalid { 0xc43f27 } else { 0x1666db }))
+                                .bg(rgba(if invalid { 0xff57331c } else { 0x378eff14 }))
+                        })
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |view, e, window, cx| {
-                                start(view, &id, e, window, cx, scale, false)
+                                if edit {
+                                    start(view, &id, e, window, cx, scale, false)
+                                } else if let Some(n) = &binding {
+                                    view.focus_value(n, window, cx);
+                                    cx.stop_propagation();
+                                } else if literal && !view.busy && view.select(Some(&id), false, cx)
+                                {
+                                    view.navigate(Screen::Edit, window, cx);
+                                    view.focus_selection(window, cx);
+                                    cx.stop_propagation();
+                                }
                             }),
                         ),
                 )
             }),
     );
-    paper = paper.children(view.studio.editor.layout_guides().iter().map(|guide| {
-        let line = div().absolute().bg(rgb(0xdb721c));
-        let offset = pos(guide.coordinate.mm(), scale);
-        match guide.axis {
-            Axis::X => line.left(offset).top(px(0.0)).h_full().w(px(1.0)),
-            Axis::Y => line.top(offset).left(px(0.0)).w_full().h(px(1.0)),
-        }
-    }));
-    if let Some(selected) = view.studio.selected()
+    paper = paper.children(
+        view.studio
+            .editor
+            .layout_guides()
+            .iter()
+            .filter(|_| advanced)
+            .map(|guide| {
+                let line = div().absolute().bg(rgb(0xdb721c));
+                let offset = pos(guide.coordinate.mm(), scale);
+                match guide.axis {
+                    Axis::X => line.left(offset).top(px(0.0)).h_full().w(px(1.0)),
+                    Axis::Y => line.top(offset).left(px(0.0)).w_full().h(px(1.0)),
+                }
+            }),
+    );
+    if edit
+        && let Some(selected) = view.studio.selected()
         && !view.studio.editor.selection().is_subset(&hidden)
         && let Some([mut x, mut y, w, h]) = view.studio.placed_selection_frame()
         && let Some((_, [mut right, mut bottom])) = view.studio.placed_element_frame(selected)
@@ -259,9 +347,9 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
                     div()
                         .id("resize")
                         .absolute()
-                        .left(pos(right, scale) - px(4.0))
-                        .top(pos(bottom, scale) - px(4.0))
-                        .size(px(8.0))
+                        .left(pos(right, scale) - px(6.0))
+                        .top(pos(bottom, scale) - px(6.0))
+                        .size(px(12.0))
                         .rounded_full()
                         .bg(rgb(0x2788db))
                         .border_1()
@@ -281,99 +369,82 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
         .flex_col()
         .items_center()
         .gap(px(8.0))
-        .p(px(24.0))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .w(pos(width, scale))
-                .text_size(px(10.0))
-                .text_color(rgb(MUTED))
-                .child("0")
-                .child(format!("{width:.1} mm")),
-        )
+        .p(px(16.0))
+        .flex_shrink_0()
         .child(paper)
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(rgb(MUTED))
-                .child(format!(
-                    "{width:.1} × {height:.1} mm  ·  {} DPI preview",
-                    view.studio.dpi.get()
-                )),
-        )
-        .when_some(view.preview_issues.first().cloned(), |sheet, issue| {
-            sheet.child(
-                div()
-                    .max_w(px(380.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(ACCENT))
-                    .child(issue),
-            )
-        });
+        .when_some(
+            view.preview_issues.first().filter(|_| advanced).cloned(),
+            |sheet, issue| {
+                sheet.child(
+                    div()
+                        .max_w(px(380.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(0x854400))
+                        .child(issue),
+                )
+            },
+        );
     div()
         .flex()
         .flex_1()
         .min_w(px(0.0))
         .flex_col()
-        .bg(rgb(0x101823))
+        .bg(rgb(0xeeefe9))
         .child(
             div()
                 .flex()
                 .justify_between()
                 .items_center()
                 .gap(px(10.0))
-                .border_b_1()
-                .border_color(rgb(BORDER))
+                .flex_wrap()
+                .flex_shrink_0()
                 .px(px(15.0))
                 .py(px(9.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(eyebrow("ARTBOARD / 01"))
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_size(px(15.0))
-                                .child(view.studio.editor.template().name.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(
-                            button("snap", "Snap", view.studio.grid).on_click(cx.listener(
+                .child(div().text_color(rgb(MUTED)).text_size(px(15.)).child(
+                    if (width - 101.6).abs() < 0.001 && (height - 152.4).abs() < 0.001 {
+                        "4 × 6 in".into()
+                    } else {
+                        format!("{width:.1} × {height:.1} mm")
+                    },
+                ))
+                .when(!edit, |d| {
+                    d.child(div().text_color(rgb(MUTED)).child("Live preview"))
+                })
+                .when(edit, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .when(advanced, |d| {
+                                d.child(button("snap", "Snap", view.studio.grid).on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        view.studio.grid = !view.studio.grid;
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .child(button("zoom-out", "−", false).on_click(cx.listener(
                                 |view, _, _, cx| {
-                                    view.studio.grid = !view.studio.grid;
+                                    view.studio.set_zoom(view.studio.zoom.saturating_sub(10));
                                     cx.notify();
                                 },
-                            )),
-                        )
-                        .child(button("zoom-out", "−", false).on_click(cx.listener(
-                            |view, _, _, cx| {
-                                view.studio.set_zoom(view.studio.zoom.saturating_sub(10));
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            button("zoom-reset", format!("{}%", view.studio.zoom), false).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.studio.set_zoom(100);
+                            )))
+                            .child(
+                                button("zoom-reset", format!("Fit · {}%", view.studio.zoom), false)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.studio.set_zoom(100);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(button("zoom-in", "+", false).on_click(cx.listener(
+                                |view, _, _, cx| {
+                                    view.studio.set_zoom(view.studio.zoom + 10);
                                     cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(button("zoom-in", "+", false).on_click(cx.listener(
-                            |view, _, _, cx| {
-                                view.studio.set_zoom(view.studio.zoom + 10);
-                                cx.notify();
-                            },
-                        ))),
-                ),
+                                },
+                            ))),
+                    )
+                }),
         )
         .child(
             div()
@@ -383,17 +454,22 @@ pub fn render(view: &Desktop, viewport: Size<Pixels>, cx: &mut Context<Desktop>)
                 .min_h(px(0.0))
                 .overflow_scroll()
                 .items_start()
-                .justify_center()
+                .when(pos(width, scale) < viewport.width - px(side + 32.), |d| {
+                    d.justify_center()
+                })
                 .child(sheet),
         )
-        .child(
-            div()
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .px(px(15.0))
-                .py(px(7.0))
-                .text_size(px(11.0))
-                .text_color(rgb(BLUE))
-                .child("Drag a layer or its resize handle  ·  arrows nudge  ·  Ctrl+Z undo"),
-        )
+        .when(advanced, |d| {
+            d.child(
+                div()
+                    .px(px(15.))
+                    .py(px(5.))
+                    .text_size(px(12.))
+                    .text_color(rgb(BLUE))
+                    .child(format!(
+                        "{} DPI  ·  Drag or use arrow keys to move",
+                        view.studio.dpi.get()
+                    )),
+            )
+        })
 }

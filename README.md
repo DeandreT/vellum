@@ -183,6 +183,8 @@ reload uses the same saved request and key. If a job ID was already returned,
 refresh its status instead. When the service confirms that the lookup
 expired or the publication changed, look up the order again.
 
+For a managed Linux or Windows workstation, see the [native print station and scanner kiosk](crates/desktop/STATION.md).
+
 ## CLI
 
 Build or install the `vellum` executable from `crates/cli`:

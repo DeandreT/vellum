@@ -5,7 +5,7 @@ use uuid::Uuid;
 use web_sys::SubmitEvent;
 
 use super::{
-    browser::{job_status, new_request_key, storage},
+    browser::{job_status, new_request_key, order_review, quantity_key, station_header, storage},
     carton::JobState,
     connected::{
         Lookup, OperatorContext, PreviewState, Profile, Receipt, Recovery, Scan, Station, Status,
@@ -17,12 +17,7 @@ use super::{
 pub fn app(profile: Profile, station: Station) -> impl IntoView {
     view! {
         <main class=profile.class()>
-            <header class="top">
-                <div class="brand"><span class="brand-mark" aria-hidden="true">"V"</span>
-                    <div><h1>"Vellum Operator"</h1><span class="eyebrow">{profile.title()}</span></div>
-                </div>
-                <span class="operator-mode">"Published labels only"</span>
-            </header>
+            {station_header(profile.title(), "Published labels only")}
             {identity::require(identity::STATION_SCOPE, move |actor| {
                 authorized_station(profile, station, actor).into_any()
             })}
@@ -45,7 +40,6 @@ fn authorized_station(profile: Profile, station: Station, actor: Option<Uuid>) -
 
 fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) -> impl IntoView {
     let station = scope.station;
-    let site = station.site.to_string();
     let order_key = RwSignal::new(String::new());
     let lookup = RwSignal::new(None::<Arc<Lookup>>);
     let preview = RwSignal::new(PreviewState::Loading);
@@ -105,6 +99,8 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                             "No active label or serial is available. Wait for availability or contact the site supervisor, then look up the order again.".into(),
                         service::Error::Status(404, _) => "No accessible order at this site. Check the order number or contact the site supervisor.".into(),
                         service::Error::Status(401 | 403, _) => "Sign in with an account assigned to this site before looking up orders.".into(),
+                        service::Error::Status(422, _) =>
+                            "Check the order number. If it matches, ask a supervisor to fix the order. Then scan the corrected order.".into(),
                         other => other.to_string(),
                     };
                     lookup_issue.set(Some(message));
@@ -235,11 +231,10 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
     };
 
     view! {
-        <div class="operator-workspace connected-workspace">
-            <form class="operator-card connected-lookup" on:submit=find_order>
-                <span class="eyebrow">"01 · ORDER LOOKUP"</span>
-                <h2>"Find a published label"</h2>
-                <p class="small muted connected-site">"Site " <code>{site}</code></p>
+        <div class="operator-workspace connected-workspace station-workspace"
+            class:recovering=move || pending.with(Option::is_some)>
+            <form class="operator-card connected-lookup station-lookup" on:submit=find_order>
+                <h2>{move || if pending.with(Option::is_some) { "Existing request" } else { "Order labels" }}</h2>
                 <label for="connected-scan"><span>{profile.scan_label()}</span></label>
                 <div class="operator-scan-row">
                     <input id="connected-scan" type="text" autocomplete="off" autocapitalize="off"
@@ -248,20 +243,27 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                         on:input=move |event| {
                             order_key.set(event_target_value(&event));
                             lookup.set(None);
+                            preview.set(PreviewState::Loading);
+                            printer.set(String::new());
                             lookup_issue.set(None);
                             issue.set(None);
                         }/>
-                    <button type="submit" disabled=locked>"Look up"</button>
+                    <button type="submit" disabled=locked>
+                        {move || if busy.get() && pending.with(Option::is_none) { "Looking up…" } else { "Look up" }}
+                    </button>
                 </div>
                 {move || lookup_issue.get().map(|error| view! {
                     <p role="alert" class="operator-warning">{error}</p>
                 })}
+                <div aria-live="polite">
+                    {move || lookup.with(Option::is_some).then(|| {
+                        order_review(order_key.get().trim().to_owned(), None, String::new())
+                    })}
+                </div>
             </form>
-            {proof_view(lookup, preview, pending)}
+            {proof_view(lookup, preview, pending, station.site)}
             <section class="operator-controls connected-print" aria-label="Print controls and result">
                 <form class="operator-card" novalidate on:submit=print>
-                    <span class="eyebrow">"03 · PRINT REQUEST"</span>
-                    <h2>"Use an assigned route"</h2>
                     <div class="operator-fields">
                         <label>
                             <span>"Allowed printer"</span>
@@ -280,17 +282,21 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                             </select>
                         </label>
                         <label>
-                            <span>"Quantity"</span>
-                            <input type="number" min="1" max="1" step="1" prop:value=move || copies.get()
+                            <span>"Copies"</span>
+                            <input aria-label="Label copies" type="number" min="1" max="1" step="1" on:keydown=quantity_key prop:value=move || copies.get()
                                 disabled=move || locked() || lookup.with(Option::is_none)
                                 on:input=move |event| copies.set(event_target_value(&event))/>
                         </label>
                     </div>
-                    <p class="small muted">{move || lookup.with(|order| order.as_ref().map(|order| {
-                        let stock = &order.stock;
-                        format!("{} × {} mm · {} at {} dpi · up to one label",
-                            stock.width_mm, stock.height_mm, stock.format.to_uppercase(), stock.dpi)
-                    }))}</p>
+                    <p class="station-review-note">{move || {
+                        if let Some(route) = pending.with(|saved| saved.as_ref().map(|s| s.request.printer_id.clone())) {
+                            format!("One label · Printer: {route}")
+                        } else if printer.with(String::is_empty) {
+                            "Review the label and choose an assigned printer.".to_owned()
+                        } else {
+                            format!("Review one label for printer: {}", printer.get())
+                        }
+                    }}</p>
                     <button class="primary" type="submit" disabled=move || !ready_to_print()>
                         {move || if busy.get() {
                             "Contacting Vellum…"
@@ -300,17 +306,21 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                             None => "Submit one label",
                         }}}
                     </button>
+                    <p class="station-output">"This route may print a real label. Check the printer for physical output."</p>
                 </form>
                 <div class="operator-feedback">
                     {move || issue.get().map(|error| view! { <p role="alert" class="operator-warning">{error}</p> })}
                     <div role="status" aria-live="polite">
                         {move || match (state.get(), pending.get()) {
+                            (_, Some(_)) if busy.get() => view! {
+                                <p>"Waiting for Vellum. Checking the same request…"</p>
+                            }.into_any(),
                             (Some((id, state)), _) => job_status(id, state).into_any(),
                             (None, Some(Submission { job_id: Some(id), .. })) => view! {
-                                <p>"Vellum received job " <code>{id.to_string()}</code> ". Refresh for status."</p>
+                                <p>"Vellum received job " <code>{id.to_string()}</code> ". Refresh for status. Printing is not confirmed."</p>
                             }.into_any(),
-                            (None, Some(_)) if !busy.get() => view! {
-                                <p>"No receipt yet. Retry the saved request to check its status."</p>
+                            (None, Some(_)) => view! {
+                                <p>"No receipt yet. Retry the saved request only. Do not start a new job."</p>
                             }.into_any(),
                             _ => ().into_any(),
                         }}
@@ -327,17 +337,10 @@ fn proof_view(
     lookup: RwSignal<Option<Arc<Lookup>>>,
     preview: RwSignal<PreviewState>,
     pending: RwSignal<Option<Submission>>,
+    site: Uuid,
 ) -> impl IntoView {
     view! {
             <section class="operator-preview connected-proof" aria-label="Published label preview">
-                <header>
-                    <div><span class="eyebrow">"02 · LABEL PROOF"</span><h2>"Published label"</h2></div>
-                    {move || lookup.with(|order| order.as_ref().map(|order| view! {
-                        <span class="operator-released">
-                            {format!("Revision {} · activation {}", order.publication.revision_number, order.publication.activation)}
-                        </span>
-                    }))}
-                </header>
                 <div class="operator-paper-zone">
                     {move || match lookup.get() {
                         Some(order) => {
@@ -362,10 +365,23 @@ fn proof_view(
                             }.into_any()
                         }
                         None => view! {
-                            <p class="operator-proof">"Look up an authorized order to preview its label."</p>
+                            <p class="operator-proof">{move || if pending.with(Option::is_some) {
+                                "Saved request · Preview not retained"
+                            } else {
+                                "Look up an authorized order to preview its label."
+                            }}</p>
                         }.into_any(),
                     }}
                 </div>
+                <header>
+                    {move || lookup.with(|order| order.as_ref().map(|order| {
+                        let stock = &order.stock;
+                        view! {
+                            <h2>{format!("Order label · {} × {} mm", stock.width_mm, stock.height_mm)}</h2>
+                            <span class="operator-released">"Published label"</span>
+                        }
+                    }))}
+                </header>
                 {move || (preview.get() == PreviewState::Unavailable && lookup.with(Option::is_some)).then(|| view! {
                     <p role="alert" class="operator-warning">"The label preview could not be shown. Look up the order again."</p>
                 })}
@@ -380,10 +396,23 @@ fn proof_view(
                         </section>
                     })
                 })}
-                <footer>
-                    <span>"EXACT REVISION"</span>
-                    <code>{move || lookup.with(|order| order.as_ref().map(|order| order.publication.revision_id.to_string()))
-                        .or_else(|| pending.with(|saved| saved.as_ref().map(|saved| saved.request.revision_id.to_string())))}</code>
+                <footer hidden=move || lookup.with(Option::is_none) && pending.with(Option::is_none)>
+                    <details prop:open=move || { lookup.track(); false }>
+                        <summary>"Label details"</summary>
+                        {move || lookup.with(|order| order.as_ref().map(|order| {
+                            let stock = &order.stock;
+                            let release = &order.publication;
+                            view! {
+                                <p>{format!("{} at {} dpi", stock.format.to_uppercase(), stock.dpi)}</p>
+                                <p>{format!("Revision {} · activation {}", release.revision_number, release.activation)}</p>
+                            }
+                        }))}
+                        <p>"Exact revision "
+                            <code>{move || lookup.with(|order| order.as_ref().map(|order| order.publication.revision_id.to_string()))
+                                .or_else(|| pending.with(|saved| saved.as_ref().map(|saved| saved.request.revision_id.to_string())))}</code>
+                        </p>
+                        <p class="connected-site">"Site " <span>{site.to_string()}</span></p>
+                    </details>
                 </footer>
             </section>
     }

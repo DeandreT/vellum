@@ -14,15 +14,18 @@ pub fn button(
     active: bool,
 ) -> Stateful<Div> {
     button_base(id, title)
-        .border_color(rgb(if active { 0x557d9f } else { BORDER }))
-        .bg(rgb(if active { 0x25364a } else { 0x121922 }))
-        .text_color(rgb(if active { 0xe4f2ff } else { TEXT }))
-        .hover(|style| style.bg(rgb(0x30425a)))
+        .border_color(rgb(if active { BLUE } else { BORDER }))
+        .bg(rgb(if active { 0xe4f0ff } else { SURFACE }))
+        .text_color(rgb(if active { BLUE } else { TEXT }))
+        .hover(|style| style.bg(rgb(0xeaf1fb)))
 }
 
 fn button_base(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus(|s| s.border_color(rgb(BLUE)).border_2())
+        .flex_shrink_0()
         .cursor_pointer()
         .px(px(8.0))
         .py(px(5.0))
@@ -70,61 +73,39 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
         .justify_between()
         .bg(rgb(SURFACE))
         .px(px(16.0))
-        .h(px(60.0))
+        .h(px(46.0))
         .border_b_1()
         .border_color(rgb(BORDER))
         .flex_shrink_0()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .size(px(33.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.0))
-                        .bg(rgb(ACCENT))
-                        .text_color(rgb(0x271b10))
-                        .text_size(px(22.0))
-                        .font_weight(FontWeight::BOLD)
-                        .child("V"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(20.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Vellum Desktop"),
-                        )
-                        .child(eyebrow("WAREHOUSE LABEL WORKSPACE")),
-                ),
+            button(
+                "tools",
+                "Inspector",
+                !view.ui.output && view.panel == SidePanel::Inspector,
+            )
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.panel = SidePanel::Inspector;
+                v.ui.output = false;
+                cx.notify();
+            })),
+        )
+        .child(
+            button(
+                "output",
+                "Output & print",
+                view.ui.output && view.panel == SidePanel::Inspector,
+            )
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.panel = SidePanel::Inspector;
+                v.ui.output = true;
+                cx.notify();
+            })),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    button("undo", "Undo", false)
-                        .when(!view.studio.editor.can_undo(), |button| {
-                            button.opacity(0.48)
-                        })
-                        .on_click(cx.listener(|view, _, _, cx| view.history(false, cx))),
-                )
-                .child(
-                    button("redo", "Redo", false)
-                        .when(!view.studio.editor.can_redo(), |button| {
-                            button.opacity(0.48)
-                        })
-                        .on_click(cx.listener(|view, _, _, cx| view.history(true, cx))),
-                )
                 .child(
                     button(
                         "import-open",
@@ -153,22 +134,25 @@ pub fn toolbar(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                     button("batch-open", "Batch PDF", view.panel == SidePanel::Batch)
                         .on_click(cx.listener(|view, _, _, cx| view.open_batch(cx))),
                 )
-                .child(primary("new-label-open", "New label").on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.panel = if view.panel == SidePanel::NewLabel {
-                            SidePanel::Inspector
-                        } else {
-                            SidePanel::NewLabel
-                        };
-                        view.notice.clear();
-                        cx.notify();
-                    },
-                ))),
+                .child(
+                    button("new-label-open", "Blank label", false).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.panel = if view.panel == SidePanel::NewLabel {
+                                SidePanel::Inspector
+                            } else {
+                                SidePanel::NewLabel
+                            };
+                            view.notice.clear();
+                            cx.notify();
+                        },
+                    )),
+                ),
         )
 }
 
 pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
     let selection = view.studio.editor.selection();
+    let hidden = view.studio.hidden_layers();
     let matches = if view.query.trim().is_empty() {
         view.studio
             .editor
@@ -183,8 +167,10 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                     } else {
                         el.name.clone()
                     },
-                    if el.show_when.is_some() {
-                        "Conditional layer"
+                    if hidden.contains(&el.id) {
+                        "Conditional · Hidden"
+                    } else if el.show_when.is_some() {
+                        "Conditional · Visible"
                     } else {
                         el.content.expression().map_or("Layer", |_| "Binding")
                     }
@@ -224,6 +210,11 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                 .on_click(
                     cx.listener(move |view, event: &gpui::ClickEvent, _, cx| match &target {
                         SearchTarget::Element(id) => {
+                            view.panel = SidePanel::Inspector;
+                            view.ui.output = false;
+                            view.ui
+                                .inspector_scroll
+                                .set_offset(gpui::point(px(0.), px(0.)));
                             view.select(Some(id), event.modifiers().shift, cx);
                         }
                         SearchTarget::Variable(name) => {
@@ -239,6 +230,9 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                 )
         });
     div()
+        .id("catalog-scroll")
+        .overflow_y_scroll()
+        .min_h(px(0.))
         .w(px(225.0))
         .flex_shrink_0()
         .bg(rgb(SURFACE))
@@ -342,6 +336,7 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
             div()
                 .id("layer-results")
                 .flex_1()
+                .min_h(px(130.))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -353,6 +348,7 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
 }
 
 pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
+    let bound = view.bound_input();
     let count = view.studio.editor.selection().len();
     let group = view.studio.editor.selected_group();
     let locked = view.studio.editor.has_locked_selection();
@@ -556,13 +552,18 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
         .child(
             div()
                 .id("inspector-scroll")
+                .track_scroll(&view.ui.inspector_scroll)
                 .overflow_y_scroll()
-                .max_h(px(400.0))
+                .flex_1()
+                .min_h(px(0.))
                 .p(px(11.0))
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
                 .child(heading("EDIT", "Inspector"))
+                .when_some(bound, |panel, (name, input)| {
+                    panel.child(label(format!("Field · {name}"), input.clone()))
+                })
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -648,13 +649,14 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                     panel.child(add_variable(view, cx))
                 })
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .children(view.variables.iter().map(|(name, input)| {
-                            div().w(px(148.0)).child(label(name.clone(), input.clone()))
-                        })),
+                    div().flex().flex_wrap().gap(px(6.0)).children(
+                        view.variables
+                            .iter()
+                            .filter(|(name, _)| bound.is_none_or(|(n, _)| n != name))
+                            .map(|(name, input)| {
+                                div().w(px(148.0)).child(label(name.clone(), input.clone()))
+                            }),
+                    ),
                 )
                 .children(
                     view.studio
@@ -683,7 +685,6 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                 })
                 .child(crate::presentation::render(view, cx)),
         )
-        .child(outputs(view, cx))
 }
 
 fn add_variable(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
@@ -714,7 +715,7 @@ fn add_variable(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
         )
 }
 
-fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
+pub fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
     let selected = view.studio.output;
     let (content, summary) = match &view.artifact {
         Ok(artifact) => (
@@ -735,13 +736,14 @@ fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
         ),
         Err(error) => (error.clone(), "INVALID DRAFT".into()),
     };
-    let print_enabled = matches!(selected, Output::Render(f) if f.is_thermal())
-        && !view.busy
-        && view.artifact.is_ok();
+    let blocker = view.print_blocker();
+    let print_enabled = !view.busy && blocker.is_none();
     div()
         .id("outputs-scroll")
+        .bg(rgb(SURFACE))
+        .w(px(353.))
+        .flex_shrink_0()
         .min_h(px(0.0))
-        .flex_1()
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -765,7 +767,7 @@ fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .min_h(px(100.0))
-                .bg(rgb(0x0e141e))
+                .bg(rgb(0xf0f4f9))
                 .border_1()
                 .border_color(rgb(BORDER))
                 .rounded(px(5.0))
@@ -786,25 +788,17 @@ fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         .pb(px(6.0))
                         .font_family("monospace")
                         .text_size(px(10.0))
-                        .text_color(rgb(0xc4da8c))
+                        .text_color(rgb(0x335920))
                         .whitespace_nowrap()
                         .children(content.lines().map(|line| div().child(line.to_owned()))),
                 ),
         )
-        .when_some(
+        .children(
             view.artifact
-                .as_ref()
-                .ok()
-                .and_then(|a| a.diagnostics.first())
-                .map(|d| d.message.clone()),
-            |panel, message| {
-                panel.child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(ACCENT))
-                        .child(message),
-                )
-            },
+                .iter()
+                .flat_map(|a| &a.diagnostics)
+                .filter(|d| d.severity != Severity::Info)
+                .map(diagnostic),
         )
         .child(label("Export path", view.export.clone()))
         .child(
@@ -823,6 +817,21 @@ fn outputs(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
                         .on_click(cx.listener(|view, _, _, cx| view.copy(cx))),
                 ),
         )
+        .child(heading("TEST PRINT", "One label · Direct to printer"))
+        .when_some(blocker, |panel, reason| {
+            panel.child(div().text_color(rgb(0x854400)).child(reason))
+        })
+        .when(view.ui.print_status.is_some() && !view.busy, |panel| {
+            panel.child(
+                button("checked-test", "I checked the printer", false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.ui.print_status = None;
+                        v.notice.clear();
+                        cx.notify();
+                    },
+                )),
+            )
+        })
         .child(label(
             "Raw printer address · TCP 9100",
             view.printer.clone(),
@@ -853,7 +862,7 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .child(label("Linked SVG image reference",view.png_reference.clone()))
         .child(label("Replacement PNG · optional local file",view.png_path.clone()))
         .child(primary("import-run",if view.studio.imported_source().is_some() { "Replace imported draft" } else { "Import into draft" }).when(view.busy,|button| button.opacity(0.45))
-            .on_click(cx.listener(|view,_,_,cx| view.import(cx))))
+            .on_click(cx.listener(|view,_,_,cx| view.request(crate::documents::Action::Import,cx))))
         .child(button("load-preview", "Load typed JSON as preview data", false)
             .when(view.busy, |button| button.opacity(0.45))
             .on_click(cx.listener(|view, _, _, cx| view.load_preview_data(cx))))
@@ -911,10 +920,9 @@ pub fn new_label(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                 ),
             )
         })
-        .child(
-            primary("create-label", "Create label")
-                .on_click(cx.listener(|view, _, _, cx| view.create_blank(cx))),
-        )
+        .child(primary("create-label", "Create label").on_click(
+            cx.listener(|view, _, _, cx| view.request(crate::documents::Action::Blank, cx)),
+        ))
 }
 
 fn diagnostic(item: &Diagnostic) -> Div {
@@ -927,12 +935,12 @@ fn diagnostic(item: &Diagnostic) -> Div {
         .p(px(6.0))
         .border_l_1()
         .border_color(rgb(ACCENT))
-        .bg(rgb(0x28251e))
+        .bg(rgb(0xfff4de))
         .text_size(px(11.0))
         .child(
             div()
                 .font_family("monospace")
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(0x875009))
                 .child(format!("{tone} · {}", item.location)),
         )
         .child(item.message.clone())
@@ -979,7 +987,7 @@ pub fn status(view: &Desktop) -> Div {
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .text_color(rgb(ACCENT))
+                .text_color(rgb(0x875009))
                 .child(view.notice.clone()),
         )
         .child(

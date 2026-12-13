@@ -12,10 +12,11 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use uuid::Uuid;
 use vellum_integrations::{
-    Client, JetStreamInput, Mapping, Outcome, ReadCommand, SoapResponse, SoapVersion, Workflow,
-    fetch_csv_snapshot, fetch_sftp_snapshot, fetch_soap_snapshot, retain_file_snapshot, submit_csv,
-    submit_jetstream_one, submit_json, submit_json_event, submit_json_lines, submit_odbc,
-    submit_oledb, submit_soap_xml, submit_sqlite, submit_tsv, submit_xlsx, submit_xml,
+    Client, JetStreamInput, Mapping, Outcome, ProductionInput, ReadCommand, SoapResponse,
+    SoapVersion, Workflow, fetch_csv_snapshot, fetch_sftp_snapshot, fetch_soap_snapshot,
+    retain_file_snapshot, submit_csv, submit_jetstream_one, submit_json, submit_json_event,
+    submit_json_lines, submit_odbc, submit_oledb, submit_soap_xml, submit_sqlite, submit_tsv,
+    submit_xlsx, submit_xml,
 };
 
 #[derive(Parser)]
@@ -128,6 +129,14 @@ enum JobsCommand {
         snapshot: PathBuf,
         #[arg(env = "VELLUM_SOURCE_URL", hide_env_values = true)]
         source: String,
+    },
+    /// Admit one complete typed production batch from a JSON manifest
+    SubmitProduction { manifest: PathBuf },
+    /// Read committed instances in source record, serial and copy order
+    Instances {
+        #[arg(long)]
+        tenant: Uuid,
+        job_id: Uuid,
     },
     /// Retain a scheduler-selected CSV and submit its records
     SubmitFile {
@@ -423,6 +432,19 @@ fn run_jobs(url: Option<&str>, command: JobsCommand) -> Result<ExitCode, Box<dyn
             let mapping = Mapping::from_reader(File::open(mapping)?)?;
             let input = fetch_csv_snapshot(&source, source_token()?.as_deref(), &snapshot)?;
             submit_csv(&client, &mapping, input, report)?
+        }
+        JobsCommand::SubmitProduction { manifest } => {
+            let input = ProductionInput::from_reader(open_input(&manifest)?)?;
+            let key = input.idempotency_key()?;
+            let receipt = client.submit_production(input.tenant_id, key, &input.job)?;
+            write_json_line(&mut output, &receipt)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        JobsCommand::Instances { tenant, job_id } => {
+            for instance in client.instances(tenant, job_id)? {
+                write_json_line(&mut output, &instance)?;
+            }
+            return Ok(ExitCode::SUCCESS);
         }
         JobsCommand::SubmitFile {
             mapping,

@@ -4,6 +4,7 @@ mod client;
 mod http_csv;
 mod jetstream;
 mod mapping;
+mod production;
 mod snapshot;
 mod soap;
 mod source;
@@ -12,6 +13,10 @@ pub use client::{Client, ClientError, JobState, JobStatus, Submission, SubmitJob
 pub use http_csv::{HttpSourceError, fetch_csv_snapshot};
 pub use jetstream::{EventReport, JetStreamInput, submit_jetstream_one};
 pub use mapping::{Mapping, MappingError, PreparedJob, RecordError, SourceValue};
+pub use production::{
+    InstanceReceipt, Production, ProductionError, ProductionInput, ProductionJob, ProductionRecord,
+    Publication,
+};
 pub use snapshot::{SnapshotError, fetch_sftp_snapshot, retain_file_snapshot};
 pub use soap::{SoapSourceError, fetch_soap_snapshot};
 pub use source::{

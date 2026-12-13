@@ -13,6 +13,8 @@ use ureq::{
 };
 use uuid::Uuid;
 
+use crate::{InstanceReceipt, ProductionError, ProductionJob};
+
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 
@@ -24,7 +26,7 @@ pub struct SubmitJob {
     pub data: Record,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct Submission {
     pub job_id: Uuid,
     pub replayed: bool,
@@ -56,6 +58,8 @@ pub struct JobStatus {
 
 #[derive(Debug, Error)]
 pub enum ClientError {
+    #[error(transparent)]
+    Production(#[from] ProductionError),
     #[error(
         "service URL must use HTTPS, or HTTP on a loopback IP, without credentials, query or fragment"
     )]
@@ -142,6 +146,26 @@ impl Client {
         key: Uuid,
         job: &SubmitJob,
     ) -> Result<Submission, ClientError> {
+        self.submit_request(tenant, key, job)
+    }
+
+    /// Admit an atomic production batch. Serial allocation stays on the service.
+    pub fn submit_production(
+        &self,
+        tenant: Uuid,
+        key: Uuid,
+        job: &ProductionJob,
+    ) -> Result<Submission, ClientError> {
+        job.validate()?;
+        self.submit_request(tenant, key, job)
+    }
+
+    fn submit_request(
+        &self,
+        tenant: Uuid,
+        key: Uuid,
+        job: &impl Serialize,
+    ) -> Result<Submission, ClientError> {
         for (attempt, delay) in RETRY_DELAYS.into_iter().enumerate() {
             match self.submit_once(tenant, key, job, attempt + 1) {
                 Err(error) => match error.retry_delay(delay) {
@@ -173,11 +197,32 @@ impl Client {
         Ok(status)
     }
 
+    pub fn instances(&self, tenant: Uuid, job: Uuid) -> Result<Vec<InstanceReceipt>, ClientError> {
+        let mut response = self
+            .agent
+            .get(format!(
+                "{}/v1/tenants/{tenant}/jobs/{job}/instances",
+                self.base
+            ))
+            .header(header::AUTHORIZATION, &self.token)
+            .call()
+            .map_err(|_| ClientError::Transport)?;
+        if response.status() != 200 {
+            return Err(response_error(&response));
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_json()
+            .map_err(|_| ClientError::Receipt)
+    }
+
     fn submit_once(
         &self,
         tenant: Uuid,
         key: Uuid,
-        job: &SubmitJob,
+        job: &impl Serialize,
         attempts: usize,
     ) -> Result<Submission, ClientError> {
         #[derive(Deserialize)]

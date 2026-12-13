@@ -13,6 +13,8 @@ mod route;
 fn main() {
     if operator::selected() {
         leptos::mount::mount_to_body(operator::app);
+    } else if operator::reprint_selected() {
+        leptos::mount::mount_to_body(operator::reprint_app);
     } else {
         leptos::mount::mount_to_body(app::app);
     }

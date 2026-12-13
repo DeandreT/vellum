@@ -1,0 +1,22 @@
+{
+  "routes": [{"name": "erp", "mapping": {
+    "schema_version": 1, "mapping_version": 1,
+    "source_id": "f5403fc3-18df-49a2-bf30-b2333bed96e2",
+    "tenant_id": "10000000-0000-4000-8000-000000000001",
+    "site_id": "20000000-0000-4000-8000-000000000001",
+    "printer_id": "item-capture",
+    "revision_id": "40000000-0000-4000-8000-000000000003",
+    "item_key_column": "item_id", "copies_column": "copies",
+    "fields": {
+      "item_id": {"column": "item_id", "kind": "text"},
+      "title": {"column": "title", "kind": "text"},
+      "gtin": {"column": "gtin", "kind": "text"},
+      "weight_grams": {"column": "weight_grams", "kind": "integer"},
+      "active": {"column": "active", "kind": "boolean"}
+    }
+  }}],
+  "items": [
+    {"route": "erp", "record": {"item_id": "000042", "title": "Café", "gtin": "00012345600012", "weight_grams": 125, "active": true, "copies": 1}},
+    {"route": "erp", "record": {"item_id": "009999", "copies": 1}}
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "F04 ERP ITEM",
+  "stock": { "width": 101.6, "height": 152.4, "gap": 2.5, "margins": { "top": 5, "right": 5, "bottom": 5, "left": 5 } },
+  "variables": {
+    "item_id": { "kind": "text" },
+    "title": { "kind": "text" },
+    "gtin": { "kind": "text" },
+    "weight_grams": { "kind": "integer" },
+    "active": { "kind": "boolean" }
+  },
+  "elements": [
+    { "id": "heading", "bounds": { "x": 7, "y": 6, "width": 87, "height": 7 },
+      "content": { "kind": "text", "text": "ERP ITEM", "style": { "size": 4 } } },
+    { "id": "line-item-id", "bounds": { "x": 7, "y": 17, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "ITEM "}, {"kind": "field", "value": "item_id"}]}, "style": { "size": 6 } } },
+    { "id": "line-title", "bounds": { "x": 7, "y": 28, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "field", "value": "title"}, "style": { "size": 4 } } },
+    { "id": "line-gtin", "bounds": { "x": 7, "y": 39, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "GTIN "}, {"kind": "field", "value": "gtin"}]}, "style": { "size": 4 } } },
+    { "id": "line-weight-grams", "bounds": { "x": 7, "y": 50, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "WEIGHT (g) "}, {"kind": "field", "value": "weight_grams"}]}, "style": { "size": 4 } } },
+    { "id": "line-active", "bounds": { "x": 7, "y": 61, "width": 87, "height": 8 },
+      "content": { "kind": "field", "value": {"kind": "concat", "value": [{"kind": "literal", "value": "ACTIVE "}, {"kind": "field", "value": "active"}]}, "style": { "size": 4 } } }
+  ]
+}

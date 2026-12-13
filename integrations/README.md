@@ -260,6 +260,15 @@ errors. For retried runs, retain the exact input snapshot and query in addition
 to the mapping. The test database is an actual SQLite database; the three
 upstream systems and the deployed label revision are represented by fixtures.
 
+The Linux and Windows archives include the [ERP item](../examples/erp-item.vellum)
+and [MES work-order](../examples/mes-order.vellum) labels. Their JSON workflows
+and SQL queries are in `integrations/fixtures/` under the same base names.
+
+For the walkthrough, open `integrations/examples/enterprise-f04.md` in the
+Vellum source checkout at the release tag. Run its commands from that checkout's
+root: the lookup helper `integrations/examples/lookup_workflow.py` is source-only.
+Both direct records and snapshot lookups retain per-item workflow reports for retry.
+
 ### Look up an approved view through ODBC or SQL Server OLE DB
 
 On Linux, `submit-odbc` uses the installed unixODBC manager (`libodbc.so.2`)

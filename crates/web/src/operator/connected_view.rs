@@ -11,15 +11,10 @@ use super::{
         Lookup, OperatorContext, PreviewState, Profile, Receipt, Recovery, Scan, Station, Status,
         Submission, can_start_next, rejected_preview,
     },
-    service,
+    identity, service,
 };
 
 pub fn app(profile: Profile, station: Station) -> impl IntoView {
-    let access = RwSignal::new(None);
-    leptos::task::spawn_local(async move {
-        let context = service::get::<OperatorContext>(&station.context()).await;
-        access.set(Some(Recovery::open(station, context, read_saved)));
-    });
     view! {
         <main class=profile.class()>
             <header class="top">
@@ -28,12 +23,23 @@ pub fn app(profile: Profile, station: Station) -> impl IntoView {
                 </div>
                 <span class="operator-mode">"Published labels only"</span>
             </header>
-            {move || match access.get() {
-                None => view! { <p role="status">"Checking station access…"</p> }.into_any(),
-                Some(Err(message)) => view! { <p role="alert">{message}</p> }.into_any(),
-                Some(Ok((scope, saved))) => station_view(profile, scope, saved).into_any(),
-            }}
+            {identity::require(identity::STATION_SCOPE, move |actor| {
+                authorized_station(profile, station, actor).into_any()
+            })}
         </main>
+    }
+}
+
+fn authorized_station(profile: Profile, station: Station, actor: Option<Uuid>) -> impl IntoView {
+    let access = RwSignal::new(None);
+    leptos::task::spawn_local(async move {
+        let context = service::get::<OperatorContext>(&station.context()).await;
+        access.set(Some(Recovery::open(station, actor, context, read_saved)));
+    });
+    move || match access.get() {
+        None => view! { <p role="status">"Checking station access…"</p> }.into_any(),
+        Some(Err(message)) => view! { <p role="alert">{message}</p> }.into_any(),
+        Some(Ok((scope, saved))) => station_view(profile, scope, saved).into_any(),
     }
 }
 

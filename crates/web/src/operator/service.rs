@@ -4,11 +4,14 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestCache, RequestInit, RequestMode, RequestRedirect, Response};
 
+use super::identity;
+
 #[derive(Debug)]
 pub enum Error {
     Status(u16, Option<String>),
     Encode,
     Decode,
+    SignIn,
     Unavailable,
 }
 
@@ -28,6 +31,7 @@ impl std::fmt::Display for Error {
             Self::Status(_, _) => "The service could not complete the request.",
             Self::Encode => "Could not prepare the service request.",
             Self::Decode => "The service returned an invalid response.",
+            Self::SignIn => "Sign out of this tab and sign in to Vellum again.",
             Self::Unavailable => "The service did not respond.",
         };
         f.write_str(message)
@@ -96,6 +100,15 @@ async fn send(path: &str, body: Option<&str>, key: Option<Uuid>) -> Result<Respo
         options.set_body(&JsValue::from_str(body));
     }
     let request = Request::new_with_str_and_init(path, &options).map_err(|_| Error::Encode)?;
+    if let Some(value) = identity::authorization(path)
+        .await
+        .map_err(|_| Error::SignIn)?
+    {
+        request
+            .headers()
+            .set("Authorization", &value)
+            .map_err(|_| Error::Encode)?;
+    }
     if body.is_some() {
         request
             .headers()

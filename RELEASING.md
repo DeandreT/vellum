@@ -22,6 +22,22 @@ contains license texts for the locked Rust dependencies of each target,
 upstream notice and copyright files, and Rust standard library notices. The
 web archive also includes the license for the Trunk bootstrap in `index.html`.
 
+The web package build needs Node.js and npm (lockfile v3). The release script
+runs `bash crates/web/enterprise-auth/pack.sh STUDIO_ROOT` from the repository
+root after Trunk and Rust notice generation. For a separate Studio build, pass
+the directory containing the built `index.html` after each Trunk build. Use
+registry access or a populated npm cache with `npm_config_offline=true`.
+The packer runs `npm ci` in a temporary directory with lifecycle scripts disabled.
+`THIRD-PARTY-NOTICES/msal.json` records the locked packages and the hashes of
+their MIT texts in `enterprise-auth/vendor/{msal-browser,msal-common}/LICENSE`.
+
+Ordinary static hosting still supports a subpath such as `/studio/`. For
+enterprise sign-in, serve the complete `enterprise-auth/` directory at
+`/enterprise-auth/` on the same HTTPS origin, including JavaScript modules
+with a JavaScript MIME type. Register that origin's `/enterprise-auth/redirect.html`
+as the redirect URI. Serving the files only under `/studio/enterprise-auth/`
+does not provide the required root URLs.
+
 Run `vellum-integrations --help` (or `.\vellum-integrations.exe --help`) from
 the extracted native archive. See [the integration guide](integrations/README.md)
 for service configuration and synthetic mappings; use the extracted executable

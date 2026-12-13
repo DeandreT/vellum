@@ -24,6 +24,21 @@ for bundle in "$temp/native" "$temp/site/studio"; do
   test -s "$notices/LICENSES.txt"
 done
 test -s "$temp/site/studio/THIRD-PARTY-NOTICES/trunk-LICENSE-MIT"
+for file in browser.mjs session.mjs redirect.html; do
+  cmp "crates/web/enterprise-auth/$file" "$temp/site/studio/enterprise-auth/$file"
+done
+(
+  cd "$temp/site/studio"
+  grep -Fq '/enterprise-auth/vendor/msal-common/index-browser.mjs' index.html
+  # MSAL Browser 5.31.2 and Common 16.18.0: inventory and all vendored files,
+  # including both MIT texts. Recompute from the locked npm archives on upgrade.
+  echo 'e54216e52b75d0cd2cf3e1301dd9b0226206d0b8af4f09423c7450d98ab3f0c6  THIRD-PARTY-NOTICES/msal.json' | sha256sum --check --strict
+  vendor=$(find enterprise-auth/vendor -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+  if [[ ${vendor%% *} != 118282cc6847758a290338c0a541fc20fe78e097b7be1286241b956c123acced ]]; then
+    echo 'The packaged MSAL files differ from the locked distributions.' >&2
+    exit 1
+  fi
+)
 grep -Fq 'The author disclaims copyright' "$temp/native/THIRD-PARTY-NOTICES"/libsqlite3-sys-*/SQLITE-NOTICE.txt
 grep -Fq 'Community Data License Agreement' "$temp/native/THIRD-PARTY-NOTICES"/webpki-roots-*/LICENSE
 test -s "$temp/native/integrations/README.md"

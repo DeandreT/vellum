@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="referrer" content="no-referrer">
+    <title>Vellum sign-in</title>
+    <script type="importmap">
+      {"imports":{"@azure/msal-common":"/enterprise-auth/vendor/msal-common/index-browser.mjs","@azure/msal-common/browser":"/enterprise-auth/vendor/msal-common/index-browser.mjs"}}
+    </script>
+  </head>
+  <body>
+    <p id="message" role="status">Completing Vellum sign-in…</p>
+    <script type="module">
+      import { broadcastResponseToMainFrame } from "./vendor/msal-browser/redirect_bridge/index.mjs";
+      broadcastResponseToMainFrame().catch(() => {
+        document.querySelector("#message").textContent = "Sign-in could not finish. Close this window and retry in Vellum.";
+      });
+    </script>
+  </body>
+</html>

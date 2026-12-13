@@ -140,13 +140,15 @@ pub struct Recovery {
 impl Recovery {
     pub fn open<E>(
         station: Station,
+        signed_in: Option<Uuid>,
         context: Result<OperatorContext, E>,
         read: impl FnOnce(&str) -> Result<Option<String>, String>,
     ) -> Result<(Self, Option<Submission>), String> {
         let operator_id = context
             .ok()
             .map(|context| context.operator_id)
-            .filter(|id| !id.is_nil())
+            // Only the service supplies the recovery identity, even on loopback.
+            .filter(|id| !id.is_nil() && signed_in.is_none_or(|actor| actor == *id))
             .ok_or("Cannot verify this operator at this site. Sign in and reload the station.")?;
         let scope = Self {
             station,
@@ -558,11 +560,19 @@ mod tests {
                 operator_id: Uuid::nil(),
             }),
         ] {
-            assert!(
-                Recovery::open(station, context, |_| panic!("read before authorization")).is_err()
-            );
+            let denied = Recovery::open(station, None, context, |_| panic!("unauthorized read"));
+            assert!(denied.is_err());
         }
         assert!(serde_json::from_value::<OperatorContext>(json!({})).is_err());
+        let other = Ok::<_, ()>(OperatorContext {
+            operator_id: Uuid::from_u128(2),
+        });
+        assert!(
+            Recovery::open(station, Some(Uuid::from_u128(1)), other, |_| {
+                panic!("read another operator's work")
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -587,7 +597,10 @@ mod tests {
             let unowned = serde_json::to_string(&prepare(Uuid::from_u128(23))).unwrap();
             let mut tab = BTreeMap::from([(legacy.clone(), unowned.clone())]);
             let open = |id, tab: &BTreeMap<String, String>| {
-                Recovery::open(station, operator(id), |key| Ok(tab.get(key).cloned())).unwrap()
+                Recovery::open(station, Some(Uuid::from_u128(id)), operator(id), |key| {
+                    Ok(tab.get(key).cloned())
+                })
+                .unwrap()
             };
             let (a, empty) = open(10, &tab);
             assert!(empty.is_none());
@@ -601,6 +614,10 @@ mod tests {
             let (_, restored) = open(10, &tab);
             let restored = restored.unwrap();
             assert_eq!(restored, pending);
+            let (_, local) =
+                Recovery::open(station, None, operator(10), |key| Ok(tab.get(key).cloned()))
+                    .unwrap();
+            assert_eq!(local.as_ref(), Some(&pending));
             assert_eq!(restored.job_id, job_id);
             assert_eq!(restored.key, KEY);
             tab.remove(&a.storage_key());

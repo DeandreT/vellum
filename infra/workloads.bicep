@@ -30,6 +30,8 @@ param dbSecretVersions {
 }
 @allowed(['migration', 'application'])
 param phase string
+@description('Optional public client ID for browser sign-in on the human API.')
+param entraSpaClientId string = ''
 param publicIngress bool = true
 param restoreActivationEpoch string = ''
 @description('Set to the existing stable API revision during a canary. Empty sends traffic to latest on first deployment only.')
@@ -90,6 +92,7 @@ module apps './modules/runtime.bicep' = [for (role, i) in take(roles, 3): if (ph
     queueUrl: '${storage.properties.primaryEndpoints.queue}jobs'
     entraTenant: entraTenant
     entraAudience: entraAudience
+    entraSpaClientId: role == 'api' ? entraSpaClientId : ''
     claimEpoch: claimEpoch
     stableApiRevision: stableApiRevision
     apiCanaryPercent: apiCanaryPercent

@@ -12,7 +12,22 @@ bash infra/tools.sh /tmp/vellum-bin actionlint
 PATH="/tmp/vellum-bin:$PATH" bash infra/validate.sh service/migrations/0001_jobs.sql
 ```
 
-Omit the migration path on a checkout before the service lands. Checks run the real Bicep compiler/linter, check compiled ARM contracts, lint Actions, and run the SQL fence against disposable TLS PostgreSQL. They do not contact Azure. For the local image use `docker buildx build --platform linux/amd64 --load -f service/Dockerfile -t vellum-service:local .` from a complete service checkout. Then run `bash infra/smoke-image.sh vellum-service:local`; it runs the packaged migration and verifies the packaged API serves its actual WASM from the same origin in loopback mode. The Dockerfile builds the independent locked Rust service and the repository's actual locked Trunk/WASM studio at the same source. It does not build the native studio.
+Omit the migration path on a checkout before the service lands. Checks run the real Bicep compiler/linter, check compiled ARM contracts, lint Actions, and run the SQL fence against disposable TLS PostgreSQL. They do not contact Azure. For the local image, use a clean disposable checkout with Buildx and Node/npm on the build host:
+
+```bash
+bash infra/pack-azure-studio.sh
+docker buildx build --platform linux/amd64 --load -f service/Dockerfile -t vellum-service:local .
+```
+
+The first step exports the container-built Studio, runs the common packer offline after seeding the locked npm cache, and stages only `enterprise-auth/` and `THIRD-PARTY-NOTICES/msal.json` under `.azure-studio/`. With a preseeded npm cache set `npm_config_offline=true` to skip seeding. This does not provision the Rust build inputs. Use the same checkout and builder for both steps. Discard the generated directory with the build context. The image verifies the complete identity asset set; refresh its sorted SHA-256 inventory digest in `service/Dockerfile` when changing those assets. Node/npm are not runtime dependencies.
+
+Then run `bash infra/smoke-image.sh vellum-service:local`; it runs the packaged migration and verifies the packaged API serves its actual WASM from the same origin in loopback mode. The Dockerfile builds the independent locked Rust service and the repository's actual locked Trunk/WASM studio at the same source. It does not build the native studio.
+
+## Optional Studio sign-in
+
+Leave `VELLUM_ENTRA_SPA_CLIENT_ID` unset in `azure-<stage>-deploy` to omit browser configuration. To enable it, set that variable to the approved public SPA application's non-nil lowercase UUID, distinct from the API audience and workload identity. Register the exact SPA redirect `https://<human-api-host>/enterprise-auth/redirect.html` for the intended HTTPS origin and approve only the required delegated API scopes. Do not supply a client secret. Keep the same setting through validation, rollout and restored ingress. Changing it requires an application deployment, not a new image.
+
+Serve Studio at the human API origin with `/enterprise-auth/` and `/v1/browser-identity` at its root. A nested static mount alone does not provide sign-in. Check the configuration response is non-cacheable and contains only the approved tenant, audience and client ID; without the setting expect 404. Check the redirect, JavaScript modules and MIT notices at that same origin. Agent, worker and job configurations do not receive the SPA client ID.
 
 ## Bootstrap the approved foundation
 

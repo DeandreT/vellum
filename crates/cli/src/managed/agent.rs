@@ -79,6 +79,17 @@ enum Action {
         #[arg(long)]
         job_id: String,
     },
+    /// List installed and connected queues through the Windows spooler.
+    #[cfg(windows)]
+    WindowsQueues,
+    /// Inspect an exact spooler job on a queue already known to Windows.
+    #[cfg(windows)]
+    WindowsJob {
+        #[arg(long)]
+        queue: String,
+        #[arg(long)]
+        spool_id: std::num::NonZeroU32,
+    },
     /// Record the operator's finding on an uncertain local handoff. Does not print.
     Reconcile {
         #[arg(long)]
@@ -203,6 +214,25 @@ impl Agent {
                 let journal = Journal::read(&journal)?;
                 let bytes = journal.capture(journal.entry(&job_id)?)?;
                 Ok(io::stdout().lock().write_all(&bytes)?)
+            }
+            #[cfg(windows)]
+            Action::WindowsQueues => {
+                let queues = windows_print::installed_queues()?.into_iter().map(|queue| {
+                    serde_json::json!({"queue": queue.name, "server": queue.server, "attributes": queue.attributes})
+                }).collect::<Vec<_>>();
+                stdout(&queues)
+            }
+            #[cfg(windows)]
+            Action::WindowsJob { queue, spool_id } => {
+                let job = windows_print::spool_job(&queue, spool_id)?;
+                stdout(&serde_json::json!({
+                    "queue": queue,
+                    "spool_id": job.id,
+                    "status_flags": job.status_flags,
+                    "status_text": job.status_text,
+                    "spooler_total_pages": job.spooler_total_pages,
+                    "spooler_pages_printed": job.spooler_pages_printed,
+                }))
             }
             Action::Reconcile {
                 journal,

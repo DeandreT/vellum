@@ -24,5 +24,9 @@ spooler.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 base64 = "0.22"
 
+[target.'cfg(windows)'.dependencies]
+png = "0.18"
+windows-print = { path = "../windows-print" }
+
 [lints]
 workspace = true

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use spooler::{PrintError, PrintJob, StreamTarget, Tcp9100, Transport};
 use uuid::Uuid;
 
-use super::{Entry, Evidence, Outcome};
+use super::{Entry, Evidence, Outcome, windows_driver::DriverProfile};
 use crate::Result;
 
 type Submission = std::result::Result<Evidence, PrintError>;
@@ -29,6 +29,10 @@ pub(super) enum Destination {
     RawTcp {
         address: std::net::SocketAddr,
     },
+    WindowsRaw {
+        queue: String,
+    },
+    WindowsDriver(DriverProfile),
     UsbDevice {
         path: PathBuf,
     },
@@ -61,6 +65,15 @@ impl Profile {
         }
         let supported = match &self.destination {
             Destination::RawTcp { .. } => self.format.is_thermal(),
+            Destination::WindowsRaw { queue } => {
+                cfg!(windows)
+                    && !queue.trim().is_empty()
+                    && !queue.contains('\0')
+                    && self.format.is_thermal()
+            }
+            Destination::WindowsDriver(profile) => {
+                profile.valid() && self.format == OutputFormat::Png
+            }
             Destination::UsbDevice { path } => {
                 cfg!(target_os = "linux") && path.is_absolute() && self.format.is_thermal()
             }
@@ -96,6 +109,22 @@ impl Destination {
             }
             .submit(job)
             .map(|_| Evidence::LocalStream),
+            #[cfg(windows)]
+            Self::WindowsRaw { queue } => {
+                return windows_outcome(windows_print::submit_raw(
+                    queue,
+                    &entry.job_id,
+                    &compiled.bytes,
+                ));
+            }
+            #[cfg(windows)]
+            Self::WindowsDriver(profile) => return profile.submit(&entry.job_id, &compiled.bytes),
+            #[cfg(not(windows))]
+            Self::WindowsRaw { .. } | Self::WindowsDriver(_) => {
+                return Outcome::NotSubmitted {
+                    detail: "Windows print queues require Windows".into(),
+                };
+            }
             Self::UsbDevice { path } => usb(path, job),
             Self::CupsRaw { server, queue, tls } => {
                 cups(server, queue, *tls, true, entry, compiled)
@@ -112,11 +141,35 @@ impl Destination {
             Ok(evidence) => Outcome::Submitted { evidence },
             Err(error @ PrintError::DeliveryUnknown(_)) => Outcome::Uncertain {
                 detail: error.to_string(),
+                spool_id: None,
             },
             Err(error) => Outcome::NotSubmitted {
                 detail: error.to_string(),
             },
         }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn windows_outcome(
+    result: std::result::Result<std::num::NonZeroU32, windows_print::RawError>,
+) -> Outcome {
+    use windows_print::RawError;
+
+    match result {
+        Ok(job_id) => Outcome::Submitted {
+            evidence: Evidence::QueueAccepted {
+                spool_id: job_id.to_string(),
+                submission_id: None,
+            },
+        },
+        Err(error @ RawError::NotSubmitted(_)) => Outcome::NotSubmitted {
+            detail: error.to_string(),
+        },
+        Err(error @ RawError::DeliveryUnknown { job_id, .. }) => Outcome::Uncertain {
+            detail: error.to_string(),
+            spool_id: job_id.map(|id| id.to_string()),
+        },
     }
 }
 

@@ -1,4 +1,6 @@
 mod http;
+#[cfg(target_os = "linux")]
+pub(super) mod offline;
 mod rfid;
 
 use std::{
@@ -26,6 +28,9 @@ pub(crate) struct Agent {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Stage, consume and reconcile a centrally prepared offline print.
+    #[cfg(target_os = "linux")]
+    Offline(offline::Offline),
     /// Initialize a new journal for an enrolled agent with no unresolved grants.
     Init {
         #[arg(long)]
@@ -140,6 +145,8 @@ enum ReceiptOutcome {
 impl Agent {
     pub fn run(self) -> Result<()> {
         match self.command {
+            #[cfg(target_os = "linux")]
+            Action::Offline(offline) => offline.run(),
             Action::Init {
                 journal,
                 prepared_ledger,
@@ -332,19 +339,7 @@ fn acknowledge(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Re
     let attempt = entry
         .attempt_id
         .ok_or_else(|| io::Error::other("active job has no server attempt ID"))?;
-    let outcome = match &entry.outcome {
-        Some(Outcome::Submitted {
-            evidence: Evidence::CaptureFile { .. },
-        }) => ReceiptOutcome::Captured,
-        Some(Outcome::Submitted {
-            evidence: Evidence::CaptureLedger { .. },
-        }) => {
-            journal.capture(entry)?;
-            ReceiptOutcome::Captured
-        }
-        Some(Outcome::Submitted { .. }) => ReceiptOutcome::Accepted,
-        _ => ReceiptOutcome::Uncertain,
-    };
+    let outcome = receipt_outcome(journal, entry)?;
     let body = serde_json::to_string(&Receipt { outcome })?;
     client
         .request(
@@ -356,6 +351,22 @@ fn acknowledge(journal: &mut Journal, client: &Client<'_>, job_id: String) -> Re
         )?
         .expect_status(204, "acknowledge receipt")?;
     journal.append(Event::Acknowledged { job_id })
+}
+
+fn receipt_outcome(journal: &Journal, entry: &super::Entry) -> Result<ReceiptOutcome> {
+    Ok(match &entry.outcome {
+        Some(Outcome::Submitted {
+            evidence: Evidence::CaptureFile { .. },
+        }) => ReceiptOutcome::Captured,
+        Some(Outcome::Submitted {
+            evidence: Evidence::CaptureLedger { .. },
+        }) => {
+            journal.capture(entry)?;
+            ReceiptOutcome::Captured
+        }
+        Some(Outcome::Submitted { .. }) => ReceiptOutcome::Accepted,
+        _ => ReceiptOutcome::Uncertain,
+    })
 }
 
 fn unresolved(client: &Client<'_>) -> Result<Vec<Claim>> {

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     api::{ApiError, App, audit, idempotency, unavailable},
-    auth::{Agent, Principal, Scope},
+    auth::{Agent, CertificatePin, Principal, Scope},
     production,
     storage::Storage,
 };
@@ -39,14 +39,19 @@ pub fn routes() -> Router<App> {
         .route("/v1/agent/attempts/{attempt}/receipt", put(receipt))
 }
 
-async fn enrolled(app: &App, headers: &HeaderMap) -> Result<Agent, ApiError> {
-    let Some(Principal::Agent(agent)) = app
+pub(crate) async fn enrolled(
+    app: &App,
+    headers: &HeaderMap,
+) -> Result<(Agent, Option<CertificatePin>), ApiError> {
+    let (agent, pin) = match app
         .auth
         .authenticate(headers, Scope::Agent, &app.db)
         .await
         .map_err(unavailable)?
-    else {
-        return Err(ApiError::Unauthorized);
+    {
+        Some(Principal::Agent(agent)) => (agent, None),
+        Some(Principal::CertificateAgent { agent, pin }) => (agent, Some(pin)),
+        _ => return Err(ApiError::Unauthorized),
     };
     let enabled: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM agents WHERE tenant_id = $1 AND site_id = $2 AND id = $3 AND enabled)",
@@ -57,7 +62,7 @@ async fn enrolled(app: &App, headers: &HeaderMap) -> Result<Agent, ApiError> {
     .fetch_one(&app.db)
     .await?;
     if enabled {
-        Ok(agent)
+        Ok((agent, pin))
     } else {
         Err(ApiError::Forbidden)
     }
@@ -80,8 +85,9 @@ const ATTEMPTS: &str = "
     WHERE a.tenant_id = $1 AND a.site_id = $2 AND a.agent_id = $3";
 
 async fn claim(State(app): State<App>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let agent = enrolled(&app, &headers).await?;
+    let (agent, pin) = enrolled(&app, &headers).await?;
     let key = idempotency(&headers)?;
+    crate::telemetry::agent_contact(&app.db, agent).await;
     let mut tx = app.db.begin().await?;
     // Replay is linearized per agent independently of the deployed epoch.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -109,6 +115,11 @@ async fn claim(State(app): State<App>, headers: HeaderMap) -> Result<Response, A
             sqlx::query("SELECT pg_advisory_xact_lock_shared(48173905)")
                 .execute(&mut *tx)
                 .await?;
+            if let Some(pin) = pin
+                && pin.enrollment(&mut *tx).await? != Some(agent)
+            {
+                return Err(ApiError::Unauthorized);
+            }
             let grant = sqlx::query_scalar::<_, bool>(
                 "SELECT enabled AND NOT restoring AND epoch = $1 FROM print_grants WHERE singleton",
             )
@@ -203,10 +214,11 @@ async fn unresolved(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Claim>>, ApiError> {
-    let agent = enrolled(&app, &headers).await?;
+    let (agent, _) = enrolled(&app, &headers).await?;
     let query = format!(
         "{ATTEMPTS}
         AND NOT EXISTS (SELECT 1 FROM receipts WHERE attempt_id = a.id)
+        AND NOT EXISTS (SELECT 1 FROM offline_print_grants g WHERE g.job_id = a.job_id AND g.journal_id IS NULL)
         ORDER BY a.claimed_at, a.id"
     );
     let rows = sqlx::query_as(&query)
@@ -223,11 +235,12 @@ async fn payload(
     Path(attempt): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    let agent = enrolled(&app, &headers).await?;
+    let (agent, _) = enrolled(&app, &headers).await?;
     let content: Option<(String, i64, bool)> = sqlx::query_as(
         "SELECT j.content_sha256, j.content_length, (r.attempt_id IS NOT NULL)
          FROM attempts a JOIN jobs j ON j.id = a.job_id LEFT JOIN receipts r ON r.attempt_id = a.id
-         WHERE a.tenant_id = $1 AND a.site_id = $2 AND a.agent_id = $3 AND a.id = $4",
+          WHERE a.tenant_id = $1 AND a.site_id = $2 AND a.agent_id = $3 AND a.id = $4
+            AND NOT EXISTS (SELECT 1 FROM offline_print_grants g WHERE g.job_id = a.job_id)",
     )
     .bind(agent.tenant)
     .bind(agent.site)
@@ -272,15 +285,17 @@ async fn receipt(
     headers: HeaderMap,
     Json(receipt): Json<Receipt>,
 ) -> Result<StatusCode, ApiError> {
-    let agent = enrolled(&app, &headers).await?;
+    let (agent, _) = enrolled(&app, &headers).await?;
     let outcome = match receipt.outcome {
         Outcome::Captured => "captured",
         Outcome::Accepted => "accepted",
         Outcome::Uncertain => "uncertain",
     };
+    crate::telemetry::agent_contact(&app.db, agent).await;
     let mut tx = app.db.begin().await?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM attempts WHERE tenant_id = $1 AND site_id = $2 AND agent_id = $3 AND id = $4",
+         "SELECT id FROM attempts a WHERE tenant_id = $1 AND site_id = $2 AND agent_id = $3 AND id = $4
+          AND NOT EXISTS (SELECT 1 FROM offline_print_grants g WHERE g.job_id = a.job_id)",
     )
     .bind(agent.tenant)
     .bind(agent.site)
@@ -296,7 +311,8 @@ async fn receipt(
     .bind(outcome)
     .execute(&mut *tx)
     .await?;
-    if inserted.rows_affected() == 1 {
+    let recorded = inserted.rows_affected() == 1;
+    if recorded {
         if outcome != "uncertain" {
             production::advance_queue(&mut tx, attempt).await?;
         }
@@ -320,6 +336,6 @@ async fn receipt(
         }
     }
     tx.commit().await?;
-    tracing::info!(event = "receipt_committed", attempt_id = %attempt, outcome);
+    crate::telemetry::receipt_committed(recorded, outcome);
     Ok(StatusCode::NO_CONTENT)
 }

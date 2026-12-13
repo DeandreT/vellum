@@ -36,7 +36,14 @@ HANDLERS = {
     "claimAttempt": "claim",
     "unresolvedAttempts": "unresolved",
     "attemptPayload": "payload",
-    "recordReceipt": "receipt",
+    "recordReceipt": "agent::routes::receipt",
+    "prepareOffline": "offline::operator_routes::prepare::job",
+    "checkoutOffline": "offline::agent_routes::checkout",
+    "offlineReceipt": "offline::agent_routes::receipt",
+    "changeIdentity": "administration::routes::change_identity",
+    "fleetInventory": "administration::routes::fleet::inventory",
+    "exportTenantAudit": "administration::routes::export_tenant",
+    "exportSiteAudit": "administration::routes::export_site",
 }
 
 
@@ -87,25 +94,37 @@ def routes(sources):
     # Scan child modules too, not just calls in api::router. Refuse unfamiliar
     # dispatch syntax rather than silently losing an operation.
     found = {}
-    pending = ["api"]
+    pending = [("api", "router")]
     visited = set()
     while pending:
-        name = pending.pop()
-        require(name not in visited, f"duplicate router merge: {name}")
-        visited.add(name)
-        text = function(sources[name], "router" if name == "api" else "routes")
+        name, builder = pending.pop()
+        require((name, builder) not in visited, f"duplicate router merge: {name}::{builder}")
+        visited.add((name, builder))
+        text = function(sources[name], builder)
         text = re.sub(r"(?m)^\s*//.*$", "", text)
         for merge in re.finditer(r"\.\s*merge\s*\(", text):
-            child = re.match(r"\s*(super::)?(\w+)::routes\(\s*\)\s*,?\s*\)", text[merge.end():])
+            child = re.match(r"\s*(super::)?(\w+)::(routes|operator_routes|agent_routes)\(\s*\)\s*,?\s*\)",
+                             text[merge.end():])
             require(child, f"{name}: update discovery for nonstandard merge")
             module = (name.rpartition("/")[0] + "/" if child[1] else "") + child[2]
+            if module == "offline":
+                # Both builders live in offline/mod.rs. A swap between the
+                # two rustfmt-delimited branches preserves every path and verb.
+                surface = {"operator_routes": "Api", "agent_routes": "Agent"}.get(child[3])
+                branch = re.search(
+                    rf"(?ms)^    if matches!\(surface, Surface::Local \| Surface::{surface}\) {{\n.*?^    }}",
+                    text,
+                )
+                require(name == "api" and branch and branch.start() < merge.start() < branch.end(),
+                        f"offline::{child[3]} must be on Surface::{surface}")
             candidates = [key for key in (module, f"{module}/routes") if key in sources]
-            routers = [key for key in candidates if re.search(r"\bfn routes\s*\(", sources[key])]
-            require(len(routers) == 1, f"{name}: cannot resolve {module}::routes: {routers}")
-            pending.extend(routers)
+            routers = [key for key in candidates if re.search(rf"\bfn {child[3]}\s*\(", sources[key])]
+            require(len(routers) == 1, f"{name}: cannot resolve {module}::{child[3]}: {routers}")
+            pending.append((routers[0], child[3]))
         for call in re.finditer(r"\.\s*(route|route_service|nest|nest_service)\s*\(", text):
             route = re.match(r'\s*"([^"]+)"\s*,\s*([a-z]+)\s*\(([^()]*)\)'
-                             r'(\.layer\(map_response\(no_store\)\))?\s*,?\s*\)', text[call.end():])
+                             r'(\.layer\(map_response\(no_store\)\)|\.layer\(DefaultBodyLimit::max\(4096\)\))?'
+                             r'\s*,?\s*\)', text[call.end():])
             require(call[1] == "route" and route and route[2] in METHODS,
                     f"{name}: unsupported router expression: {text[call.start():call.start()+90]}")
             item = (route[1], route[2])
@@ -113,16 +132,22 @@ def routes(sources):
             # Publish and submit explicitly return different statuses for
             # admission and replay. Check the actual branches, not just samples.
             handler = route[3].strip()
-            require(bool(route[4]) == (name == "release/lookup" and route[2] == "get"
-                                       and handler == "context"),
-                    f"{item}: unexpected or missing context response layer")
-            found[item] = handler
-            if handler in {"publish", "submit", "seed_counter", "reprint_job"}:
-                body = function(sources[name], handler)
+            layers = {
+                ("release/lookup", "get", "context"): ".layer(map_response(no_store))",
+                ("administration", "post", "change_identity"): ".layer(DefaultBodyLimit::max(4096))",
+            }
+            require(route[4] == layers.get((name, route[2], handler)), f"{item}: unexpected or missing layer")
+            # Keep both the listener-specific router and handler namespace:
+            # connected and offline receipts have the same local function name.
+            found[item] = (f"{name}::{builder}::{handler}"
+                           if name in {"offline", "administration"} or handler == "receipt" else handler)
+            if handler in {"publish", "submit", "seed_counter", "reprint_job", "prepare::job"}:
+                body = (function(sources["offline/prepare"], "job") if handler == "prepare::job"
+                        else function(sources[name], handler))
                 codes = {HTTPStatus[status].value for status in
                          re.findall(r"StatusCode::([A-Z_]+)", body)}
                 require(codes == {200, 201}, f"{handler}: review replay statuses {codes}")
-    for name in sources.keys() - visited:
+    for name in sources.keys() - {module for module, _ in visited}:
         require(not re.search(r"\.\s*(route|route_service|nest|nest_service)\s*\(", sources[name]),
                 f"{name}: router not reached from api::router")
     return found
@@ -139,13 +164,21 @@ def operations(doc, actual):
             params = [resolve(doc, p) for p in op.get("parameters", [])]
             keys = {(p["in"], p["name"]) for p in params if p["required"]}
             expected = {("path", field) for field in re.findall(r"{([^}]+)}", path)}
-            if name in ("submitJob", "claimAttempt", "reprintJob"):
+            if name in ("submitJob", "claimAttempt", "reprintJob", "prepareOffline"):
                 expected.add(("header", "Idempotency-Key"))
+            if name in ("exportSiteAudit", "exportTenantAudit"):
+                expected.update({("query", "from"), ("query", "to")})
+                require({p["name"] for p in params if p["in"] == "query"} ==
+                        {"from", "to", "after_time", "after_event"}, f"{name}: wrong audit query")
+            if name == "fleetInventory":
+                require([p["name"] for p in params if p["in"] == "query"] == ["after"], "fleet cursor")
             require(keys == expected, f"{name}: required parameters {keys} != {expected}")
             security = [{"Human": []}]
             if path.startswith("/v1/agent/"):
                 security = [{"Agent": [], "AgentCertificate": []}]
-                require(entry.get("servers") and entry["servers"] != doc["servers"],
+                servers = doc["paths"]["/v1/agent/claims"]["servers"]
+                require(servers and servers != doc["servers"] and entry.get("servers") == servers
+                        and op.get("servers", servers) == servers,
                         f"{name}: must target the dedicated agent listener")
             elif path == "/healthz":
                 security = []
@@ -165,7 +198,19 @@ def validator(doc, schema):
                                 format_checker=FormatChecker())
 
 
+def fleet_projection(samples):
+    # Inventory.items are untyped JSON built in SQL, not Rust DTOs. Check the
+    # projected keys against the samples, including fields added to a row.
+    sql = (SERVICE / "src/administration/fleet.sql").read_text(encoding="utf-8")
+    rows = re.findall(r"jsonb_build_object\(\s*'kind',\s*'(\w+)'(.*?)\)\s+(?:AS item\s+)?FROM ", sql, re.S)
+    projected = {kind: {"kind", *re.findall(r",\s*'(\w+)'\s*,", fields)}
+                 for kind, fields in rows}
+    expected = {row["kind"]: set(row) for row in samples["fleetInventory"]["200"]["items"]}
+    require(projected == expected and len(rows) == len(expected), "fleet SQL item keys differ from samples")
+
+
 def wire(doc, ops, samples):
+    fleet_projection(samples)
     context = ops["operatorContext"]["responses"]
     require(set(context) == {"200", "400", "401", "403", "404", "503"}, "context statuses")
     for status, response in context.items():
@@ -186,7 +231,7 @@ def wire(doc, ops, samples):
                 validator(doc, schema).validate(body)
             except ValidationError as error:
                 raise ValueError(f"{name} {status} {error.json_path}: {error.message}") from error
-    for name in ("health", "claimAttempt", "recordReceipt"):
+    for name in ("health", "claimAttempt", "recordReceipt", "offlineReceipt"):
         require("content" not in ops[name]["responses"]["204"], f"{name}: expected empty 204")
     require("application/octet-stream" in ops["attemptPayload"]["responses"]["200"]["content"],
             "payload must be raw bytes")
@@ -196,6 +241,34 @@ def controls(doc, sources, ops, samples):
     api = sources["api"]
     agent = sources["agent"]
     lookup = sources["release/lookup"]
+    admin = sources["administration"]
+    swapped = (api.replace("offline::operator_routes()", "offline::tmp()")
+               .replace("offline::agent_routes()", "offline::operator_routes()")
+               .replace("offline::tmp()", "offline::agent_routes()"))
+    try:
+        routes(sources | {"api": swapped})
+    except ValueError:
+        pass
+    else:
+        raise ValueError("swapped offline listeners went undetected")
+    actual = routes(sources)
+    for path, entry in doc["paths"].items():
+        if not path.startswith("/v1/agent/offline/"):
+            continue
+        missing = {key: value for key, value in entry.items() if key != "servers"}
+        for bad in (missing, entry | {"servers": doc["servers"]}):
+            try:
+                operations(doc | {"paths": doc["paths"] | {path: bad}}, actual)
+            except ValueError:
+                continue
+            raise ValueError(f"{path}: missing or incorrect server went undetected")
+    for replacement in ("", ".layer(DefaultBodyLimit::max(8192))"):
+        try:
+            routes(sources | {"administration": admin.replace(".layer(DefaultBodyLimit::max(4096))",
+                                                               replacement)})
+        except ValueError:
+            continue
+        raise ValueError("identity body limit drift undetected")
     layered = "get(context).layer(map_response(no_store))"
     for replacement in ("get(context)", "get(publication).layer(map_response(no_store))",
                         "get(context).layer(map_response(other))"):
@@ -206,6 +279,10 @@ def controls(doc, sources, ops, samples):
         raise ValueError(f"unexpected context expression accepted: {replacement}")
     moved = '.route("/v1/agent/claims", post(claim))'
     mutations = {
+        "missing agent router": {"api": api.replace(".merge(offline::agent_routes())", "")},
+        "missing operator router": {"api": api.replace(".merge(offline::operator_routes())", "")},
+        "wrong qualified handler": {"administration": admin.replace("get(fleet::inventory)", "get(inventory)")},
+        "wrong receipt handler": {"offline": sources["offline"].replace("put(receipt)", "put(agent::receipt)")},
         "wrong method": {"api": api.replace('"/healthz", get(', '"/healthz", post(')},
         "extra route": {"agent": agent.replace(moved, moved + '.route("/extra", get(payload))')},
         "swapped handlers": {"api": api.replace("post(publish)", "post(tmp)")
@@ -241,6 +318,16 @@ def controls(doc, sources, ops, samples):
             require(not check.is_valid({**body, **samples["operatorContext"]["200"]}),
                     f"context {status}: operator identity disclosed")
     cases = [
+        ("IdentityChange", {**samples["changeIdentity"]["request"], "role": "identity_admin"}),
+        ("IdentityChange", {**samples["changeIdentity"]["request"], "operation": "Role"}),
+        ("FleetItem", {**samples["fleetInventory"]["200"]["items"][0], "principal": leaked["label_id"]}),
+        ("TenantAudit", samples["exportSiteAudit"]["200"]),
+        ("SiteAudit", samples["exportTenantAudit"]["200"]),
+        ("OfflineBatch", {**samples["prepareOffline"]["request"]["production"], "copies_per_serial": 2}),
+        ("OfflineBatch", {**samples["prepareOffline"]["request"]["production"], "queue_sequence": 1}),
+        ("CheckoutRequest", {**samples["checkoutOffline"]["request"], "journal_id": "00000000-0000-0000-0000-000000000000"}),
+        ("OfflineReceipt", samples["recordReceipt"]["request"]),
+        ("Receipt", samples["offlineReceipt"]["request"]),
         ("Lookup", leaked),
         ("Submit", {**samples["submitJob"]["request"], "extra": True}),
         ("Submit", {**samples["submitJob"]["request:lookup"], "data": {}}),
@@ -322,7 +409,8 @@ def main():
     wire(doc, ops, samples)
     controls(doc, sources, ops, samples)
     print(f"OPENAPI_VALIDATION_OK {doc['openapi']}: {len(actual)} operations; OAI schema, wire samples, "
-          "nested merges and controls (method, extra route, handler swap, unreachable route, invalid bodies) passed")
+          "fleet SQL, nested and split routers, listener swaps, agent servers, method layers, "
+          "handler swaps, reachability and invalid bodies passed")
 
 
 if __name__ == "__main__":

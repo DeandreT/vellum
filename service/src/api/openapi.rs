@@ -233,6 +233,8 @@ async fn wire_samples() {
             job_id: status.job_id,
         },
     );
+    crate::administration::openapi::samples(&mut samples);
+    offline::openapi::samples(&mut samples);
     for error in [
         ApiError::Unauthorized,
         ApiError::Forbidden,
@@ -255,6 +257,31 @@ async fn wire_samples() {
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let case = format!("{}:{}", status.as_str(), body["error"]);
+        for operation in [
+            "prepareOffline",
+            "checkoutOffline",
+            "offlineReceipt",
+            "changeIdentity",
+            "fleetInventory",
+            "exportTenantAudit",
+            "exportSiteAudit",
+        ] {
+            let supported = match status.as_u16() {
+                401 | 403 | 422 | 503 => true,
+                404 => !operation.starts_with("export"),
+                409 if body["error"] == "stale_publication" => {
+                    matches!(operation, "prepareOffline" | "checkoutOffline")
+                }
+                409 if body["error"] == "conflict" => matches!(
+                    operation,
+                    "prepareOffline" | "checkoutOffline" | "offlineReceipt" | "changeIdentity"
+                ),
+                _ => false,
+            };
+            if supported {
+                samples[operation][case.as_str()] = body.clone();
+            }
+        }
         samples["submitJob"][case] = body;
     }
     samples["publishRevision"]["request:table"] = json!(lookup_package);

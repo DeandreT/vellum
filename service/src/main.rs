@@ -1,3 +1,5 @@
+mod compatibility;
+
 use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -17,11 +19,24 @@ use vellum_service::{
 #[tokio::main]
 async fn main() -> Result<()> {
     init_http_tls();
-    tracing_subscriber::fmt().json().finish().try_init()?;
     let mut args = env::args().skip(1);
     let mode = args.next().context(
-        "expected api, agent, worker, migrate, prepare-restore, hold-restored-job or recover-job",
+        "expected api, agent, worker, check-compatibility, migrate, prepare-restore, hold-restored-job or recover-job",
     )?;
+    let check = mode == "check-compatibility";
+    if check {
+        ensure!(
+            args.next().is_none(),
+            "expected check-compatibility without arguments"
+        );
+        tracing_subscriber::fmt()
+            .json()
+            .with_writer(std::io::stderr)
+            .finish()
+            .try_init()?;
+    } else {
+        tracing_subscriber::fmt().json().finish().try_init()?;
+    }
     let recovery = if mode == "recover-job" {
         let usage = "expected recover-job JOB_UUID CLOSED_EPOCH_UUID PAYLOAD_SHA256 OPERATOR_UUID EVIDENCE_REF";
         let options = VerifiedPending {
@@ -46,7 +61,19 @@ async fn main() -> Result<()> {
         Ok("managed-identity") if !local => Some(env::var("AZURE_CLIENT_ID")?.parse()?),
         _ => bail!("expected VELLUM_DB_AUTH=password or Azure managed-identity"),
     };
-    let db = database::connect(&env::var("DATABASE_URL")?, !local, db_identity).await?;
+    let url = env::var("DATABASE_URL")?;
+    let runtime = check || matches!(mode.as_str(), "api" | "agent" | "worker");
+    if runtime && !local {
+        compatibility::verify_target(&url, &env::var("VELLUM_EXPECTED_DATABASE_HOST")?)?;
+    }
+    let db = database::connect(&url, !local, db_identity).await?;
+    if runtime {
+        let evidence = compatibility::verify(&db, local).await?;
+        if check {
+            println!("{}", serde_json::to_string(&evidence)?);
+            return Ok(());
+        }
+    }
     if mode == "migrate" {
         MIGRATIONS.run(&db).await?;
         return Ok(());
@@ -86,6 +113,7 @@ async fn main() -> Result<()> {
     match mode.as_str() {
         "worker" => tokio::select! {
             () = work(&db, &storage) => {},
+            () = vellum_service::telemetry::sample_worker(&db) => {},
             () = shutdown() => {},
         },
         "api" | "agent" => {

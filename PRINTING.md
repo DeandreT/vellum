@@ -130,6 +130,92 @@ server-side grants without permitting output; `agent init` refuses to create a
 replacement journal while a grant is unresolved. The connected agent does not
 issue new offline grants.
 
+### Prepared offline prints
+
+On Linux, before disconnecting, prepare the exact order through the
+offline service API.
+Save its returned request selection and stage it into the existing enrolled
+agent journal. Use the same connection arguments as `agent run`, including its
+endpoint and local agent ID:
+
+```sh
+vellum agent offline stage --journal site-a.jsonl --routes routes.json \
+  --request prepared-order.json --endpoint https://agent.example.test \
+  --agent-id site-a --token-file /private/agent-token \
+  --cert /private/client-cert.pem --key /private/client-key.pem
+vellum agent offline print --journal site-a.jsonl --routes routes.json \
+  --request prepared-order.json
+vellum agent offline sync --journal site-a.jsonl \
+  --endpoint https://agent.example.test --agent-id site-a \
+  --token-file /private/agent-token --cert /private/client-cert.pem \
+  --key /private/client-key.pem
+```
+
+Offline print requires the same enrollment journal, selected order, and local
+route configuration. The station clock determines admission; keep it accurate
+and managed by the station administrator. Keep the journal under the enrolled
+agent's private control and never run a copied or rolled-back journal. A
+different site or replacement journal cannot take over a staged job.
+
+Use the configured ZPL route for the approved 203 dpi stock. Offline print
+uses the exact staged bytes, not a new thermal profile or asset download.
+For a paired journal use `capture_ledger` instead of `capture_file` for
+diagnostics. Keep the pair together. An older agent without the offline
+events cannot resume a journal after staging. Stop the connected loop before
+staging and run `offline sync` with the same enrollment after reconnect,
+before restarting the loop. The connected loop does not relay offline receipts.
+
+Fresh work outside the approved scope or validity window never reaches the
+route. Repeating an already consumed order returns its journal history without
+another submission. An interrupted handoff remains uncertain. Run `sync` after
+reconnect to deliver the original outcome without fetching or sending printer
+bytes again.
+
+#### Restricted local selection (Linux, opt in)
+
+For a station where operators must not have journal access, use a local
+Unix stream socket with one connection per request. The station administrator
+controls the socket and its parent directory. Grant connect access only to the
+operator group allowed to select **every** order on that socket. Keep the
+journal, routes, agent credentials and original staged selection files private
+to the agent. Give the operator only the socket location and authorized job IDs.
+
+Configure the local socket supervisor to run this fixed command as the
+unprivileged enrolled agent for each accepted connection:
+
+```sh
+/usr/local/bin/vellum agent offline handoff \
+  --journal /var/lib/vellum-agent/journal.jsonl \
+  --routes /etc/vellum-agent/routes.json \
+  --allow /var/lib/vellum-agent/orders/carton-42.json
+```
+
+Repeat `--allow` for each approved selection. For systemd socket activation use
+`Accept=yes`, `SocketMode=0660`, an appropriate `SocketGroup`, and an instance
+service with `StandardInput=socket`, `StandardOutput=socket`, and
+`StandardError=journal`. Bound the connection lifetime and concurrency.
+Keep all arguments, the environment and the executable under administrator
+control. A socket user cannot supply a path, route, command or print data.
+Use this offline profile while the online agent loop is stopped; serialize
+journal access with staging, scheduled work and sync.
+
+The operator requests one job by its prepared UUID:
+
+```sh
+vellum agent offline select --socket /run/vellum/operator.sock --job-id <job-uuid>
+```
+
+The client sends one 16-byte UUID and closes its write side. A single byte
+`0x01` confirms a submitted result, including an exact replay. No other result
+confirms output. If confirmation is lost, check the original job with the
+agent; never create replacement work to recover a reply. The service audit
+records the connected preparer and enrolled agent, not a separate local human.
+
+For unattended work, have the existing scheduler run `agent offline print`
+as the agent with fixed journal, routes and its own staged `--request` file.
+Keep scheduled-only selections off the operator allowlist. Both paths use
+the same expiry, profile, durable submission and `agent offline sync` rules.
+
 ### Check Linux agent rollback
 
 Use two distinct verified test binaries, Python 3, curl and a private scratch

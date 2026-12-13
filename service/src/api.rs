@@ -14,8 +14,9 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    agent,
+    administration, agent,
     auth::{Auth, Principal, Scope},
+    offline,
     production::{self, Batch, JobRoute, SerialRange},
     release,
     storage::{MAX_CONTENT, Storage},
@@ -46,11 +47,13 @@ pub fn router(app: App, surface: Surface, studio: Option<PathBuf>) -> Router {
             .route("/v1/tenants/{tenant}/revisions", post(publish))
             .route("/v1/tenants/{tenant}/jobs", post(submit))
             .route("/v1/tenants/{tenant}/jobs/{job}", get(job_status))
+            .merge(administration::routes())
+            .merge(offline::operator_routes())
             .merge(release::routes())
             .merge(production::routes());
     }
     if matches!(surface, Surface::Local | Surface::Agent) {
-        router = router.merge(agent::routes());
+        router = router.merge(agent::routes()).merge(offline::agent_routes());
     }
     let router = router
         .layer(DefaultBodyLimit::max(MAX_CONTENT))
@@ -171,7 +174,9 @@ pub(crate) async fn human(
     let role = match scope {
         Scope::Publish => "publish",
         Scope::Operate => "operate",
-        Scope::Agent => return Err(ApiError::Forbidden),
+        Scope::Agent | Scope::ManageIdentity | Scope::ExportAudit => {
+            return Err(ApiError::Forbidden);
+        }
     };
     let member: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM memberships WHERE tenant_id = $1 AND subject = $2 AND role = $3)",
@@ -640,10 +645,13 @@ async fn job_status(
                  WHEN j.ready_at IS NOT NULL THEN 'ready'
                  WHEN outbox.failed_at IS NOT NULL THEN 'queue_failed'
                  ELSE 'pending' END AS state
-         FROM jobs j JOIN site_operators o USING (tenant_id, site_id) JOIN outbox ON outbox.job_id = j.id
+          FROM jobs j JOIN site_operators o USING (tenant_id, site_id)
+          LEFT JOIN outbox ON outbox.job_id = j.id
          LEFT JOIN attempts a ON a.job_id = j.id LEFT JOIN receipts r ON r.attempt_id = a.id
          LEFT JOIN historical_reprints h ON h.job_id = j.id
-         WHERE j.id = $1 AND j.tenant_id = $2 AND o.subject = $3",
+          WHERE j.id = $1 AND j.tenant_id = $2 AND o.subject = $3
+            AND (outbox.job_id IS NOT NULL OR EXISTS
+                 (SELECT 1 FROM offline_print_grants g WHERE g.job_id = j.id))",
     )
     .bind(job)
     .bind(tenant)

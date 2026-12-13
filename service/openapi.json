@@ -47,7 +47,7 @@
       "post": {
         "operationId": "submitJob",
         "summary": "Admit one carton or an atomic production batch",
-        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision for 203 dpi ZPL (2 MiB maximum). Uncontrolled tenants send data. Controlled tenants send either lookup_id and publication_proof (operator, route, activation, revision, expiry and render must match) or production with a current publication and matching counter. Reservation, rendering and admission are atomic. Preserve record order: reordering changes the request. Exact normalized replay by the same tenant/operator/key checks current access but precedes new reservation, expiry and publication checks. Keys share a namespace with historical reprints. Admission is not a send grant.",
+        "description": "Requires Jobs.Operate, tenant operate membership, site assignment and a registered printer. Use a 101.6 × 152.4 mm revision for 203 dpi ZPL (2 MiB maximum). Uncontrolled tenants send data. Controlled tenants send either lookup_id and publication_proof (operator, route, activation, revision, expiry and render must match) or production with a current publication and matching counter. Reservation, rendering and admission are atomic. Preserve record order: reordering changes the request. Exact normalized replay by the same tenant/operator/key checks current access but precedes new reservation, expiry and publication checks. Keys share a namespace with historical reprints. Admission is not a send grant. Offline preparation shares this key namespace.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Key"}],
         "requestBody": {
@@ -90,7 +90,7 @@
       "get": {
         "operationId": "jobStatus",
         "summary": "Read job state and payload metadata",
-        "description": "Requires Jobs.Operate, tenant operate membership and assignment to the job site. Inaccessible jobs return 404. This does not return label bytes.",
+        "description": "Requires Jobs.Operate, tenant operate membership and assignment to the job site. Inaccessible jobs return 404. This does not return label bytes. Includes authorized offline reservations without an outbox row; unresolved attempts are held.",
         "security": [{"Human": []}],
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
@@ -333,12 +333,214 @@
         }
       }
     },
+    "/v1/tenants/{tenant}/admin/identities": {
+      "post": {
+        "operationId": "changeIdentity",
+        "summary": "Change one work assignment, agent or certificate",
+        "description": "Requires Administration.Manage and identity_admin. Maximum 4096 bytes. Use Entra object IDs. Self-grants are forbidden. Assign operate before a site; removing operate also removes site grants. revoke_human removes work roles and site access, not privileged or release roles. Disabling an agent removes its pins. Enrollment requires an enabled agent, leaf DER SHA-256 and future expiry. A conflicting binding or missing prerequisite returns 409. Changes commit with audit history. No idempotency key.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IdentityChange"}}}},
+        "responses": {
+          "200": {
+            "description": "False if no state changed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IdentityChanged"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"description": "Identity JSON exceeds 4096 bytes.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/sites/{site}/admin/fleet": {
+      "get": {
+        "operationId": "fleetInventory",
+        "summary": "Inspect a site fleet and outstanding attempts",
+        "description": "Requires Administration.Manage and identity_admin. Pass next as URL-encoded after until null (128 UTF-8 bytes maximum, no NUL). Each page is a fresh snapshot. Includes disabled and unassigned assets, missing receipts including offline reservations, and uncertain outcomes. No principal or certificate details. Recent means sampled contact within five minutes, not readiness. Never infer permission to retry from contact or a reconciliation count.",
+        "security": [{"Human": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Site"},
+          {"name": "after", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 128, "pattern": "^[^\\u0000]*$"}}
+        ],
+        "responses": {
+          "200": {"description": "Site snapshot.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Inventory"}}}},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "422": {"description": "Invalid cursor.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/audit": {
+      "get": {
+        "operationId": "exportTenantAudit",
+        "summary": "Download tenant-level audit metadata",
+        "description": "Requires Audit.Export and audit_tenant. Only tenant events with no site are returned. Use RFC 3339 [from, to), positive and at most 31 days. Read oldest first. Repeat the window with next.recorded_at and next.event_id as after_time and after_event together; cursor time must be inside the window. Stop at null. Each successful export is audited. Protect actor and object references; no label contents, source records, tokens or private keys.",
+        "security": [{"Human": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/from"},
+          {"$ref": "#/components/parameters/to"},
+          {"$ref": "#/components/parameters/after_time"},
+          {"$ref": "#/components/parameters/after_event"}
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON attachment.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TenantAudit"}}},
+            "headers": {"Content-Disposition": {"required": true, "schema": {"const": "attachment; filename=\"vellum-audit.json\""}}}
+          },
+          "400": {
+            "description": "Malformed path, missing, unknown or malformed query fields.",
+            "content": {"text/plain": {"schema": {"type": "string"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {
+            "description": "Invalid window or cursor pair.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}
+          },
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/sites/{site}/audit": {
+      "get": {
+        "operationId": "exportSiteAudit",
+        "summary": "Download site audit metadata",
+        "description": "Requires Audit.Export and an explicit site_auditors assignment for this exact site. Tenant-level access does not suffice. Use RFC 3339 [from, to), positive and at most 31 days. Read oldest first. Repeat the window with next.recorded_at and next.event_id as after_time and after_event together; cursor time must be inside the window. Stop at null. Each successful export is audited. Protect actor and object references; no label contents, source records, tokens or private keys.",
+        "security": [{"Human": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Site"},
+          {"$ref": "#/components/parameters/from"},
+          {"$ref": "#/components/parameters/to"},
+          {"$ref": "#/components/parameters/after_time"},
+          {"$ref": "#/components/parameters/after_event"}
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON attachment.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SiteAudit"}}},
+            "headers": {"Content-Disposition": {"required": true, "schema": {"const": "attachment; filename=\"vellum-audit.json\""}}}
+          },
+          "400": {
+            "description": "Malformed path, missing, unknown or malformed query fields.",
+            "content": {"text/plain": {"schema": {"type": "string"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {
+            "description": "Invalid window or cursor pair.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}
+          },
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/offline/jobs": {
+      "post": {
+        "operationId": "prepareOffline",
+        "summary": "Reserve one offline job without dispatching it",
+        "description": "Jobs.Operate and tenant operate membership, site and printer access, enabled assigned agent, current publication, approved matching stock (203 dpi ZPL) and open epoch. One record, serial and copy, no ordered queue; maximum 1 MiB rendered. Expiry in Unix milliseconds must be in the future and at most one hour away. Same normalized input and tenant/operator/key replay the selection before fresh expiry checks. Changed input conflicts; keys share the job namespace. Preserve selection for checkout. Expiry never releases the serial.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PrepareOffline"}}}},
+        "responses": {
+          "201": {
+            "description": "Reserved, not a send authorization.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Selection"}}}
+          },
+          "200": {
+            "description": "Same selection on replay.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Selection"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {
+            "description": "Conflicting state or stale publication.",
+            "content": {
+              "application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/Conflict"}, {"$ref": "#/components/schemas/StalePublication"}]}}
+            }
+          },
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/agent/offline/{job}/checkout": {
+      "servers": [{"url": "https://agent.example.invalid"}],
+      "post": {
+        "operationId": "checkoutOffline",
+        "summary": "Bind the reservation to one durable agent journal",
+        "description": "Enrolled enabled Jobs.Agent principal and certificate. Persist a non-nil journal UUID and echo the complete selection with matching path job. Wrong selection is forbidden. Rechecks stock, authority, publication and current epoch. Retry only the same journal during [not_before, expires); another journal, closed attempt or mismatched epoch conflicts. Verify decoded ZPL length, SHA-256, route, reservation and validity before use. Protect payload and serials. Never treat replay as another send grant.",
+        "security": [{"Agent": [], "AgentCertificate": []}],
+        "parameters": [{"$ref": "#/components/parameters/Job"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CheckoutRequest"}}}},
+        "responses": {
+          "200": {
+            "description": "Manifest and standard base64 ZPL.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Checkout"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {
+            "description": "Conflicting state or stale publication.",
+            "content": {
+              "application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/Conflict"}, {"$ref": "#/components/schemas/StalePublication"}]}}
+            }
+          },
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/agent/offline/{job}/receipt": {
+      "servers": [{"url": "https://agent.example.invalid"}],
+      "put": {
+        "operationId": "offlineReceipt",
+        "summary": "Reconcile a checked-out offline job",
+        "description": "Original enrolled enabled Jobs.Agent principal and certificate. Missing grant or wrong journal returns 404. Start must be within [not_before, expires), finish at or after start. No open epoch required. Retry identical timestamps and outcome even after expiry; conflicting valid input returns 409. Report uncertain after ambiguous output and do not automatically resend.",
+        "security": [{"Agent": [], "AgentCertificate": []}],
+        "parameters": [{"$ref": "#/components/parameters/Job"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OfflineReceipt"}}}},
+        "responses": {
+          "204": {"description": "Recorded or exact replay."},
+          "400": {"$ref": "#/components/responses/BadInput"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/MediaType"},
+          "422": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
     "/v1/agent/claims": {
       "servers": [{"url": "https://agent.example.invalid"}],
       "post": {
         "operationId": "claimAttempt",
         "summary": "Claim one assigned job; ordered production grants only the current queue position",
-        "description": "No body. Persist a fresh UUID v4 before each new poll. Both a grant and an empty result are durable per tenant/site/agent/key. Retry a lost response with the same key, even across grant epoch changes. A replay is not another send grant. Only new claims require an enabled, current grant epoch and no restore in progress. An abandoned attempt remains held.",
+        "description": "No body. Persist a fresh UUID v4 before each new poll. Both a grant and an empty result are durable per tenant/site/agent/key. Retry a lost response with the same key, even across grant epoch changes. A replay is not another send grant. Only new claims require an enabled, current grant epoch and no restore in progress. An abandoned attempt remains held. Connected work only. New grants recheck certificate enrollment. Authenticated enabled agent claims and ordinary receipts sample contact at most once per minute, even for empty claims.",
         "security": [{"Agent": [], "AgentCertificate": []}],
         "parameters": [{"$ref": "#/components/parameters/Key"}],
         "responses": {
@@ -356,7 +558,7 @@
       "get": {
         "operationId": "unresolvedAttempts",
         "summary": "List this agent's attempts without receipts",
-        "description": "Ordered by claim time then attempt ID. Reconcile with the durable journal. Discovery never authorizes a send.",
+        "description": "Ordered by claim time then attempt ID. Reconcile with the durable journal. Discovery never authorizes a send. Offline attempts appear only after checkout; reconcile them through the offline journal.",
         "security": [{"Agent": [], "AgentCertificate": []}],
         "responses": {
           "200": {"description": "Possibly empty.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Claim"}}}}},
@@ -371,7 +573,7 @@
       "get": {
         "operationId": "attemptPayload",
         "summary": "Read the enrolled agent's unresolved ZPL payload",
-        "description": "Verify the byte length, SHA-256 and printer route against the claim. Persist sending intent before output. Fetching bytes does not grant another send.",
+        "description": "Verify the byte length, SHA-256 and printer route against the claim. Persist sending intent before output. Fetching bytes does not grant another send. Offline attempts are excluded (404).",
         "security": [{"Agent": [], "AgentCertificate": []}],
         "parameters": [{"$ref": "#/components/parameters/Attempt"}],
         "responses": {
@@ -390,7 +592,7 @@
       "put": {
         "operationId": "recordReceipt",
         "summary": "Commit one terminal outcome for an owned attempt",
-        "description": "Persist the result locally first. Retry the same outcome after lost acknowledgement. If interrupted after sending intent without a durable result, report uncertain and hold for reconciliation; never automatically send again.",
+        "description": "Persist the result locally first. Retry the same outcome after lost acknowledgement. If interrupted after sending intent without a durable result, report uncertain and hold for reconciliation; never automatically send again. Offline attempts are excluded (404); use the offline receipt with the journal and times.",
         "security": [{"Agent": [], "AgentCertificate": []}],
         "parameters": [{"$ref": "#/components/parameters/Attempt"}],
         "requestBody": {
@@ -422,6 +624,11 @@
       "NoStore": {"required": true, "schema": {"type": "string", "const": "no-store"}}
     },
     "parameters": {
+      "Site": {"name": "site", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+      "from": {"name": "from", "in": "query", "required": true, "schema": {"type": "string", "format": "date-time"}},
+      "to": {"name": "to", "in": "query", "required": true, "schema": {"type": "string", "format": "date-time"}},
+      "after_time": {"name": "after_time", "in": "query", "required": false, "schema": {"type": "string", "format": "date-time"}},
+      "after_event": {"name": "after_event", "in": "query", "required": false, "schema": {"$ref": "#/components/schemas/Id"}},
       "Job": {"name": "job", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Label": {"name": "label", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
       "Tenant": {"name": "tenant", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
@@ -455,6 +662,319 @@
       "Unavailable": {"description": "Dependency or admission temporarily unavailable. Preserve replay identity.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unavailable"}}}}
     },
     "schemas": {
+      "IdentityChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "subject", "role", "assigned"],
+            "properties": {
+              "operation": {"const": "role"},
+              "subject": {"$ref": "#/components/schemas/Id"},
+              "role": {"enum": ["publish", "operate"]},
+              "assigned": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "subject", "site", "assigned"],
+            "properties": {
+              "operation": {"const": "operator_site"},
+              "subject": {"$ref": "#/components/schemas/Id"},
+              "site": {"$ref": "#/components/schemas/Id"},
+              "assigned": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "subject"],
+            "properties": {"operation": {"const": "revoke_human"}, "subject": {"$ref": "#/components/schemas/Id"}}
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "agent", "site", "enabled"],
+            "properties": {
+              "operation": {"const": "agent"},
+              "agent": {"$ref": "#/components/schemas/Id"},
+              "site": {"$ref": "#/components/schemas/Id"},
+              "enabled": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "agent", "site", "printer", "assigned"],
+            "properties": {
+              "operation": {"const": "agent_printer"},
+              "agent": {"$ref": "#/components/schemas/Id"},
+              "site": {"$ref": "#/components/schemas/Id"},
+              "printer": {"$ref": "#/components/schemas/Printer"},
+              "assigned": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "agent", "site", "principal", "certificate_sha256", "not_after"],
+            "properties": {
+              "operation": {"const": "enroll_certificate"},
+              "agent": {"$ref": "#/components/schemas/Id"},
+              "site": {"$ref": "#/components/schemas/Id"},
+              "principal": {"$ref": "#/components/schemas/Id"},
+              "certificate_sha256": {"$ref": "#/components/schemas/Digest"},
+              "not_after": {"type": "string", "format": "date-time"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "agent", "site", "certificate_sha256"],
+            "properties": {
+              "operation": {"const": "revoke_certificate"},
+              "agent": {"$ref": "#/components/schemas/Id"},
+              "site": {"$ref": "#/components/schemas/Id"},
+              "certificate_sha256": {"$ref": "#/components/schemas/Digest"}
+            }
+          }
+        ]
+      },
+      "IdentityChanged": {"type": "object", "additionalProperties": false, "required": ["changed"], "properties": {"changed": {"type": "boolean"}}},
+      "FleetItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "agent_id", "enabled", "enrollment_available", "last_contact", "contact", "needs_reconciliation"],
+            "properties": {
+              "kind": {"const": "agent"},
+              "agent_id": {"$ref": "#/components/schemas/Id"},
+              "enabled": {"type": "boolean"},
+              "enrollment_available": {"type": "boolean"},
+              "last_contact": {"oneOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]},
+              "contact": {"enum": ["never", "recent", "stale"]},
+              "needs_reconciliation": {"type": "integer", "minimum": 0}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "printer_id"],
+            "properties": {"kind": {"const": "printer"}, "printer_id": {"$ref": "#/components/schemas/Printer"}}
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "agent_id", "printer_id"],
+            "properties": {
+              "kind": {"const": "assignment"},
+              "agent_id": {"$ref": "#/components/schemas/Id"},
+              "printer_id": {"$ref": "#/components/schemas/Printer"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "attempt_id", "agent_id", "printer_id", "claimed_at", "offline", "state"],
+            "properties": {
+              "kind": {"const": "attempt"},
+              "attempt_id": {"$ref": "#/components/schemas/Id"},
+              "agent_id": {"$ref": "#/components/schemas/Id"},
+              "printer_id": {"$ref": "#/components/schemas/Printer"},
+              "claimed_at": {"type": "string", "format": "date-time"},
+              "offline": {"type": "boolean"},
+              "state": {"enum": ["awaiting_receipt", "uncertain"]}
+            }
+          }
+        ]
+      },
+      "Inventory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tenant_id", "site_id", "as_of", "items", "next"],
+        "properties": {
+          "tenant_id": {"$ref": "#/components/schemas/Id"},
+          "site_id": {"$ref": "#/components/schemas/Id"},
+          "as_of": {"type": "string", "format": "date-time"},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/FleetItem"}, "maxItems": 200},
+          "next": {"oneOf": [{"type": "string"}, {"type": "null"}]}
+        }
+      },
+      "AuditWindow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to", "after_time", "after_event"],
+        "properties": {
+          "from": {"type": "string", "format": "date-time"},
+          "to": {"type": "string", "format": "date-time"},
+          "after_time": {"oneOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]},
+          "after_event": {"oneOf": [{"$ref": "#/components/schemas/Id"}, {"type": "null"}]}
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "subject", "action", "object_id", "recorded_at", "details"],
+        "properties": {
+          "event_id": {"$ref": "#/components/schemas/Id"},
+          "subject": {"$ref": "#/components/schemas/Id"},
+          "action": {"type": "string"},
+          "object_id": {"$ref": "#/components/schemas/Id"},
+          "recorded_at": {"type": "string", "format": "date-time"},
+          "details": {"type": ["object", "null"], "description": "Action-specific audit metadata."}
+        }
+      },
+      "AuditCursor": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["recorded_at", "event_id"],
+        "properties": {"recorded_at": {"type": "string", "format": "date-time"}, "event_id": {"$ref": "#/components/schemas/Id"}}
+      },
+      "TenantAudit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tenant", "site", "window", "events", "next"],
+        "properties": {
+          "tenant": {"$ref": "#/components/schemas/Id"},
+          "site": {"type": "null"},
+          "window": {"$ref": "#/components/schemas/AuditWindow"},
+          "events": {"type": "array", "items": {"$ref": "#/components/schemas/AuditEvent"}, "maxItems": 1000},
+          "next": {"oneOf": [{"$ref": "#/components/schemas/AuditCursor"}, {"type": "null"}]}
+        }
+      },
+      "SiteAudit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tenant", "site", "window", "events", "next"],
+        "properties": {
+          "tenant": {"$ref": "#/components/schemas/Id"},
+          "site": {"$ref": "#/components/schemas/Id"},
+          "window": {"$ref": "#/components/schemas/AuditWindow"},
+          "events": {"type": "array", "items": {"$ref": "#/components/schemas/AuditEvent"}, "maxItems": 1000},
+          "next": {"oneOf": [{"$ref": "#/components/schemas/AuditCursor"}, {"type": "null"}]}
+        }
+      },
+      "StockId": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$"},
+      "OfflineBatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["counter_id", "publication", "records"],
+        "properties": {
+          "counter_id": {"$ref": "#/components/schemas/Id"},
+          "publication": {"$ref": "#/components/schemas/PublicationProof"},
+          "records": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {"$ref": "#/components/schemas/ProductionRecord", "properties": {"serial_count": {"const": 1}}}
+          },
+          "copies_per_serial": {"const": 1, "default": 1},
+          "queue_sequence": {"type": "null"}
+        }
+      },
+      "PrepareOffline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site_id", "agent_id", "printer_id", "stock_id", "revision_id", "expires_unix_ms", "production"],
+        "properties": {
+          "site_id": {"$ref": "#/components/schemas/Id"},
+          "agent_id": {"$ref": "#/components/schemas/Id"},
+          "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "stock_id": {"$ref": "#/components/schemas/StockId"},
+          "revision_id": {"$ref": "#/components/schemas/Id"},
+          "expires_unix_ms": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "production": {"$ref": "#/components/schemas/OfflineBatch"}
+        }
+      },
+      "PrintScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tenant_id", "site_id", "agent_id", "requested_by", "revision_id", "revision_sha256", "printer_id", "stock_id"],
+        "properties": {
+          "tenant_id": {"$ref": "#/components/schemas/Id"},
+          "site_id": {"$ref": "#/components/schemas/Id"},
+          "agent_id": {"$ref": "#/components/schemas/Id"},
+          "requested_by": {"$ref": "#/components/schemas/Id"},
+          "revision_id": {"$ref": "#/components/schemas/Id"},
+          "revision_sha256": {"$ref": "#/components/schemas/Digest"},
+          "printer_id": {"$ref": "#/components/schemas/Printer"},
+          "stock_id": {"$ref": "#/components/schemas/StockId"}
+        }
+      },
+      "Selection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["job_id", "request_key", "scope"],
+        "properties": {
+          "job_id": {"$ref": "#/components/schemas/Id"},
+          "request_key": {"$ref": "#/components/schemas/Id"},
+          "scope": {"$ref": "#/components/schemas/PrintScope"}
+        }
+      },
+      "JournalId": {"$ref": "#/components/schemas/Id", "not": {"const": "00000000-0000-0000-0000-000000000000"}},
+      "CheckoutRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["journal_id", "selection"],
+        "properties": {"journal_id": {"$ref": "#/components/schemas/JournalId"}, "selection": {"$ref": "#/components/schemas/Selection"}}
+      },
+      "OfflineManifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "journal_id",
+          "attempt_id",
+          "selection",
+          "not_before_unix_ms",
+          "expires_unix_ms",
+          "content_format",
+          "content_sha256",
+          "content_length",
+          "reservation_job_id",
+          "serial_values"
+        ],
+        "properties": {
+          "journal_id": {"$ref": "#/components/schemas/JournalId"},
+          "attempt_id": {"$ref": "#/components/schemas/Id"},
+          "selection": {"$ref": "#/components/schemas/Selection"},
+          "not_before_unix_ms": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "expires_unix_ms": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "content_format": {"const": "zpl"},
+          "content_sha256": {"$ref": "#/components/schemas/Digest"},
+          "content_length": {"type": "integer", "minimum": 1, "maximum": 1048576},
+          "reservation_job_id": {"$ref": "#/components/schemas/Id"},
+          "serial_values": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/components/schemas/Instance/properties/serial"}}
+        }
+      },
+      "Checkout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["manifest", "payload"],
+        "properties": {
+          "manifest": {"$ref": "#/components/schemas/OfflineManifest"},
+          "payload": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "application/octet-stream",
+            "minLength": 4,
+            "maxLength": 1398104,
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+          }
+        }
+      },
+      "OfflineReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["journal_id", "started_unix_ms", "finished_unix_ms", "outcome"],
+        "properties": {
+          "journal_id": {"$ref": "#/components/schemas/JournalId"},
+          "started_unix_ms": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "finished_unix_ms": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "outcome": {"enum": ["captured", "accepted", "uncertain"]}
+        }
+      },
       "OperatorContext": {
         "type": "object", "additionalProperties": false, "required": ["operator_id"],
         "properties": {"operator_id": {"$ref": "#/components/schemas/Id"}}

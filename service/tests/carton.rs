@@ -1,7 +1,7 @@
 use std::{
     env,
     io::Write,
-    net::TcpListener,
+    net::{SocketAddr, TcpListener},
     process::{Child, Command},
     sync::{
         Arc,
@@ -20,15 +20,19 @@ use azure_storage_blob::models::BlobClientDownloadOptions;
 use ir::{RevisionPackage, Sha256Digest, Template};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 use vellum_service::{
     MIGRATIONS, database,
     storage::{Storage, init_http_tls},
+    telemetry::{QueueSample, queue_sample},
     worker,
 };
 
 #[path = "carton/faults.rs"]
 mod faults;
+#[path = "carton/offline.rs"]
+mod offline;
 #[path = "carton/production.rs"]
 mod production;
 #[path = "carton/release.rs"]
@@ -78,16 +82,38 @@ async fn ready<T>(mut f: impl AsyncFnMut() -> Option<T>) -> T {
 
 impl Service {
     async fn start(identities: &Value, database_url: &str, epoch: Option<&str>) -> Self {
+        Self::start_logged(identities, database_url, epoch, None).await
+    }
+
+    async fn start_logged(
+        identities: &Value,
+        database_url: &str,
+        epoch: Option<&str>,
+        log: Option<&tempfile::NamedTempFile>,
+    ) -> Self {
         let address = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
+        Self::start_at(identities, database_url, epoch, address, log).await
+    }
+
+    async fn start_at(
+        identities: &Value,
+        database_url: &str,
+        epoch: Option<&str>,
+        address: SocketAddr,
+        log: Option<&tempfile::NamedTempFile>,
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_vellum-service"));
         command
             .arg("api")
             .env("DATABASE_URL", database_url)
             .env("VELLUM_LISTEN", address.to_string())
             .env("VELLUM_LOCAL_IDENTITIES", identities.to_string());
+        if let Some(log) = log {
+            command.stdout(log.reopen().unwrap());
+        }
         match epoch {
             Some(value) => command.env("VELLUM_CLAIM_EPOCH", value),
             None => command.env_remove("VELLUM_CLAIM_EPOCH"),
@@ -139,6 +165,14 @@ impl Service {
         self.request(Method::POST, "/v1/agent/claims", token, Some(key), None)
             .await
     }
+}
+
+fn events(log: &tempfile::NamedTempFile, event: &str) -> Vec<Value> {
+    serde_json::Deserializer::from_reader(log.reopen().unwrap())
+        .into_iter::<Value>()
+        .map(|line| line.unwrap()["fields"].clone())
+        .filter(|fields| fields["event"] == event)
+        .collect()
 }
 
 async fn checked(response: Response, expected: StatusCode) -> Response {
@@ -311,6 +345,46 @@ async fn set_printer_assignment(db: &sqlx::PgPool, enabled: bool) {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL and Floci Azure fixtures"]
 async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
+    let handoff = env::var_os("VELLUM_HANDOFF_AGENT_BIN");
+    #[cfg(not(target_os = "linux"))]
+    assert!(handoff.is_none(), "handoff requires Linux");
+    if let Some(binary) = &handoff {
+        assert!(
+            std::path::Path::new(binary).is_file(),
+            "missing handoff CLI"
+        );
+        for other in [
+            "VELLUM_OFFLINE_AGENT_BIN",
+            "VELLUM_ROUTE_FIXTURE",
+            "VELLUM_PRODUCTION_FIXTURE",
+            "VELLUM_COUNTER_HANDOFF_BIN",
+            "VELLUM_BATCH_INTAKE_BIN",
+            "VELLUM_FIXTURE_HOOK",
+            "VELLUM_RELEASE_FIXTURE_HOOK",
+            "VELLUM_TEST_ADMIN_DATABASE_URL",
+        ] {
+            assert!(
+                env::var_os(other).is_none(),
+                "handoff conflicts with {other}"
+            );
+        }
+    }
+    let production_enabled = env::var_os("VELLUM_PRODUCTION_FIXTURE").is_some();
+    if production_enabled && env::var_os("VELLUM_OFFLINE_AGENT_BIN").is_some() {
+        #[cfg(not(target_os = "linux"))]
+        panic!("the joined offline fixture requires Linux");
+        for binary in ["VELLUM_COUNTER_HANDOFF_BIN", "VELLUM_BATCH_INTAKE_BIN"] {
+            assert!(std::path::Path::new(&env::var_os(binary).expect(binary)).is_file());
+        }
+        for excluded in [
+            "VELLUM_FIXTURE_HOOK",
+            "VELLUM_RELEASE_FIXTURE_HOOK",
+            "VELLUM_ROUTE_FIXTURE",
+            "VELLUM_HANDOFF_AGENT_BIN",
+        ] {
+            assert!(env::var_os(excluded).is_none(), "unexpected {excluded}");
+        }
+    }
     init_http_tls();
     let database_url = env::var("DATABASE_URL").unwrap();
     let db = ready(async || database::connect(&database_url, false, None).await.ok()).await;
@@ -342,6 +416,14 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     let worker_db = database::connect(worker_url.as_str(), false, None)
         .await
         .unwrap();
+    assert_eq!(
+        queue_sample(&worker_db).await.unwrap(),
+        QueueSample {
+            logical_queue_depth: 0,
+            oldest_uncompleted_age_seconds: None,
+            oldest_pending_outbox_age_seconds: None,
+        }
+    );
     assert!(
         sqlx::query("SELECT * FROM revisions")
             .execute(&worker_db)
@@ -363,12 +445,44 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
             .await
             .is_err()
     );
-    assert!(
-        sqlx::query("DELETE FROM agent_printers")
-            .execute(&api_db)
-            .await
-            .is_err()
-    );
+    let capture_assignments = async || {
+        sqlx::query_as::<_, (Uuid, bool)>(
+            "SELECT p.agent_id, a.enabled FROM agent_printers p JOIN agents a
+             ON (a.tenant_id, a.site_id, a.id) = (p.tenant_id, p.site_id, p.agent_id)
+             WHERE p.tenant_id=$1 AND p.site_id=$2 AND p.printer_id='carton-capture'
+             ORDER BY p.agent_id",
+        )
+        .bind(TENANT.parse::<Uuid>().unwrap())
+        .bind(SITE.parse::<Uuid>().unwrap())
+        .fetch_all(&api_db)
+        .await
+        .unwrap()
+    };
+    let expected_assignments = [
+        (
+            "40000000-0000-4000-8000-000000000001"
+                .parse::<Uuid>()
+                .unwrap(),
+            true,
+        ),
+        (
+            "40000000-0000-4000-8000-000000000003"
+                .parse::<Uuid>()
+                .unwrap(),
+            true,
+        ),
+    ];
+    assert_eq!(capture_assignments().await, expected_assignments);
+    // The local fixture login inherits both roles. Only the API administers routes.
+    let delete_privileges: (bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('vellum_api', 'public.agent_printers', 'DELETE'),
+                has_table_privilege('vellum_agent', 'public.agent_printers', 'DELETE')",
+    )
+    .fetch_one(&api_db)
+    .await
+    .unwrap();
+    assert_eq!(delete_privileges, (true, false));
+    assert_eq!(capture_assignments().await, expected_assignments);
     let storage = Storage::new(
         &env::var("VELLUM_BLOB_URL").unwrap(),
         &env::var("VELLUM_QUEUE_URL").unwrap(),
@@ -405,7 +519,25 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         (digest(other_agent)): {"kind":"agent","tenant":OTHER_TENANT,"site":OTHER_SITE,"id":"40000000-0000-4000-8000-000000000002"},
         (digest(peer)): {"kind":"agent","tenant":TENANT,"site":SITE,"id":"40000000-0000-4000-8000-000000000003"}
     });
-    let app = Service::start(&identities, api_url.as_str(), Some(EPOCH)).await;
+    let initial_log = tempfile::NamedTempFile::new().unwrap();
+    let app = Service::start_logged(
+        &identities,
+        api_url.as_str(),
+        Some(EPOCH),
+        Some(&initial_log),
+    )
+    .await;
+    checked(
+        app.claim(Uuid::new_v4(), Uuid::new_v4()).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    checked(
+        app.request(Method::GET, "/v1/agent/attempts", peer, None, None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
     checked(
         app.claim(agent, Uuid::new_v4()).await,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -532,6 +664,14 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     let empty_key = Uuid::new_v4();
     checked(app.claim(agent, empty_key).await, StatusCode::NO_CONTENT).await;
     drop(app);
+    assert_eq!(
+        events(&initial_log, "agent_heartbeat"),
+        [json!({"event":"agent_heartbeat","agent_id":"40000000-0000-4000-8000-000000000001"})]
+    );
+    let pending = queue_sample(&worker_db).await.unwrap();
+    assert_eq!(pending.logical_queue_depth, 1);
+    assert!(pending.oldest_uncompleted_age_seconds.is_some());
+    assert!(pending.oldest_pending_outbox_age_seconds.is_some());
 
     // Dispatch was not needed at submission. The restarted worker sends one ID.
     assert!(worker::dispatch(&worker_db, &storage).await.unwrap());
@@ -556,9 +696,37 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
             .await
             .is_err()
     );
-    worker::consume(&worker_db, &storage, delivery)
-        .await
-        .unwrap();
+    let worker_log = tempfile::NamedTempFile::new().unwrap();
+    let logger = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .json()
+            .with_writer(worker_log.reopen().unwrap())
+            .finish(),
+    );
+    async {
+        worker::consume(&worker_db, &storage, delivery)
+            .await
+            .unwrap();
+        storage.enqueue(job_id).await.unwrap();
+        let duplicate = worker::receive(&storage, 30).await.unwrap().pop().unwrap();
+        worker::consume(&worker_db, &storage, duplicate)
+            .await
+            .unwrap();
+    }
+    .with_subscriber(logger)
+    .await;
+    let measurements = events(&worker_log, "ready_latency");
+    assert_eq!(measurements.len(), 1);
+    assert!(measurements[0]["ready_latency_seconds"].as_f64().unwrap() >= 0.0);
+    assert_eq!(measurements[0].as_object().unwrap().len(), 2);
+    assert_eq!(
+        queue_sample(&worker_db)
+            .await
+            .unwrap()
+            .oldest_pending_outbox_age_seconds,
+        None
+    );
+    println!("telemetry_case=worker_readiness deliveries=2 events=1");
 
     let app = Service::start(&identities, api_url.as_str(), Some(EPOCH)).await;
     checked(app.claim(agent, empty_key).await, StatusCode::NO_CONTENT).await;
@@ -578,7 +746,9 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         })
     );
     drop(app);
-    let app = Service::start(&identities, api_url.as_str(), None).await;
+    let committed_log = tempfile::NamedTempFile::new().unwrap();
+    let app =
+        Service::start_logged(&identities, api_url.as_str(), None, Some(&committed_log)).await;
     checked(
         app.claim(agent, Uuid::new_v4()).await,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -645,6 +815,10 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     )
     .await;
     drop(app);
+    assert_eq!(
+        events(&committed_log, "receipt_committed"),
+        [json!({"event":"receipt_committed","outcome":"captured"})]
+    );
     let old = Service::start(&identities, api_url.as_str(), Some(EPOCH)).await;
     grants(&db, EPOCH, NEXT_EPOCH, true).await;
     checked(
@@ -653,7 +827,14 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     )
     .await;
     drop(old);
-    let app = Service::start(&identities, api_url.as_str(), Some(NEXT_EPOCH)).await;
+    let replay_log = tempfile::NamedTempFile::new().unwrap();
+    let app = Service::start_logged(
+        &identities,
+        api_url.as_str(),
+        Some(NEXT_EPOCH),
+        Some(&replay_log),
+    )
+    .await;
     checked(
         app.request(
             Method::PUT,
@@ -678,6 +859,8 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         StatusCode::CONFLICT,
     )
     .await;
+    assert!(events(&replay_log, "receipt_committed").is_empty());
+    println!("telemetry_case=receipt_replay first_commit_events=1 replay_and_conflict_events=0");
     checked(
         app.request(Method::GET, &payload, agent, None, None).await,
         StatusCode::CONFLICT,
@@ -854,6 +1037,33 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
     .await;
     set_printer_assignment(&db, true).await;
 
+    // Dedicated run: the restore scenario below adds other work for this peer.
+    #[cfg(target_os = "linux")]
+    if env::var_os("VELLUM_ROUTE_FIXTURE").is_some() {
+        for phase in [
+            "VELLUM_PRODUCTION_FIXTURE",
+            "VELLUM_OFFLINE_AGENT_BIN",
+            "VELLUM_FIXTURE_HOOK",
+        ] {
+            assert!(
+                env::var_os(phase).is_none(),
+                "route fixture requires its own run"
+            );
+        }
+        assert_eq!(capture_assignments().await, expected_assignments);
+        offline::routing::verify(
+            &app,
+            &db,
+            &worker_db,
+            &storage,
+            &authors,
+            operator,
+            [agent, peer, other_agent],
+        )
+        .await;
+        return;
+    }
+
     restore::verify(
         app,
         restore::Fixture {
@@ -933,17 +1143,45 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
                 .success()
         );
     }
-    if env::var_os("VELLUM_PRODUCTION_FIXTURE").is_some() {
-        production::verify(&production::Fixture {
+    drop(app);
+    let batch = if production_enabled {
+        Some(
+            production::verify(&production::Fixture {
+                db: &db,
+                worker_db: &worker_db,
+                storage: &storage,
+                api_url: api_url.as_str(),
+                identities: &identities,
+                operator,
+                agent,
+                other_operator,
+            })
+            .await,
+        )
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = batch;
+    #[cfg(target_os = "linux")]
+    if let Some(binary) = handoff
+        .as_ref()
+        .or(env::var_os("VELLUM_OFFLINE_AGENT_BIN").as_ref())
+    {
+        offline::verify(&offline::Fixture {
+            handoff: handoff.is_some(),
+            binary: std::path::Path::new(binary),
             db: &db,
-            worker_db: &worker_db,
-            storage: &storage,
             api_url: api_url.as_str(),
             identities: &identities,
-            operator,
-            agent,
-            other_operator,
+            actors: &authors,
+            operator: other_operator,
+            agent: other_agent,
+            other_site: agent,
         })
         .await;
+        if let Some(batch) = batch {
+            batch.reconcile(&db).await;
+        }
     }
 }

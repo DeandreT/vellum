@@ -9,6 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+use super::agent::offline::PreparedPrint;
 use super::{
     Destination, Disposition, Entry, Evidence, Outcome, Payload, Reconciliation,
     ledger::{HEADER_LEN, Pair, TAG_LEN, check_payload_size},
@@ -18,6 +20,13 @@ use crate::Result;
 
 const JOURNAL_VERSION: u8 = 1;
 const PREPARED_JOURNAL_VERSION: u8 = 2;
+
+pub(super) fn unix_ms() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -40,6 +49,14 @@ pub(super) enum Event {
     },
     EmptyClaim {
         key: Uuid,
+    },
+    #[cfg(target_os = "linux")]
+    OfflineJournal {
+        id: Uuid,
+    },
+    #[cfg(target_os = "linux")]
+    OfflinePrepared {
+        print: Box<PreparedPrint>,
     },
     Started {
         job_id: String,
@@ -81,6 +98,12 @@ pub(super) struct Journal {
     pub claim_key: Option<Uuid>,
     pub active_job: Option<String>,
     pub entries: BTreeMap<String, Entry>,
+    #[cfg(target_os = "linux")]
+    pub offline_journal: Option<Uuid>,
+    #[cfg(target_os = "linux")]
+    pub offline_prepared: BTreeMap<String, PreparedPrint>,
+    #[cfg(target_os = "linux")]
+    pub offline_acknowledged: std::collections::BTreeSet<String>,
 }
 
 #[cfg(test)]
@@ -248,6 +271,12 @@ impl Journal {
             claim_key: None,
             active_job: None,
             entries: BTreeMap::new(),
+            #[cfg(target_os = "linux")]
+            offline_journal: None,
+            #[cfg(target_os = "linux")]
+            offline_prepared: BTreeMap::new(),
+            #[cfg(target_os = "linux")]
+            offline_acknowledged: Default::default(),
         })
     }
 
@@ -263,11 +292,10 @@ impl Journal {
     }
 
     pub fn append(&mut self, event: Event) -> Result<()> {
-        let unix_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_millis()
-            .try_into()?;
-        let record = Record { unix_ms, event };
+        let record = Record {
+            unix_ms: unix_ms()?,
+            event,
+        };
         let mut bytes = serde_json::to_vec(&record)?;
         bytes.push(b'\n');
         self.apply(record)?;
@@ -289,6 +317,17 @@ impl Journal {
     }
 
     pub fn preflight_handoff(&mut self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self
+            .prepared_job
+            .as_ref()
+            .is_some_and(|id| self.offline_prepared.contains_key(id))
+        {
+            return Err(io::Error::other(
+                "recover the interrupted offline job before another handoff",
+            )
+            .into());
+        }
         if let Some(pair) = &self.prepared
             && self.ledger_writer.is_none()
         {
@@ -396,26 +435,47 @@ impl Journal {
             {
                 self.claim_key = None;
             }
+            #[cfg(target_os = "linux")]
+            Event::OfflineJournal { id }
+                if matches!(self.scope, Some(Scope::Agent { .. }))
+                    && self.offline_journal.is_none() =>
+            {
+                self.offline_journal = Some(id);
+            }
+            #[cfg(target_os = "linux")]
+            Event::OfflinePrepared { print }
+                if matches!(self.scope, Some(Scope::Agent { .. }))
+                    && self.offline_journal == Some(print.manifest().journal_id) =>
+            {
+                let job_id = print.job_id().to_string();
+                if self.entries.contains_key(&job_id) || self.offline_prepared.contains_key(&job_id)
+                {
+                    return Err(invalid().into());
+                }
+                self.offline_prepared.insert(job_id, *print);
+            }
             Event::Started {
                 job_id,
                 route,
                 destination,
                 payload,
                 attempt_id,
-            } if self.prepared_job.is_none()
-                && !self.entries.contains_key(&job_id)
-                && (match self.scope {
-                    Some(Scope::Local) => attempt_id.is_none(),
-                    Some(Scope::Agent { .. }) => {
-                        attempt_id.is_some()
-                            && self.claim_key.is_some()
-                            && self.active_job.is_none()
+            } if self.prepared_job.is_none() && !self.entries.contains_key(&job_id) => {
+                match self.scope {
+                    Some(Scope::Local) if attempt_id.is_none() => {}
+                    #[cfg(target_os = "linux")]
+                    Some(Scope::Agent { .. }) if self.offline_prepared.contains_key(&job_id) => {
+                        self.offline_prepared[&job_id]
+                            .check_start(unix_ms, &route, &payload, attempt_id)?;
                     }
-                    None => false,
-                }) =>
-            {
-                if attempt_id.is_some() {
-                    self.active_job = Some(job_id.clone());
+                    Some(Scope::Agent { .. })
+                        if attempt_id.is_some()
+                            && self.claim_key.is_some()
+                            && self.active_job.is_none() =>
+                    {
+                        self.active_job = Some(job_id.clone());
+                    }
+                    _ => return Err(invalid().into()),
                 }
                 if self.prepared.is_some() {
                     self.prepared_job = Some(job_id.clone());
@@ -487,6 +547,14 @@ impl Journal {
                 }
                 self.claim_key = None;
                 self.active_job = None;
+            }
+            #[cfg(target_os = "linux")]
+            Event::Acknowledged { job_id } if self.offline_prepared.contains_key(&job_id) => {
+                if self.entry(&job_id)?.outcome.is_none()
+                    || !self.offline_acknowledged.insert(job_id)
+                {
+                    return Err(invalid().into());
+                }
             }
             Event::Reconciled {
                 job_id,

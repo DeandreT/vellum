@@ -320,6 +320,8 @@ impl Lookup {
         self.max_copies > 0 && self.printer_ids.iter().any(|printer| !printer.is_empty())
     }
 
+    pub(super) const COPY_ERROR: &'static str = "This controlled print route allows one label.";
+
     pub fn prepare(
         &self,
         station: Station,
@@ -332,7 +334,7 @@ impl Lookup {
             return Err("Wait until the published label preview is visible before submitting.");
         }
         if self.max_copies == 0 || quantity.trim().parse::<u32>() != Ok(1) {
-            return Err("This controlled print route allows one label.");
+            return Err(Self::COPY_ERROR);
         }
         if printer.is_empty() || !self.printer_ids.iter().any(|allowed| allowed == printer) {
             return Err("Choose a printer assigned to this order.");

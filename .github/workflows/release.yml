@@ -17,9 +17,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A deletion push can resolve to the default branch. Check the event, not the ref.
   build:
     name: Build and test Linux and web release archives
-    if: github.repository == 'DeandreT/vellum' && github.event.repository.private == false
+    if: github.event.deleted != true && github.repository == 'DeandreT/vellum' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -81,7 +82,7 @@ jobs:
 
   windows:
     name: Build and test the Windows x64 release ZIP
-    if: github.repository == 'DeandreT/vellum' && github.event.repository.private == false
+    if: github.event.deleted != true && github.repository == 'DeandreT/vellum' && github.event.repository.private == false
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
@@ -104,6 +105,7 @@ jobs:
 
   sign:
     name: Attest, sign and verify release assets
+    if: github.event.deleted != true
     needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -169,7 +171,7 @@ jobs:
 
   publish:
     name: Publish verified release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event.deleted != true && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, sign]
     outputs:
       decision: ${{ steps.release.outputs.decision }}
@@ -221,7 +223,7 @@ jobs:
   consume:
     name: Independently verify public GA downloads against qualified bytes
     needs: publish
-    if: github.ref == 'refs/tags/v2.0.0'
+    if: github.event.deleted != true && github.ref == 'refs/tags/v2.0.0'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

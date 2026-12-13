@@ -388,6 +388,7 @@ impl Journal {
         if self.entry(job_id)?.outcome.is_none() {
             self.finish(job_id, Outcome::Uncertain {
                     detail: "previous process stopped after recording a possible handoff; inspect the destination".into(),
+                    spool_id: None,
             })?;
         }
         Ok(())

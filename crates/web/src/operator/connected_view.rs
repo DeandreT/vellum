@@ -285,7 +285,16 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                             <span>"Copies"</span>
                             <input aria-label="Label copies" type="number" min="1" max="1" step="1" on:keydown=quantity_key prop:value=move || copies.get()
                                 disabled=move || locked() || lookup.with(Option::is_none)
-                                on:input=move |event| copies.set(event_target_value(&event))/>
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    if value.trim().parse::<u32>() == Ok(1)
+                                        && lookup.with_untracked(|order| order.as_ref().is_some_and(|o| o.max_copies > 0))
+                                        && issue.with_untracked(|msg| msg.as_deref() == Some(Lookup::COPY_ERROR))
+                                    {
+                                        issue.set(None);
+                                    }
+                                    copies.set(value);
+                                }/>
                         </label>
                     </div>
                     <p class="station-review-note">{move || {

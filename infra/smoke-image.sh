@@ -70,6 +70,18 @@ if "${runtime[@]}" run --rm --network none -e VELLUM_MODE=azure \
 fi
 grep -q 'does not match the approved Vellum database endpoint' "$temp/reject"
 curl -fsS --max-time 5 "$base/" -o "$temp/index.html"
+[[ $(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$base/v1/browser-identity") == 404 ]]
+for asset in browser.mjs session.mjs redirect.html vendor/msal-browser/index.mjs \
+  vendor/msal-browser/redirect_bridge/index.mjs vendor/msal-common/index-browser.mjs \
+  vendor/msal-browser/LICENSE vendor/msal-common/LICENSE; do
+  curl -fsS --max-time 5 -D "$temp/headers" "$base/enterprise-auth/$asset" -o "$temp/asset"
+  test -s "$temp/asset"
+  case "$asset" in
+    *.mjs) grep -Eqi '^content-type: (text|application)/javascript' "$temp/headers" ;;
+    *.html) grep -qi '^content-type: text/html' "$temp/headers" ;;
+  esac
+done
+curl -fsS --max-time 5 "$base/THIRD-PARTY-NOTICES/msal.json" | jq -e . >/dev/null
 mapfile -t modules < <(grep -oE '"[a-zA-Z0-9_./-]+\.wasm"' "$temp/index.html" | tr -d '"' | sort -u)
 [[ ${#modules[@]} == 1 ]]
 curl -fsS --max-time 5 -D "$temp/headers" "$base/${modules[0]}" -o "$temp/studio.wasm"

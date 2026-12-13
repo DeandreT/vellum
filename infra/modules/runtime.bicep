@@ -19,6 +19,7 @@ param blobUrl string
 param queueUrl string
 param entraTenant string
 param entraAudience string
+param entraSpaClientId string
 param claimEpoch string
 param stableApiRevision string
 param apiCanaryPercent int
@@ -89,7 +90,8 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
           { name: 'VELLUM_ENTRA_TENANT', value: entraTenant }
           { name: 'VELLUM_ENTRA_AUDIENCE', value: entraAudience }
         ] : [], isAgent ? [{ name: 'VELLUM_CLAIM_EPOCH', value: claimEpoch }] : [],
-          isApi ? [{ name: 'VELLUM_STUDIO_DIST', value: '/app/studio' }] : [])
+          isApi ? [{ name: 'VELLUM_STUDIO_DIST', value: '/app/studio' }] : [],
+          isApi && !empty(entraSpaClientId) ? [{ name: 'VELLUM_ENTRA_SPA_CLIENT_ID', value: entraSpaClientId }] : [])
         probes: hasIngress ? [
           union(health, { type: 'Startup', periodSeconds: 15, failureThreshold: 10 })
           union(health, { type: 'Readiness' })

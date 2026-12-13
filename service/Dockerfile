@@ -21,11 +21,24 @@ WORKDIR /src/crates/web
 RUN CARGO_BUILD_JOBS=2 trunk build --release --locked --public-url ./ --dist /out/studio \
     && cp /src/LICENSE /out/studio/
 
+# Export the actual Trunk output to the Azure pack step, not the toolchain.
+FROM scratch AS studio-export
+COPY --from=web /out/studio/ /
+
+FROM web AS packaged
+COPY .azure-studio/enterprise-auth/ /out/studio/enterprise-auth/
+COPY .azure-studio/THIRD-PARTY-NOTICES/msal.json /out/studio/THIRD-PARTY-NOTICES/msal.json
+# Pin the complete module, redirect, upstream distribution and MIT license set.
+RUN cd /out/studio && test -s THIRD-PARTY-NOTICES/msal.json \
+    && chmod -R a+rX enterprise-auth THIRD-PARTY-NOTICES \
+    && test "$(find enterprise-auth -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)" \
+        = '32602f379fb0f417e5508781c9edffbeb81f6eb2ca79aa00f2e22a6268efe5fe  -'
+
 FROM debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
 WORKDIR /app
 COPY --from=source /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=service /out/vellum-service /usr/local/bin/vellum-service
-COPY --from=web /out/studio /app/studio
+COPY --from=packaged /out/studio /app/studio
 COPY LICENSE /app/LICENSE
 COPY --chmod=0755 infra/service-entrypoint.sh /usr/local/bin/vellum-entrypoint
 USER 65532:65532

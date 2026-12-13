@@ -61,6 +61,12 @@ for name in (
 ):
     assert name in json.dumps(container["env"]), name
 
+spa = "VELLUM_ENTRA_SPA_CLIENT_ID"
+assert workloads["parameters"]["entraSpaClientId"]["defaultValue"] == ""
+assert spa in json.dumps(container["env"])
+for job_template in (workloads, load("role-check"), load("recovery"), load("fence")):
+    assert spa not in json.dumps(by_type(job_template, "jobs"))
+
 migration = one(workloads, "jobs")
 assert migration["properties"]["configuration"]["triggerType"] == "Manual"
 assert migration["properties"]["template"]["containers"][0]["args"] == ["migrate"]

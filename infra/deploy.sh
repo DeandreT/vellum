@@ -13,6 +13,10 @@ verify_artifact vellum-service "${IMAGE_DIGEST:-}"
 : "${ENTRA_AUDIENCE:?}" "${CLAIM_EPOCH:?}" "${DB_SECRET_VERSIONS:?}"
 [[ $ENTRA_AUDIENCE =~ $uuid && $AZURE_TENANT_ID =~ $uuid && $CLAIM_EPOCH =~ $uuid && $CLAIM_EPOCH != "$nil" ]] ||
   fail 'Invalid audience, tenant or claim epoch.'
+if [[ $command != bootstrap-schema && -n ${ENTRA_SPA_CLIENT_ID:-} ]]; then
+  [[ $ENTRA_SPA_CLIENT_ID =~ $uuid && $ENTRA_SPA_CLIENT_ID != "$nil" ]] ||
+    fail 'Invalid Studio SPA client ID.'
+fi
 jq -e '
   keys == ["agent", "api", "migrate", "worker"] and
   all(.[]; type == "string" and test("^[a-f0-9]{32}$"))
@@ -95,6 +99,9 @@ params=(
 template() {
   local verb=$1 phase=$2
   shift 2
+  if [[ $phase == application && -n ${ENTRA_SPA_CLIENT_ID:-} ]]; then
+    set -- "entraSpaClientId=$ENTRA_SPA_CLIENT_ID" "$@"
+  fi
   az deployment group "$verb" --only-show-errors -g "$GROUP" --mode Incremental \
     -n "vellum-$phase-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" \
     --template-file workloads.bicep --parameters "${params[@]}" "phase=$phase" "$@"

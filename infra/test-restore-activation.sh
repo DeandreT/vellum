@@ -24,6 +24,7 @@ trap 'rm -r -- "$temp"' EXIT
 export PATH="$temp:$PATH"
 export AZURE_SUBSCRIPTION_ID=00000000-0000-4000-8000-000000000010
 export AZURE_TENANT_ID=00000000-0000-4000-8000-000000000011
+unset ENTRA_SPA_CLIENT_ID
 export ENTRA_AUDIENCE=00000000-0000-4000-8000-000000000012
 export INSTANCE VELLUM_NAME STAGE=sandbox REGION=fixture-region GROUP=vellum-sandbox-fixture
 export CLAIM_EPOCH="$epoch" EXPECTED_EPOCH="$epoch" RESTORE_OPEN_INSTANCE="$INSTANCE" RESTORE_OPEN_EPOCH="$epoch"
@@ -85,6 +86,7 @@ case "$1 $2" in
       esac
     elif [[ ${FIXTURE:-} == isolated || ${FIXTURE:-} == live ]]; then
       if [[ " $* " == *' phase=migration '* ]]; then
+        [[ " $* " != *' entraSpaClientId='* ]]
         echo migration >> "$STATE_FILE"
       else
         if [[ ${FIXTURE:-} == live ]]; then
@@ -92,10 +94,12 @@ case "$1 $2" in
              " $* " == *" stableApiRevision=vellum-api--qualified "* &&
              " $* " == *" claimEpoch=$CLAIM_EPOCH "* && $EXPECTED_EPOCH != "$CLAIM_EPOCH" ]]
         fi
+        [[ " $* " != *' entraSpaClientId='* ]]
         echo application >> "$STATE_FILE"
       fi
     else
       [[ $3 == create && " $* " == *' publicIngress=true '* &&
+        " $* " == *" entraSpaClientId=$ENTRA_SPA_CLIENT_ID "* &&
         " $* " == *" restoreActivationEpoch=$CLAIM_EPOCH "* &&
         " $* " == *' stableApiRevision=vellum-api--qualified '* ]]
       printf 'attached\n' > "$STATE_FILE"
@@ -144,7 +148,14 @@ if FIXTURE=latest bash "$root/infra/deploy.sh" restore-ingress >"$temp/refusal" 
   exit 1
 fi
 [[ ! -e $STATE_FILE ]]
-FIXTURE=named bash "$root/infra/deploy.sh" restore-ingress
+for invalid in malformed "$nil"; do
+  if ENTRA_SPA_CLIENT_ID=$invalid FIXTURE=named bash "$root/infra/deploy.sh" restore-ingress >"$temp/refusal" 2>&1; then
+    exit 1
+  fi
+  grep -q 'Invalid Studio SPA client ID' "$temp/refusal"
+  [[ ! -e $STATE_FILE ]]
+done
+ENTRA_SPA_CLIENT_ID=00000000-0000-4000-8000-000000000014 FIXTURE=named bash "$root/infra/deploy.sh" restore-ingress
 grep -qx attached "$STATE_FILE"
 
 export FIXTURE=named API_REVISION=vellum-api--qualified API_WEIGHT=100

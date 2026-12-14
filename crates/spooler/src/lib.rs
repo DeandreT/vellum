@@ -99,7 +99,8 @@ impl Transport for Tcp9100 {
             socket
                 .set_write_timeout(Some(budget))
                 .map_err(PrintError::DeliveryUnknown)?;
-            match socket.write(pending) {
+            let chunk = &pending[..pending.len().min(65_536)];
+            match socket.write(chunk) {
                 Ok(0) => {
                     return Err(PrintError::DeliveryUnknown(io::Error::new(
                         io::ErrorKind::WriteZero,

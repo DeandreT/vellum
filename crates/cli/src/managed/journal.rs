@@ -161,7 +161,7 @@ impl Journal {
     }
 
     pub fn prepare(path: &Path, ledger: &Path, scope: Scope) -> Result<Self> {
-        Self::require_writable_platform()?;
+        Self::require_prepared_platform()?;
         Self::prepare_existing(path, ledger, scope)
     }
 
@@ -186,7 +186,7 @@ impl Journal {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        Self::require_writable_platform()?;
+        Self::require_prepared_platform()?;
         Self::load(OpenOptions::new().read(true).write(true).open(path)?, true)
     }
 
@@ -200,6 +200,17 @@ impl Journal {
                 io::ErrorKind::Unsupported,
                 "managed print needs durable journal publication, which is unavailable on this platform",
             ).into());
+        }
+        Ok(())
+    }
+
+    pub fn require_prepared_platform() -> Result<()> {
+        if !cfg!(any(unix, windows)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "managed print needs durable prepared storage, which is unavailable on this platform",
+            )
+            .into());
         }
         Ok(())
     }
@@ -226,6 +237,9 @@ impl Journal {
             return Err(io::Error::other("journal has no initialized scope").into());
         }
         if writable {
+            if !cfg!(unix) && journal.prepared.is_none() {
+                Self::require_writable_platform()?;
+            }
             if let Some(pair) = &journal.prepared {
                 // A missing ledger is not a missing journal. Preserve the
                 // existing history and stop before taking another attempt.

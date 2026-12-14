@@ -7,10 +7,14 @@ returns the existing result without contacting the destination. A second
 intentional submission needs a new job ID. `--dry-run` and the original
 `--tcp` remain available.
 
-Durable managed submission and agent journaling are available on Linux.
-On Windows `print --route` and journal-writing agent commands refuse before
-dispatch until durable namespace publication is supported. Compilation,
-dry-run, the original `--tcp`, and read-only agent commands are unaffected.
+Durable managed submission and agent journaling are available on Linux
+(ordinary and prepared journals) and on Windows with the preallocated
+[prepared storage](#prepared-diagnostic-storage) profile (`agent prepare-local`,
+`agent init --prepared-ledger`, `print --route --prepared`, `agent run`, and
+`agent reconcile`). Ordinary non-prepared journals and `capture_file` routes
+still refuse before dispatch on Windows because they require durable directory
+publication. Compilation, dry-run, the original `--tcp`, and read-only agent
+commands are unaffected.
 
 ## Configure a route
 
@@ -264,7 +268,8 @@ The prepared profile uses an existing journal and an existing append-only
 capture ledger. The preparation command pairs these files by an identifier.
 Prepare only newly allocated empty files in a private directory; retain both
 files together. Start commands never create or replace a prepared history.
-Managed Windows output remains disabled while native durability is qualified.
+On Windows, use this prepared profile for local `print --route --prepared`
+and connected `agent` journaling.
 
 ```sh
 store=$(mktemp -d)
@@ -447,10 +452,11 @@ accessories, or confirm counts, registration, cutting, peeling or rewinding.
 
 ### Windows queues and inspection
 
-Managed Windows output remains disabled until durable journal and capture
-publication are supported. To qualify RAW submission once it is enabled,
-use an authorized Windows client and an unshared disposable RAW queue
-whose Windows Local Port is an unused absolute capture filename. Run
+Windows managed output uses the [prepared journal profile](#prepared-diagnostic-storage)
+(`agent prepare-local` + `--prepared` for local CLI printing, or
+`agent init --prepared-ledger` for a connected agent). To qualify RAW
+submission, use an authorized Windows client and an unshared disposable RAW
+queue whose Windows Local Port is an unused absolute capture filename. Run
 `scripts/check-windows-raw.ps1 -Vellum <installed-vellum.exe> -Queue <queue-name> -CaptureFile <capture-path>`.
 The fixture requires a nonzero spooler ID, checks the exact reference bytes
 written by the local spooler, and verifies that a repeated logical job returns

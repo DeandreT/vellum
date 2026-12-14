@@ -30,6 +30,11 @@ New-Item -Path $directory -ItemType Directory | Out-Null
 try {
     $routes = Join-Path $directory 'routes.json'
     $journal = Join-Path $directory 'journal.jsonl'
+    $ledger = Join-Path $directory 'capture.bin'
+    New-Item -Path $journal -ItemType File | Out-Null
+    New-Item -Path $ledger -ItemType File | Out-Null
+    & $vellum agent prepare-local --journal $journal --ledger $ledger | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Windows prepared journal initialization did not complete.' }
     $profile = @{
         'carton-capture' = @{
             format = 'zpl'
@@ -42,7 +47,7 @@ try {
         'print', (Join-Path $root 'examples/carton-4x6.vellum'),
         '--data', (Join-Path $root 'examples/carton-data.json'),
         '--dpi', '203', '--format', 'zpl', '--route', 'carton-capture',
-        '--routes', $routes, '--journal', $journal, '--job-id', $jobId
+        '--routes', $routes, '--prepared', '--journal', $journal, '--job-id', $jobId
     )
     $submission = & $vellum @printArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows RAW submission did not complete.' }

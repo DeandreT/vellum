@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -161,26 +162,61 @@ def run(vellum, font_path, subset_path, root):
                                  "--resident-inventory", verified)
     assert recall_bytes == b"^XA\n^CI28\n^XFR:SHIPPING.ZPL^FS\n^FN1^FH_^FDDOCK _5E_7E_5F7^FS\n^XZ\n"
 
-    captured = root / "capture"
-    captured.mkdir()
-    routes = write_json(root / "routes.json", {"fixture": {
-        "format": "zpl", "destination": {"type": "capture_file", "directory": str(captured)},
-    }})
-    cli("managed-recall", "print", resident, "--data", record, "--thermal-profile", recall,
-        "--resident-inventory", verified, "--route", "fixture", "--routes", routes,
-        "--journal", root / "journal.jsonl", "--job-id", "resident-1")
-    assert (captured / "resident-1.print").read_bytes() == recall_bytes
+    def export_capture(journal, job_id):
+        result = subprocess.run(
+            [vellum, "agent", "export-capture", "--journal", journal, "--job-id", job_id],
+            capture_output=True, timeout=15,
+        )
+        assert result.returncode == 0, (job_id, result.stderr)
+        return result.stdout
 
-    check_line_profiles(root, cli, compile_label)
+    if os.name == "nt":
+        journal = root / "journal.jsonl"
+        ledger = root / "capture.bin"
+        journal.touch(exist_ok=False)
+        ledger.touch(exist_ok=False)
+        cli("prepare-local", "agent", "prepare-local", "--journal", journal, "--ledger", ledger)
+        routes = write_json(root / "routes.json", {"fixture": {
+            "format": "zpl", "destination": {"type": "capture_ledger"},
+        }})
+        cli("managed-recall", "print", resident, "--data", record, "--thermal-profile", recall,
+            "--resident-inventory", verified, "--route", "fixture", "--routes", routes,
+            "--prepared", "--journal", journal, "--job-id", "resident-1")
+        assert export_capture(journal, "resident-1") == recall_bytes
+    else:
+        captured = root / "capture"
+        captured.mkdir()
+        routes = write_json(root / "routes.json", {"fixture": {
+            "format": "zpl", "destination": {"type": "capture_file", "directory": str(captured)},
+        }})
+        cli("managed-recall", "print", resident, "--data", record, "--thermal-profile", recall,
+            "--resident-inventory", verified, "--route", "fixture", "--routes", routes,
+            "--journal", root / "journal.jsonl", "--job-id", "resident-1")
+        assert (captured / "resident-1.print").read_bytes() == recall_bytes
+
+    check_line_profiles(root, cli, compile_label, export_capture)
 
 
-def check_line_profiles(root, cli, compile_label):
+def check_line_profiles(root, cli, compile_label, export_capture):
     records = json.loads((RESIDENT / "resident-records.json").read_text())
-    captured = root / "resident-capture"
-    captured.mkdir()
-    destinations = {lang: {
-        "format": lang, "destination": {"type": "capture_file", "directory": str(captured)},
-    } for lang in ("tspl", "epl", "cpcl")}
+    if os.name == "nt":
+        resident_journal = root / "resident-journal.jsonl"
+        resident_ledger = root / "resident-capture.bin"
+        resident_journal.touch(exist_ok=False)
+        resident_ledger.touch(exist_ok=False)
+        cli("prepare-resident", "agent", "prepare-local",
+            "--journal", resident_journal, "--ledger", resident_ledger)
+        destinations = {lang: {
+            "format": lang, "destination": {"type": "capture_ledger"},
+        } for lang in ("tspl", "epl", "cpcl")}
+        captured = None
+    else:
+        resident_journal = root / "resident-journal.jsonl"
+        captured = root / "resident-capture"
+        captured.mkdir()
+        destinations = {lang: {
+            "format": lang, "destination": {"type": "capture_file", "directory": str(captured)},
+        } for lang in ("tspl", "epl", "cpcl")}
     routes = write_json(root / "resident-routes.json", destinations)
     reference_forms = {
         "tspl": (
@@ -252,12 +288,17 @@ def check_line_profiles(root, cli, compile_label):
                 "cpcl": f'! UF DOCK1.FMT\r\n{dock}\r\n{shift}\r\n',
             }
             assert recall == commands[lang].encode(), recall
+            extra = ("--prepared",) if os.name == "nt" else ()
             receipt = cli(f"capture-{name}", "print", template, "--format", lang,
                           "--data", data_file, "--thermal-profile", profile,
                           "--resident-inventory", verified, "--route", lang, "--routes",
-                          routes, "--journal", root / "resident-journal.jsonl", "--job-id", name)
-            assert receipt["outcome"]["evidence"]["kind"] == "capture_file"
-            assert (captured / f"{name}.print").read_bytes() == recall
+                          routes, *extra, "--journal", resident_journal, "--job-id", name)
+            if os.name == "nt":
+                assert receipt["outcome"]["evidence"]["kind"] == "capture_ledger"
+                assert export_capture(resident_journal, name) == recall
+            else:
+                assert receipt["outcome"]["evidence"]["kind"] == "capture_file"
+                assert (captured / f"{name}.print").read_bytes() == recall
 
         absent = dict(expected)
         del absent[graphic or form]

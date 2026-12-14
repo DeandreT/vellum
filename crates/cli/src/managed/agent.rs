@@ -163,7 +163,11 @@ impl Agent {
                 prepared_ledger,
                 connection,
             } => {
-                Journal::require_writable_platform()?;
+                if prepared_ledger.is_some() {
+                    Journal::require_prepared_platform()?;
+                } else {
+                    Journal::require_writable_platform()?;
+                }
                 let client = Client::new(&connection)?;
                 if !unresolved(&client)?.is_empty() {
                     return Err(io::Error::other("enrollment has unresolved grants; recover the original journal or reconcile them in the service").into());
@@ -185,7 +189,7 @@ impl Agent {
                 once,
                 connection,
             } => {
-                Journal::require_writable_platform()?;
+                Journal::require_prepared_platform()?;
                 let client = Client::new(&connection)?;
                 let scope = connection.scope();
                 Journal::open(&journal)?.require_scope(&scope)?;

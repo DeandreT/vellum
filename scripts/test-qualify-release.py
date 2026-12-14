@@ -221,7 +221,7 @@ class Synthetic(unittest.TestCase):
               patch.object(gate, "public", return_value=self.download),
               patch.object(gate, "held", return_value=self.held),
               patch.object(gate, "api", return_value={"status": "ahead"}),
-              patch.dict(os.environ, {}, clear=True)):
+              patch.dict(os.environ, {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT"}}, clear=True)):
             gate.gate(RC, C)
             gate.gate(GA, S)
             with self.assertRaises(KeyError):

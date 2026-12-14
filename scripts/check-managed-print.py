@@ -348,34 +348,45 @@ def cups_capture(vellum, directory, payload):
     assert len(queue.documents) == 2
 
 
-def rejects_corrupt_payload(vellum, directory, payload):
-    capture = directory / "reject-capture"
-    capture.mkdir()
+def rejects_corrupt_payload(vellum, directory, payload, prepared=False):
+    destination = {"type": "capture_ledger"}
+    capture = None
+    if not prepared:
+        capture = directory / "reject-capture"
+        capture.mkdir()
+        destination = {"type": "capture_file", "directory": str(capture)}
     with SiteFixture(payload, bad_payload=True) as fixture:
         run, _, journal, connection = commands(
-            vellum, directory / "reject-agent", fixture,
-            {"type": "capture_file", "directory": str(capture)},
+            vellum, directory / "reject-agent", fixture, destination, prepared=prepared,
         )
         invoke(run, ok=False)
-        assert not list(capture.iterdir())
+        if capture is not None:
+            assert not list(capture.iterdir())
         assert not fixture.receipts
         assert invoke([vellum, "agent", "unresolved"] + connection) == [fixture.claim]
-        invoke([vellum, "agent", "init", "--journal", journal.with_suffix(".new")] + connection, ok=False)
+        new_journal = journal.with_suffix(".new")
+        extra = []
+        if prepared:
+            new_ledger = journal.with_suffix(".new.bin")
+            new_journal.touch(exist_ok=False)
+            new_ledger.touch(exist_ok=False)
+            extra = ["--prepared-ledger", new_ledger]
+        invoke([vellum, "agent", "init", "--journal", new_journal] + extra + connection, ok=False)
 
 
-def interrupted_handoff(vellum, directory, carton):
+def interrupted_handoff(vellum, directory, carton, prepared=False):
     # Force a blocked socket write after the sink sees real label bytes. The
     # inflated stream is fixture-only and never sent outside loopback.
     payload = carton * 40_000
     with SiteFixture(payload, drop_receipt=True) as fixture, socket.socket() as printer:
-        printer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        printer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 0 if os.name == "nt" else 4096)
         printer.bind(("127.0.0.1", 0))
         printer.listen()
         printer.settimeout(10)
         host, port = printer.getsockname()
         run, status, journal, _ = commands(
-            vellum, directory / "interrupt-agent", fixture,
-            {"type": "raw_tcp", "address": f"{host}:{port}"},
+            vellum, directory / ("interrupt-prepared" if prepared else "interrupt-agent"),
+            fixture, {"type": "raw_tcp", "address": f"{host}:{port}"}, prepared=prepared,
         )
         with subprocess.Popen(run, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as agent:
             try:
@@ -416,17 +427,17 @@ def interrupted_handoff(vellum, directory, carton):
         assert finding["outcome"]["status"] == "uncertain"
 
 
-def progressing_handoff(vellum, directory, carton):
+def progressing_handoff(vellum, directory, carton, prepared=False):
     payload = carton * 40_000
     with SiteFixture(payload) as fixture, socket.socket() as printer:
-        printer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        printer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 0 if os.name == "nt" else 4096)
         printer.bind(("127.0.0.1", 0))
         printer.listen()
         printer.settimeout(15)
         host, port = printer.getsockname()
         run, status, _, _ = commands(
-            vellum, directory / "slow-agent", fixture,
-            {"type": "raw_tcp", "address": f"{host}:{port}"},
+            vellum, directory / ("slow-prepared" if prepared else "slow-agent"),
+            fixture, {"type": "raw_tcp", "address": f"{host}:{port}"}, prepared=prepared,
         )
         with subprocess.Popen(run, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as agent:
             try:
@@ -476,11 +487,35 @@ def export_capture(vellum, journal, job_id, expected):
 
 @contextmanager
 def shared_ledger(ledger):
-    import fcntl  # Prepared writes are currently supported only on Unix.
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
 
-    with ledger.open("rb") as reader:
-        fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        yield
+        class Overlapped(ctypes.Structure):
+            _fields_ = [
+                ("Internal", ctypes.c_void_p),
+                ("InternalHigh", ctypes.c_void_p),
+                ("Offset", ctypes.c_uint32),
+                ("OffsetHigh", ctypes.c_uint32),
+                ("hEvent", ctypes.c_void_p),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        with ledger.open("rb") as reader:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(reader.fileno()))
+            ov = Overlapped()
+            if not kernel32.LockFileEx(handle, 0x1, 0, 0xFFFFFFFF, 0xFFFFFFFF, ctypes.byref(ov)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                yield
+            finally:
+                kernel32.UnlockFileEx(handle, 0, 0xFFFFFFFF, 0xFFFFFFFF, ctypes.byref(ov))
+    else:
+        import fcntl
+
+        with ledger.open("rb") as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            yield
 
 
 def prepared_site_replay(vellum, directory, payload):
@@ -671,18 +706,27 @@ def main():
         ])
         payload = carton.read_bytes()
         assert (len(payload), digest(payload)) == (544, CARTON_SHA)
-        local_capture(vellum, directory, payload)
-        explicit_http_client(vellum, directory, payload)
-        if options.cups:
-            cups_capture(vellum, directory, payload)
-        capture_replay(vellum, directory, payload)
-        rejects_corrupt_payload(vellum, directory, payload)
-        interrupted_handoff(vellum, directory, payload)
-        progressing_handoff(vellum, directory, payload)
-        if options.prepared:
+        if os.name == "nt":
+            options.prepared = True
             prepared_site_replay(vellum, directory, payload)
             prepared_site_interrupted(vellum, directory, payload)
             prepared_local_recovery(vellum, directory, payload)
+            rejects_corrupt_payload(vellum, directory, payload, prepared=True)
+            interrupted_handoff(vellum, directory, payload, prepared=True)
+            progressing_handoff(vellum, directory, payload, prepared=True)
+        else:
+            local_capture(vellum, directory, payload)
+            explicit_http_client(vellum, directory, payload)
+            if options.cups:
+                cups_capture(vellum, directory, payload)
+            capture_replay(vellum, directory, payload)
+            rejects_corrupt_payload(vellum, directory, payload)
+            interrupted_handoff(vellum, directory, payload)
+            progressing_handoff(vellum, directory, payload)
+            if options.prepared:
+                prepared_site_replay(vellum, directory, payload)
+                prepared_site_interrupted(vellum, directory, payload)
+                prepared_local_recovery(vellum, directory, payload)
     print("Managed print: exact carton capture, claim/receipt replay, digest rejection, "
           "interrupted handoff without a second printer connection, and a bounded slow handoff.")
     if options.cups:

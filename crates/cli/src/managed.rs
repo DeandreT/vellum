@@ -223,7 +223,7 @@ enum Disposition {
     Unresolved,
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use std::fs;
 
@@ -262,6 +262,58 @@ mod tests {
         assert!(error.to_string().contains("at most 64 MiB"));
         assert_eq!(fs::read(journal)?, history);
         assert_eq!(fs::read(ledger)?, ledger_header);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_ordinary_journals_without_modifying_them() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let missing = directory.path().join("ordinary.jsonl");
+        let routes = directory.path().join("routes.json");
+        let capture = directory.path().join("capture");
+        fs::create_dir(&capture)?;
+        fs::write(
+            &routes,
+            serde_json::to_vec(&serde_json::json!({
+                "capture": {
+                    "format": "zpl",
+                    "destination": { "type": "capture_file", "directory": capture }
+                }
+            }))?,
+        )?;
+        let bytes = b"^XA^XZ".to_vec();
+        let compiled = Compiled {
+            format: OutputFormat::Zpl,
+            sha256: Sha256Digest::of(&bytes),
+            bytes,
+            diagnostics: Vec::new(),
+        };
+        let print = LocalPrint {
+            route: Some("capture".into()),
+            routes: Some(routes),
+            journal: Some(missing.clone()),
+            prepared: false,
+            job_id: Some("job-1".into()),
+        };
+        let error = print.submit(&compiled).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::Unsupported)
+        );
+        assert!(!missing.exists());
+
+        let v1 = directory.path().join("v1.jsonl");
+        let torn = br#"{"unix_ms":1,"event":"initialized","version":1,"scope":{"mode":"local"}}
+{"unix_ms":2,"event":"started""#;
+        fs::write(&v1, torn)?;
+        assert!(Journal::read(&v1).is_ok());
+        let open_err = Journal::open(&v1).err().expect("v1 journal must fail on Windows");
+        assert_eq!(
+            open_err.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::Unsupported)
+        );
+        assert_eq!(fs::read(&v1)?, torn);
         Ok(())
     }
 }

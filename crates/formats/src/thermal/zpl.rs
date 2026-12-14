@@ -303,7 +303,7 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                 let max_lines = num(1, 1.0)?;
                 let spacing = num(2, 0.0)?;
                 let hanging = num(4, 0.0)?;
-                if width < 0.0 || max_lines < 1.0 || max_lines > 9999.0 {
+                if width < 0.0 || !(1.0..=9999.0).contains(&max_lines) {
                     return Err(reader.builder.error(&label, "invalid ^FB block geometry"));
                 }
                 if spacing != 0.0 {

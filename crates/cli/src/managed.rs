@@ -308,7 +308,9 @@ mod tests {
 {"unix_ms":2,"event":"started""#;
         fs::write(&v1, torn)?;
         assert!(Journal::read(&v1).is_ok());
-        let open_err = Journal::open(&v1).err().expect("v1 journal must fail on Windows");
+        let open_err = Journal::open(&v1)
+            .err()
+            .expect("v1 journal must fail on Windows");
         assert_eq!(
             open_err.downcast_ref::<io::Error>().map(io::Error::kind),
             Some(io::ErrorKind::Unsupported)

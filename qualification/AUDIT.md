@@ -250,3 +250,78 @@ payloads with file capture for gap/tear-off, continuous/cutter, mark/peel
 and gap/rewind at 203/300/600 dpi. With no media request, `F01` stayed
 exact. These commands and coordinates do not establish physical sensor
 behavior, registration, finishing, stock compatibility or grade.
+
+## Evidence · 2026-12-14
+
+### Windows 11 client qualification
+
+Tested on a clean interactive **Microsoft Windows 11 Pro 10.0.26300 x64**
+client (`AMD Radeon 780M Graphics`, driver `32.0.31044.1004`, isolated user
+directories and `APPDATA` profiles, paths with spaces):
+
+- **Signed rehearsal ZIP** ([run 48851188001](https://github.com/DeandreT/vellum/actions/runs/48851188001),
+  commit `c183d84c474ce506956a22886eee6d2fec57a0b7`; `vellum.exe`
+  `188eac9cf4157cddcc0d34b427abc4d21cf53333216c3f7182574a9118e919c3`,
+  `vellum-desktop.exe`
+  `85fc18ad4297026ac8138792e14a825801bcac9102eabdf07ee06eb4e780d247`):
+  independently verified SHA-256, GitHub Attestation, and Cosign against the
+  exact workflow/ref/commit; wrong commit/identity and tampered ZIP bytes
+  failed closed. `scripts/install-windows.ps1` passed clean install in a path
+  with spaces, tamper refusal, unstaged rollback refusal, and damaged-executable
+  refusal. `scripts/check-carton-artifact.py` passed (`--version 1.0.0`, exact
+  544-byte `F01` ZPL `c1a4c094...`, bad/missing SSCC and overwrite refused),
+  and genuine `v0.9.0`/`v1.0.0` carton and bin files reopened unchanged.
+- **`main` CI ZIP** ([run 49117397978](https://github.com/DeandreT/vellum/actions/runs/49117397978),
+  commit `9880bdfe1cae5ade9b37f585e74880af6b116fc3`; `vellum.exe`
+  `0c25aa97c068ffacc07d25e4cb2699e6c4c1ded4ab00edd32671a6f02f1c6a5a`,
+  `vellum-desktop.exe`
+  `f10f758d8bb35340b101b22c319949172a6d956833ce8ba5cba22997445c3db3`):
+  passed `scripts/check-carton-artifact.py` and genuine `v0.9.0`/`v1.0.0`
+  reopen in a path with spaces. Packaged GPUI launched native `1390 × 910`
+  windows for both `11-WUI` and `12-BLANK`:
+  - `11-WUI` (`F01`): exported the exact 544-byte `F01` ZPL (`c1a4c094...`)
+    directly from Studio; edited `destination` (`RNO DC-09`, revision
+    `a3ba5d5fc96a4e`) and genuine `v1.0.0` `bin.vpack` (`location =
+    B14-C08-L02`, revision `66518d2a6b24b2`), exported `.vpack`/`.vellum`,
+    and cold-reopened the exported packages plus genuine `v0.9.0`/`v1.0.0`
+    `bin.vpack` (`7b5d3ce2bd9da8`) with identical physical placement (all 12
+    carton and 3 bin element bounds preserved) and readable window captures.
+  - `12-BLANK` (`F02`): created a `4 × 2 in` (`101.6 × 50.8 mm`) blank label
+    in packaged GPUI with `title` (`5, 3, 60, 6`), bound `item-text`
+    (`5, 11, 50, 6`), Code 128 `item-barcode` (`8, 19, 85, 18`, module
+    `0.375 mm`), `rule` (`5, 40, 91.6, 0.5`), and `frame` (`5, 43, 24, 5`)
+    clear of the barcode quiet zone; previewed `000042` and preview-only
+    `000107` from `qualification/fixtures/item-records.json` without mutating
+    saved defaults (revision `1560029c64a70a`); exported `.vellum`, `.vpack`,
+    and `812 × 406` 203-dpi PNGs; cold-reopened both `.vellum` and `.vpack` in
+    GPUI with identical coordinates and byte-identical PNGs across Studio and
+    CLI (`000042`: `4c34c7ef...`, `000107`: `7a006f3a...`); independently
+    decoded both Code 128 strings with leading zeros intact; `F01` remained
+    byte-exact.
+
+This does not establish public tagged Windows release acceptance (`11-WPKG`)
+or two-version Windows upgrade/rollback (`11-WUP`), which still require a
+public signed Windows release and a second verified Windows version.
+
+### Windows 11 prepared-journal durability
+
+On **Microsoft Windows 11 Pro 10.0.26300 x64** (native NTFS), enabled the
+preallocated prepared-journal profile for Windows CLI managed print and
+connected site-agent commands while continuing to fail closed on ordinary
+non-prepared journals and `capture_file` routes before modifying files.
+Verified:
+
+- `cargo test -p cli --bin vellum managed::journal::restart::prepared_restart -- --ignored --test-threads=1`
+  (2/2 passed: crash across `start`/`tag`/`capture`/`outcome`, `503→204`
+  replay, corrupt digest and torn/mismatched/truncated ledger refusal).
+- `scripts/check-managed-print.py <vellum.exe> --prepared` (passed: exact
+  544-byte carton replay, corrupt payload digest refusal, interrupted loopback
+  TCP handoff without a second connection, bounded slow handoff, and
+  prepared-storage recovery).
+- `scripts/check-thermal-profiles.py <vellum.exe>` (passed: native/raster
+  ZPL/EPL/TSPL/CPCL, exact `F01`, and resident asset provisioning/managed
+  prepared-ledger recall captures).
+
+This covers Windows NTFS journal and loopback/prepared-ledger recovery only;
+live Windows RAW/GDI spooler queues (`14-RAW`/`14-GDI`), installed service
+deployment, and physical reconciliation remain separate.

@@ -58,8 +58,9 @@ fn trade_item_rejects_invalid_associations_and_impossible_fit() {
         ("(01)00012345600012(17)271332", "invalid YYMMDD date"),
         ("(01)00012345600012(10)L\x1d42", "invalid GS1 characters"),
         ("(01)00012345600012(21)1(21)2", "duplicate"),
+        ("(01)00012345600012(99)1", "not supported by"),
         (
-            "(01)00012345600012(99)1",
+            "(01)00012345600012(89)1",
             "unsupported GS1 application identifier",
         ),
     ] {

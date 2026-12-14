@@ -380,3 +380,66 @@ fn malformed_and_unsupported_commands_are_actionable() {
             .any(|d| d.location.contains("^B7"))
     );
 }
+
+#[test]
+fn zpl_resident_fonts_field_blocks_rotated_origins_gs1_91_and_gfa_without_fs() {
+    let zpl = b"^XA^PW812^LL1218^LH0,0\
+        ^FO40,40^AQ0,0,0^FDWAREHOUSE HEADER^FS\
+        ^FO40,100^A0N,24,14^FB200,3,0,C,0^FDALPHA BETA GAMMA DELTA\\&LINE TWO\\&^FS\
+        ^FO20,240^BY2^BCR,100,N,N,N,N^FD>;>891BIN-04>83712^FS\
+        ^FO300,240^A0B,24,14^FDSIDE^FS\
+        ^FO50,700^GFA,2,2,1,FF00^FO80,700^A0N,20,12^FB180,2,0,D,0^FDAFTER GRAPHIC^FS\
+        ^XZ";
+    let imported = import(InputFormat::Zpl, zpl, &ImportOptions::default()).unwrap();
+    let elements = &imported.template.elements;
+    assert_eq!(elements.len(), 6);
+
+    assert_eq!(literal(&elements[0]), "WAREHOUSE HEADER");
+    assert!(
+        imported
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "zpl_font" && d.location.contains("^AQ"))
+    );
+
+    let Content::Text { text, style } = &elements[1].content else {
+        panic!("expected field block text");
+    };
+    assert_eq!(style.align, ir::Align::Center);
+    assert!(text.contains('\n'), "expected wrapped ^FB lines: {text:?}");
+    assert!(text.ends_with("LINE TWO"));
+    assert_eq!(elements[1].bounds.width.dots(Dpi::THERMAL), 200);
+
+    // ^FO20,240 with ^BCR,100 must keep its visual left edge at x = 20 dots (anchor x = 120).
+    assert_eq!(elements[2].rotation, Rotation::Degree90);
+    assert_eq!(elements[2].bounds.x.dots(Dpi::THERMAL), 120);
+    assert_eq!(literal(&elements[2]), "(91)BIN-04(37)12");
+
+    // ^FO300,240 with 270-degree text keeps visual top-left at (300, 240).
+    assert_eq!(elements[3].rotation, Rotation::Degree270);
+    assert_eq!(elements[3].bounds.x.dots(Dpi::THERMAL), 300);
+    assert!(elements[3].bounds.y.dots(Dpi::THERMAL) > 240);
+
+    // ^GFA without ^FS before ^FO80,700 still imports both the graphic and following text.
+    assert!(matches!(
+        elements[4].content,
+        Content::Raster {
+            width: 8,
+            height: 2,
+            ..
+        }
+    ));
+    assert_eq!(literal(&elements[5]), "AFTER GRAPHIC");
+    assert!(imported.diagnostics.iter().any(|d| d.code == "missing_fs"));
+
+    // All elements including the near-edge rotated GS1-128 barcode must compile cleanly to PNG and ZPL.
+    for target in [OutputFormat::Png, OutputFormat::Zpl] {
+        compile(
+            &imported.template,
+            &Record::new(),
+            target,
+            CompileOptions::default(),
+        )
+        .unwrap();
+    }
+}

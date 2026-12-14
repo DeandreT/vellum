@@ -115,6 +115,29 @@ impl Origin {
             ..self
         }
     }
+
+    fn anchor_from_top_left(self, width: f64, height: f64) -> Self {
+        let (dx, dy) = match self.rotation {
+            Rotation::None => (0.0, 0.0),
+            Rotation::Degree90 => (height, 0.0),
+            Rotation::Degree180 => (width, height),
+            Rotation::Degree270 => (0.0, width),
+        };
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..self
+        }
+    }
+
+    fn bbox_top_left(self, width: f64, height: f64) -> (f64, f64) {
+        match self.rotation {
+            Rotation::None => (self.x, self.y),
+            Rotation::Degree90 => (self.x - height, self.y),
+            Rotation::Degree180 => (self.x - width, self.y - height),
+            Rotation::Degree270 => (self.x, self.y - width),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -169,26 +192,67 @@ impl DeviceReader<'_> {
         horizontal: f64,
         number: Option<&str>,
     ) -> Result<(), FormatError> {
+        self.text_in_box(
+            origin,
+            data,
+            size,
+            horizontal,
+            None,
+            Align::Left,
+            false,
+            number,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in_box(
+        &mut self,
+        mut origin: Origin,
+        data: &str,
+        size: f64,
+        horizontal: f64,
+        box_width: Option<f64>,
+        align: Align,
+        top_left: bool,
+        number: Option<&str>,
+    ) -> Result<(), FormatError> {
         let value = self.expression(data, number);
         let style = TextStyle {
             size: mm(self.physical(size))?,
-            align: Align::Left,
+            align,
             bold: false,
         };
-        let width = text_width(data, size) * horizontal;
+        let width = box_width.unwrap_or_else(|| text_width(data, size) * horizontal);
+        let lines = data.split('\n').count().max(1) as f64;
+        let height = size * 1.2 * lines;
+        if top_left {
+            origin = origin.anchor_from_top_left(width, height);
+        }
         let content = match value {
             Expr::Literal(text) => Content::Text { text, style },
             value => Content::Field { value, style },
         };
-        self.push(origin, width, size * 1.2, content)?;
+        self.push(origin, width, height, content)?;
         Ok(())
     }
 
     fn barcode(
         &mut self,
+        origin: Origin,
+        data: &str,
+        style: LinearStyle,
+        number: Option<&str>,
+        location: &str,
+    ) -> Result<(), FormatError> {
+        self.barcode_placed(origin, data, style, false, number, location)
+    }
+
+    fn barcode_placed(
+        &mut self,
         mut origin: Origin,
         data: &str,
         style: LinearStyle,
+        top_left: bool,
         number: Option<&str>,
         location: &str,
     ) -> Result<(), FormatError> {
@@ -218,27 +282,42 @@ impl DeviceReader<'_> {
                 (width, h + hri)
             }
             _ => {
-                let width = self.builder.template.stock.width.mm() * dot_scale(self.dpi);
-                let size = (width - origin.x).max(style.module * 22.0);
+                let stock_w = self.builder.template.stock.width.mm() * dot_scale(self.dpi);
+                let stock_h = self.builder.template.stock.height.mm() * dot_scale(self.dpi);
+                let span = match origin.rotation {
+                    Rotation::None => stock_w - origin.x,
+                    Rotation::Degree90 => stock_h - origin.y,
+                    Rotation::Degree180 => origin.x,
+                    Rotation::Degree270 => origin.y,
+                };
+                let size = span.max(style.module * 22.0);
                 let height = if matrix {
-                    size.min(
-                        self.builder.template.stock.height.mm() * dot_scale(self.dpi) - origin.y,
-                    )
+                    size.min(stock_h - origin.y)
                 } else {
                     style.height + bearer + hri
                 };
                 (size, height)
             }
         };
+        if top_left {
+            let bars_w = (width - (left + right) as f64 * style.module).max(0.0);
+            let bars_h = (height - (top + bottom) as f64 * style.module).max(0.0);
+            origin = origin.anchor_from_top_left(bars_w, bars_h);
+        }
         origin = origin.translate(-(left as f64) * style.module, -(top as f64) * style.module);
-        if origin.x < 0.0 || origin.y < 0.0 {
+        let (min_x, min_y) = origin.bbox_top_left(width, height);
+        if min_x < 0.0 || min_y < 0.0 {
             self.builder.warn(
                 "quiet_zone",
                 location,
                 "Barcode was moved inward to reserve its missing leading quiet zone.",
             );
-            origin.x = origin.x.max(0.0);
-            origin.y = origin.y.max(0.0);
+            if min_x < 0.0 {
+                origin.x -= min_x;
+            }
+            if min_y < 0.0 {
+                origin.y -= min_y;
+            }
         }
         let style = BarcodeStyle {
             symbology: style.symbology,

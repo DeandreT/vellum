@@ -3,16 +3,23 @@ use std::io::Read;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use expr::gs1::{Gs1Data, SEPARATOR};
 use flate2::read::ZlibDecoder;
-use ir::{Content, Ink, MAX_PIXELS, Rotation, Symbology};
+use ir::{Align, Content, Ink, MAX_PIXELS, Rotation, Symbology};
 
 use super::{DeviceReader, LinearStyle, Origin};
 use crate::{FormatError, InputFormat, raster::from_packed};
+
+struct FieldBlock {
+    width: f64,
+    max_lines: usize,
+    align: Align,
+}
 
 struct Field {
     origin: Origin,
     baseline: bool,
     height: f64,
     width: Option<f64>,
+    block: Option<FieldBlock>,
     hex: Option<u8>,
     number: Option<String>,
     data: Option<Vec<u8>>,
@@ -44,6 +51,7 @@ impl Field {
             baseline: false,
             height,
             width,
+            block: None,
             hex: None,
             number: None,
             data: None,
@@ -218,7 +226,27 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
             b"^LH" => home = (num(0, 0.0)?, num(1, 0.0)?),
             b"^FO" | b"^FT" => {
                 if field.pending() {
-                    return Err(reader.builder.error(&label, "previous field has no ^FS"));
+                    if field.graphic.is_some()
+                        && field.data.is_none()
+                        && field.number.is_none()
+                        && field.box_spec.is_none()
+                    {
+                        reader.builder.warn(
+                            "missing_fs",
+                            &label,
+                            "Graphic field without ^FS was completed before the next field.",
+                        );
+                        let next = Field::new(size.0, size.1, default_rotation);
+                        finish(
+                            reader,
+                            std::mem::replace(&mut field, next),
+                            utf8,
+                            home,
+                            &label,
+                        )?;
+                    } else {
+                        return Err(reader.builder.error(&label, "previous field has no ^FS"));
+                    }
                 }
                 field.origin.x = num(0, 0.0)?;
                 field.origin.y = num(1, 0.0)?;
@@ -270,21 +298,91 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                         .to_vec(),
                 )
             }
-            b"^A0" => {
-                let (orientation, height) = param(0).split_at_checked(1).unwrap_or(("", ""));
+            b"^FB" => {
+                let width = num(0, 0.0)?;
+                let max_lines = num(1, 1.0)?;
+                let spacing = num(2, 0.0)?;
+                let hanging = num(4, 0.0)?;
+                if width < 0.0 || max_lines < 1.0 || max_lines > 9999.0 {
+                    return Err(reader.builder.error(&label, "invalid ^FB block geometry"));
+                }
+                if spacing != 0.0 {
+                    reader.builder.unsupported(
+                        &label,
+                        "Field block line spacing was normalized to Vellum line height.",
+                    );
+                }
+                if hanging != 0.0 {
+                    reader
+                        .builder
+                        .unsupported(&label, "Field block hanging indent was omitted.");
+                }
+                let align = match param(3) {
+                    "" | "L" => Align::Left,
+                    "C" => Align::Center,
+                    "R" => Align::Right,
+                    "J" => {
+                        reader
+                            .builder
+                            .unsupported(&label, "Justified ^FB alignment was normalized to left.");
+                        Align::Left
+                    }
+                    _ => {
+                        reader.builder.unsupported(
+                            &label,
+                            "Unsupported ^FB alignment was normalized to left.",
+                        );
+                        Align::Left
+                    }
+                };
+                field.block = Some(FieldBlock {
+                    width,
+                    max_lines: max_lines.round() as usize,
+                    align,
+                });
+            }
+            cmd if cmd.starts_with(b"^A")
+                && (cmd[2].is_ascii_uppercase() || cmd[2].is_ascii_digit() || cmd[2] == b'@') =>
+            {
+                if cmd != b"^A0" {
+                    reader.builder.warn(
+                        "zpl_font",
+                        &label,
+                        "Printer-resident font was mapped to the Vellum text style.",
+                    );
+                }
+                let (default_h, ratio) =
+                    resident_font_cell(cmd[2]).map_or((size.0, 0.6), |(h, w)| (h, w / h));
+                let (orientation, height) = if param(0) == "0" {
+                    ("", "")
+                } else {
+                    param(0).split_at_checked(1).unwrap_or(("", ""))
+                };
                 field.origin.rotation = orient(orientation)?;
-                field.height = if height.is_empty() {
-                    num(1, size.0)?
+                let parsed_height = if height.is_empty() {
+                    num(1, default_h)?
                 } else {
                     height
                         .parse::<f64>()
-                        .map_err(|e| reader.builder.error(&label, e))?
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| reader.builder.error(&label, "invalid font height"))?
                 };
-                field.width = if height.is_empty() {
-                    Some(num(2, field.height * 0.6)?)
+                field.height = if parsed_height > 0.0 {
+                    parsed_height
                 } else {
-                    Some(num(1, field.height * 0.6)?)
+                    default_h
                 };
+                let parsed_width = if height.is_empty() {
+                    num(2, field.height * ratio)?
+                } else {
+                    num(1, field.height * ratio)?
+                };
+                field.width = Some(if parsed_width > 0.0 {
+                    parsed_width
+                } else {
+                    field.height * ratio
+                });
             }
             b"^CF" => {
                 if !matches!(param(0), "" | "0") {
@@ -474,6 +572,89 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
     Ok(())
 }
 
+fn resident_font_cell(font: u8) -> Option<(f64, f64)> {
+    Some(match font {
+        b'A' => (9.0, 5.0),
+        b'B' => (11.0, 7.0),
+        b'C' | b'D' => (18.0, 10.0),
+        b'E' => (28.0, 15.0),
+        b'F' => (26.0, 13.0),
+        b'G' => (60.0, 40.0),
+        b'H' => (21.0, 13.0),
+        b'P' => (20.0, 18.0),
+        b'Q' => (28.0, 24.0),
+        b'R' => (35.0, 31.0),
+        b'S' => (40.0, 35.0),
+        b'T' => (48.0, 42.0),
+        b'U' => (59.0, 53.0),
+        b'V' => (80.0, 71.0),
+        _ => return None,
+    })
+}
+
+fn wrap_field_block(text: &str, width: f64, max_lines: usize, size: f64) -> (String, bool) {
+    let text = text
+        .strip_suffix(r"\&")
+        .unwrap_or(text)
+        .replace(r"\&", "\n");
+    let max_chars = if width > 0.0 && size > 0.0 {
+        Some((width / (size * 0.62)).floor().max(1.0) as usize)
+    } else {
+        None
+    };
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let Some(limit) = max_chars else {
+            lines.push(paragraph.to_owned());
+            continue;
+        };
+        if paragraph.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut current_len = 0;
+        for word in paragraph.split_ascii_whitespace() {
+            let word_len = word.chars().count();
+            if current_len > 0 && current_len + 1 + word_len <= limit {
+                current.push(' ');
+                current.push_str(word);
+                current_len += 1 + word_len;
+                continue;
+            }
+            if current_len > 0 {
+                lines.push(std::mem::take(&mut current));
+                current_len = 0;
+            }
+            if word_len <= limit {
+                current.push_str(word);
+                current_len = word_len;
+            } else {
+                let mut chars = word.chars();
+                loop {
+                    let chunk: String = chars.by_ref().take(limit).collect();
+                    let len = chunk.chars().count();
+                    if len == 0 {
+                        break;
+                    }
+                    if len == limit {
+                        lines.push(chunk);
+                    } else {
+                        current = chunk;
+                        current_len = len;
+                    }
+                }
+            }
+        }
+        if current_len > 0 || lines.is_empty() {
+            lines.push(current);
+        }
+    }
+    let truncated = lines.len() > max_lines;
+    lines.truncate(max_lines);
+    (lines.join("\n"), truncated)
+}
+
 fn options_present(params: &[&str], positions: &[usize]) -> bool {
     positions
         .iter()
@@ -496,6 +677,7 @@ fn finish(
         ..field.origin
     };
     if let Some(spec) = field.box_spec {
+        origin.rotation = Rotation::None;
         if field.baseline {
             origin = origin.translate(0.0, -spec.height);
         }
@@ -515,6 +697,7 @@ fn finish(
         return Ok(());
     }
     if let Some(graphic @ Content::Raster { width, height, .. }) = field.graphic {
+        origin.rotation = Rotation::None;
         if field.baseline {
             origin = origin.translate(0.0, -f64::from(height));
         }
@@ -542,7 +725,14 @@ fn finish(
         let binding = field.number.as_deref();
         let data = barcode_data(reader, &mut barcode, &text, binding, location)?;
         if let Some(data) = data {
-            reader.barcode(origin, &data, barcode.style, binding, location)?;
+            reader.barcode_placed(
+                origin,
+                &data,
+                barcode.style,
+                !field.baseline,
+                binding,
+                location,
+            )?;
         }
     } else {
         if field.baseline {
@@ -556,11 +746,46 @@ fn finish(
                 "Device glyph width affects imported bounds; glyphs use the Vellum text style.",
             );
         }
-        reader.text(
+        let (text, box_width, align) = if let Some(block) = field.block {
+            let dynamic =
+                field.number.is_some() || reader.tokens.keys().any(|token| text.contains(token));
+            let text = if dynamic {
+                if block.max_lines > 1 && block.width > 0.0 {
+                    reader.builder.warn(
+                        "zpl_fb_dynamic",
+                        location,
+                        "Dynamic ^FB word wrapping is not recomputed at render time.",
+                    );
+                }
+                text
+            } else {
+                let (wrapped, truncated) =
+                    wrap_field_block(&text, block.width, block.max_lines, field.height);
+                if truncated {
+                    reader.builder.warn(
+                        "zpl_fb_truncated",
+                        location,
+                        "Field block text exceeded ^FB maximum line count and was truncated.",
+                    );
+                }
+                wrapped
+            };
+            (
+                text,
+                (block.width > 0.0).then_some(block.width),
+                block.align,
+            )
+        } else {
+            (text, None, Align::Left)
+        };
+        reader.text_in_box(
             origin,
             &text,
             field.height,
             horizontal,
+            box_width,
+            align,
+            !field.baseline,
             field.number.as_deref(),
         )?;
     }

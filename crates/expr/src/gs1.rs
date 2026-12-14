@@ -51,6 +51,7 @@ fn spec(ai: &str) -> Result<Spec, Gs1Error> {
         "420" => (1, 20, Text, false),
         "421" => (4, 12, CountryText, false),
         "422" => (3, 3, Numeric, false),
+        "91" | "92" | "93" | "94" | "95" | "96" | "97" | "98" | "99" => (1, 90, Text, false),
         _ if ai.len() == 4
             && ai.bytes().all(|b| b.is_ascii_digit())
             && matches!(
@@ -253,6 +254,11 @@ mod tests {
         assert!(Gs1Data::parse_hri("(01)09506000134353").is_err());
         assert!(Gs1Data::parse_hri("(17)250229").is_err());
         assert!(Gs1Data::parse_hri("(37)2A").is_err());
-        assert!(Gs1Data::parse_hri("(99)X").is_err());
+        assert!(Gs1Data::parse_hri("(89)X").is_err());
+
+        let internal = "(91)BIN-04(37)12(99)ZONE-A";
+        let gs1 = Gs1Data::parse_hri(internal).unwrap();
+        assert_eq!(gs1.wire(), "91BIN-04\u{1d}3712\u{1d}99ZONE-A");
+        assert_eq!(Gs1Data::parse_wire(&gs1.wire()).unwrap().hri(), internal);
     }
 }

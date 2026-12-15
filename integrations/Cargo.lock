@@ -994,6 +994,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
+name = "record-input"
+version = "1.0.0"
+dependencies = [
+ "calamine",
+ "ir",
+ "quick-xml",
+ "roxmltree",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1693,6 +1705,7 @@ dependencies = [
  "ir",
  "libloading",
  "quick-xml",
+ "record-input",
  "roxmltree",
  "rumqttc",
  "rusqlite",

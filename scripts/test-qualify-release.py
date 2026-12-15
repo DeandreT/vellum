@@ -73,6 +73,50 @@ def archive(directory, tag):
         (directory / (name + ".sigstore.json")).write_text("synthetic")
 
 
+class Inventory(unittest.TestCase):
+    def test_untagged_inventory(self):
+        original = gate.git
+
+        def git(*args):
+            return "" if args[0] == "status" else original(*args)
+
+        with (patch.object(gate.sys, "argv", ["qualify-release.py", "inventory"]),
+              patch.object(gate, "git", git),
+              patch.object(gate, "api", side_effect=AssertionError("offline only")),
+              patch.object(gate.sys, "stdout", io.StringIO()) as output,
+              patch.object(gate.sys, "stderr", io.StringIO()) as error):
+            gate.main()
+        report = gate.parse(output.getvalue())
+        self.assertNotIn("Qualification-SHA256", error.getvalue())
+        self.assertEqual(report["profiles"], gate.template(RC, C)["profiles"])
+        self.assertIn("1.0.0", report["cases"]["BASE-L"]["row_evidence_only"])
+        for family in ("14-MEDIA/hardware:600dpi", "16-RESTORE/azure:blob",
+                       "15-DB/windows:oledb-msoledbsql19:wms"):
+            self.assertEqual(report["profiles"][family]["default"]["evidence"], "")
+        with self.assertRaises(ValueError):
+            gate.freeze(report, RC, C)
+
+    def test_incomplete_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = (gate.ROOT / "QUALIFICATION.md").read_text()
+            variants = (gate.ROOT / "qualification/variants.txt").read_text()
+            (root / "qualification").mkdir()
+            with patch.object(gate, "ROOT", root):
+                (root / "qualification/variants.txt").write_text(variants)
+                lines = matrix.splitlines()
+                index = next(i for i, line in enumerate(lines) if line.startswith("| `11-WPKG`"))
+                lines[index] = lines[index].rsplit("|", 2)[0] + "|  |"
+                (root / "QUALIFICATION.md").write_text("\n".join(lines))
+                with self.assertRaisesRegex(ValueError, "incomplete matrix row"):
+                    gate.planning_inventory(C)
+                (root / "QUALIFICATION.md").write_text(matrix)
+                (root / "qualification/variants.txt").write_text("\n".join(
+                    line for line in variants.splitlines() if not line.startswith("14-MEDIA ")))
+                with self.assertRaisesRegex(ValueError, "expected fields"):
+                    gate.planning_inventory(C)
+
+
 class Synthetic(unittest.TestCase):
     def setUp(self):
         self.plan = inventory()

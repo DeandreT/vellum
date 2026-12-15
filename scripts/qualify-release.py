@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEX = r"[0-9a-f]{64}"
 COMMIT = r"[0-9a-f]{40}"
 IMAGES = ("vellum-service", "vellum-operations")
+CASE_ROW = re.compile(r"^\| `([\w-]+)` \|", re.MULTILINE)
 
 
 def require(condition, message):
@@ -83,7 +84,7 @@ def api(path):
 
 def policy():
     matrix = (ROOT / "QUALIFICATION.md").read_text()
-    cases = re.findall(r"^\| `([\w-]+)` \|", matrix, re.MULTILINE)
+    cases = CASE_ROW.findall(matrix)
     require(len(cases) == len(set(cases)) == 39, "review matrix revision and policy")
     variants = {}
     for line in (ROOT / "qualification/variants.txt").read_text().splitlines():
@@ -119,13 +120,37 @@ def identity(tag, commit):
             "signer": f"https://github.com/{REPO}/.github/workflows/release.yml@{ref}"}
 
 
-def template(tag, commit):
-    check(RC, tag)
+def profile_template():
     profile = dict.fromkeys(("owner", "edition", "workflow", "environment", "inputs_sha256",
                              "path_sha256", "evidence", "expected"), "")
+    return {key: {"default": profile.copy()} for key in policy()}
+
+
+def template(tag, commit):
+    check(RC, tag)
     return {"candidate": identity(tag, commit), "revisions": revisions(), "frozen_at": "",
             "prerequisites": {}, "appendix": {}, "images": dict.fromkeys(IMAGES),
-            "profiles": {key: {"default": profile.copy()} for key in policy()}}
+            "profiles": profile_template()}
+
+
+def planning_inventory(commit):
+    """Index the tracked evidence beside minimum families, never as cell results."""
+    profiles = profile_template()
+    cases = {}
+    for number, line in enumerate((ROOT / "QUALIFICATION.md").read_text().splitlines(), 1):
+        match = CASE_ROW.match(line)
+        if not match:
+            continue
+        fields = [field.strip() for field in line.split("|")[1:-1]]
+        require(len(fields) == 5 and all(fields), f"incomplete matrix row at line {number}")
+        _, capability, inputs, criterion, evidence = fields
+        cases[match[1]] = {
+            "matrix_line": number, "capability": capability, "inputs": inputs,
+            "criterion": criterion, "row_evidence_only": evidence,
+        }
+    exact(cases, {family.split("/")[0] for family in profiles})
+    return {"scope": "planning only; no profile results or release decision",
+            "source": commit, "revisions": revisions(), "cases": cases, "profiles": profiles}
 
 
 def receipt(record, earliest=None, latest=None):
@@ -362,14 +387,22 @@ def skeleton(inventory, intake, previous):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("template", "freeze", "preflight", "publish",
+    parser.add_argument("action", choices=("inventory", "template", "freeze", "preflight", "publish",
                                            "prepare", "evaluate", "consume"))
-    parser.add_argument("tag")
+    parser.add_argument("tag", nargs="?")
     parser.add_argument("--document", type=Path)
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--artifact-id")
     args = parser.parse_args()
     tag = args.tag
+    if args.action == "inventory":
+        if any(value is not None for value in (tag, args.document, args.directory, args.artifact_id)):
+            parser.error("inventory takes no tag or release inputs")
+        require(not git("status", "--porcelain"), "use a clean source checkout")
+        print(json.dumps(planning_inventory(git("rev-parse", "HEAD")), indent=2, sort_keys=True))
+        return
+    if not tag:
+        parser.error("a release tag is required")
     if args.action in ("preflight", "publish") and not track(tag):
         return
     require(track(tag), "not a 2.0 milestone tag")

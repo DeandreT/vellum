@@ -16,6 +16,28 @@ or establish a person's authority from a name. Protect main, release tags
 and repository variable administration for release maintainers. Do not accept
 a PR artifact, user-supplied callback, or a successful checklist as evidence.
 
+## Inventory before choosing a candidate
+
+From a clean checkout, run `python3 -B scripts/qualify-release.py inventory`
+and redirect stdout to a private file outside the checkout. This offline
+view needs no release version, tag or hosted access. It emits no decision
+pin. `source` and `revisions` identify the snapshot; `profiles` is the same
+minimum family expansion and blank profile shape used by `template`.
+
+For each `case/family` key, look up `cases[case]` and the indicated line in
+`QUALIFICATION.md` at `source`. Follow its evidence links and compare the
+actual artifact identity, edition, environment, inputs and tested behavior
+with that specific family. `row_evidence_only` is context, never a result
+inherited by all variants. Keep historical matches scoped to their original
+version. A rehearsal, different provider or software capture does not cover
+a public archive, another driver or a physical device. Reconcile newer issue
+receipts separately; an empty evidence field means no destination is assigned.
+
+Use the profile section to draft the appendix below. Leave unresolved
+families visible, including external dependencies. Once a source is chosen,
+regenerate `template`, reconcile revisions and transfer only reviewed profile
+definitions. Never submit the inventory as a freeze or execution receipt.
+
 ## Freeze before the candidate tag
 
 ```bash

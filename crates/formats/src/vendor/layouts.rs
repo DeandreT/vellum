@@ -765,10 +765,10 @@ fn glabels_fonts(builder: &mut Builder, node: Node<'_, '_>, location: &str, font
                 location,
                 format!("Mapped source font {family:?} to built-in monospace; source font metrics are not preserved."),
             ),
-            None => builder.migration_blocker(
+            None | Some(FontTarget::Embedded(_)) => builder.migration_blocker(
                 crate::migration::REQUIRED_FONT,
                 location,
-                format!("Source font {family:?} requires an explicit font map."),
+                format!("Source font {family:?} requires an explicit font map to monospace."),
             ),
         }
     }

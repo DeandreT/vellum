@@ -143,16 +143,26 @@ pub(crate) fn export(scene: &Scene<'_>, html: bool) -> Result<Vec<u8>, FormatErr
                 Content::Raster {
                     width,
                     height,
-                    grayscale,
+                    grayscale: samples,
+                }
+                | Content::RgbRaster {
+                    width,
+                    height,
+                    rgb: samples,
                 } => {
+                    let color = if matches!(el.content, Content::RgbRaster { .. }) {
+                        png::ColorType::Rgb
+                    } else {
+                        png::ColorType::Grayscale
+                    };
                     let adjusted;
-                    let gray = if el.reverse {
-                        adjusted = grayscale.iter().map(|gray| 255 - gray).collect::<Vec<_>>();
+                    let pixels = if el.reverse {
+                        adjusted = samples.iter().map(|v| 255 - v).collect::<Vec<_>>();
                         &adjusted
                     } else {
-                        grayscale
+                        samples
                     };
-                    let data = STANDARD.encode(png_bytes(*width, *height, gray, None)?);
+                    let data = STANDARD.encode(png_bytes(*width, *height, pixels, color, None)?);
                     let _ = write!(
                         output,
                         "<image width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" image-rendering=\"pixelated\" href=\"data:image/png;base64,{data}\"/>"

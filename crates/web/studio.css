@@ -146,6 +146,8 @@ summary { cursor: pointer; padding: .3rem 0; font-size: .81rem; font-weight: 700
 }
 .drawer-head { display: flex; justify-content: space-between; align-items: center; }
 .drawer > p { font-size: .81rem; line-height: 1.46; }
+.drawer .import-options:not([hidden]) { display: contents; }
+.everyday .drawer button[hidden] { display: none; }
 .drawer textarea, .drawer input[type=file] { background: #101721; }
 .import-results { border-top: 1px solid var(--border); padding-top: .7rem; }
 .import-error { margin: .35rem 0; color: #ffcb87; font-size: .8rem; }
@@ -247,6 +249,9 @@ summary { cursor: pointer; padding: .3rem 0; font-size: .81rem; font-weight: 700
 .everyday .recent strong { margin-right: auto; overflow-wrap: anywhere; }
 .everyday dialog { width: min(460px,94vw); padding: 27px; border: 0; border-radius: 17px; color: inherit; box-shadow: 0 18px 60px #0b162b33; }
 .everyday dialog::backdrop { background: #111e3266; }
+.everyday .local-sets { display: grid; gap: 10px; margin-block: 12px; min-width: 0; overflow-wrap: anywhere; }
+.everyday .local-sets .action-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.everyday .local-sets :is(input,select) { min-width: 0; max-width: 100%; }
 .everyday dialog label { margin-block: 16px; font-weight: 550; }
 .everyday dialog :is(input,select) { font-weight: 450; }
 .everyday .list-dialog .disclosure { margin: 12px 0; color: var(--muted); }

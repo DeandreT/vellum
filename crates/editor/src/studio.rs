@@ -21,6 +21,7 @@ use crate::{Axis, EditError, Editor, Guide, Snap};
 
 mod authoring;
 pub mod batch;
+pub(super) mod btw;
 pub mod list;
 pub mod sheet;
 pub mod stock;
@@ -192,6 +193,7 @@ pub enum Property {
     RunFont(usize),
     RunUnderline(usize),
     Module,
+    MatrixGrid,
     Expression,
     ShowWhen,
     RepeatTable,
@@ -246,6 +248,7 @@ impl Property {
             Self::RunFont(_) => "Run font (blank = inherit)",
             Self::RunUnderline(_) => "Underline (yes/no)",
             Self::Module => "Module (mm)",
+            Self::MatrixGrid => "ECC200 square grid (modules or auto)",
             Self::Expression => "Binding expression (JSON)",
             Self::ShowWhen => "Show layer when (boolean field; blank = always)",
             Self::RepeatTable => "Repeat from table",
@@ -490,6 +493,12 @@ impl Studio {
         png: Option<(&str, &[u8])>,
     ) -> Result<(), StudioError> {
         let path = Path::new(name);
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("btw"))
+        {
+            self.clear_btw_sources();
+        }
         if bytes.len() > formats::MAX_INPUT_BYTES
             || mapping_json.is_some_and(|mapping| mapping.len() > formats::MAX_INPUT_BYTES)
         {
@@ -520,9 +529,6 @@ impl Studio {
             }
         } else {
             let format = InputFormat::from_path(path)?;
-            if format == InputFormat::Btw {
-                return Err(FormatError::BarTenderBinary.into());
-            }
             let options = ImportOptions {
                 dpi: self.dpi,
                 tokens: token_map(tokens)?,
@@ -574,6 +580,7 @@ impl Studio {
     }
 
     fn swap_draft(&mut self, next: Draft) {
+        self.clear_btw_sources();
         let previous = Draft {
             editor: std::mem::replace(&mut self.editor, next.editor),
             inputs: std::mem::replace(&mut self.inputs, next.inputs),
@@ -771,6 +778,15 @@ impl Studio {
             }
             Content::Barcode { style, value } => {
                 properties.push((Property::Module, style.module.mm().to_string()));
+                match style.symbology {
+                    ir::Symbology::DataMatrix | ir::Symbology::Gs1DataMatrix => {
+                        properties.push((Property::MatrixGrid, "auto".into()))
+                    }
+                    ir::Symbology::DataMatrixSquare(n) | ir::Symbology::Gs1DataMatrixSquare(n) => {
+                        properties.push((Property::MatrixGrid, n.to_string()))
+                    }
+                    _ => {}
+                }
                 if let Expr::Literal(text) = value {
                     properties.push((Property::BarcodeValue, text.clone()));
                 }
@@ -924,6 +940,34 @@ impl Studio {
                 Content::Barcode { style, .. } => style.module = length()?,
                 _ => return Err(invalid("a barcode element")),
             },
+            Property::MatrixGrid => {
+                let Content::Barcode { style, .. } = &mut selected.content else {
+                    return Err(invalid("a Data Matrix element"));
+                };
+                use ir::Symbology::{
+                    DataMatrix, DataMatrixSquare, Gs1DataMatrix, Gs1DataMatrixSquare,
+                };
+                let gs1 = match style.symbology {
+                    DataMatrix | DataMatrixSquare(_) => false,
+                    Gs1DataMatrix | Gs1DataMatrixSquare(_) => true,
+                    _ => return Err(invalid("a Data Matrix element")),
+                };
+                style.symbology = if text.trim() == "auto" {
+                    if gs1 { Gs1DataMatrix } else { DataMatrix }
+                } else {
+                    let n = text
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|&n| ir::Symbology::valid_square_grid(n))
+                        .ok_or_else(|| invalid("a supported square ECC200 side length or auto"))?;
+                    if gs1 {
+                        Gs1DataMatrixSquare(n)
+                    } else {
+                        DataMatrixSquare(n)
+                    }
+                };
+            }
             Property::Expression => {
                 let value: Expr = serde_json::from_str(text)?;
                 selected.content = match selected.content {
@@ -977,6 +1021,7 @@ impl Studio {
 
     /// Swap this draft's preview snapshot after the complete record validates.
     pub fn load_preview_data(&mut self, bytes: &[u8]) -> Result<(), StudioError> {
+        self.clear_btw_sources();
         if bytes.len() > formats::MAX_INPUT_BYTES {
             return Err(FormatError::InputTooLarge.into());
         }
@@ -988,6 +1033,7 @@ impl Studio {
     }
 
     pub fn set_variable(&mut self, name: &str, text: &str) -> Result<(), StudioError> {
+        self.clear_btw_sources();
         let kind = self
             .editor
             .template()
@@ -1036,6 +1082,7 @@ impl Studio {
     }
 
     fn check_variables(&self) -> Result<(), StudioError> {
+        self.check_btw_selection()?;
         if let Some(error) = self
             .inputs
             .list_errors
@@ -1068,6 +1115,7 @@ impl Studio {
 
     /// Draft previews may omit individually invalid elements; printable output always uses `render`.
     pub fn preview(&self, format: OutputFormat, dpi: Dpi) -> Result<Preview, StudioError> {
+        self.check_btw_selection()?;
         // Draft omission cannot help when a missing list cell resolves to a saved default.
         if !self.inputs.list_errors.is_empty() {
             self.check_variables()?;
@@ -1108,6 +1156,11 @@ impl Studio {
                     let Some(index) = template.elements.iter().position(|el| &el.id == id) else {
                         return Err(error.into());
                     };
+                    if matches!(&template.elements[index].content,Content::Barcode{style,..} if matches!(style.symbology,ir::Symbology::DataMatrixSquare(_)|ir::Symbology::Gs1DataMatrixSquare(_)))
+                        && !matches!(error, FormatError::Binding { .. })
+                    {
+                        return Err(error.into());
+                    }
                     let draft = draft.get_or_insert_with(|| self.editor.template().clone());
                     let omitted = draft.elements.remove(index);
                     draft.locked_layers.remove(&omitted.id);

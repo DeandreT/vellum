@@ -48,6 +48,7 @@ pub enum SidePanel {
 pub struct Desktop {
     pub ui: everyday::Workspace,
     pub list: Option<everyday::list::WorkingList>,
+    pub numbering: Option<everyday::numbering::Job>,
     pub studio: Studio,
     pub search: Entity<InputLine>,
     pub guide_position: Entity<InputLine>,
@@ -55,6 +56,7 @@ pub struct Desktop {
     pub variables: Vec<(String, Entity<InputLine>)>,
     pub input: Entity<InputLine>,
     pub mappings: Entity<InputLine>,
+    pub choice_name: Entity<InputLine>,
     pub png_reference: Entity<InputLine>,
     pub png_path: Entity<InputLine>,
     pub text_font: Entity<InputLine>,
@@ -101,6 +103,7 @@ impl Desktop {
         let mut view = Self {
             ui: everyday::Workspace::new(cx),
             list: None,
+            numbering: None,
             studio,
             search,
             guide_position: box_field("12.5", cx),
@@ -110,6 +113,7 @@ impl Desktop {
             variables: Vec::new(),
             input: box_field("Local label file path", cx),
             mappings: box_field("Optional local mapping JSON path", cx),
+            choice_name: box_field("Choice name", cx),
             png_reference: box_field("Exact SVG image reference", cx),
             png_path: box_field("Optional local PNG file path", cx),
             fallback: box_field("Optional .zpl / .prn path", cx),
@@ -234,6 +238,11 @@ impl Desktop {
     }
 
     pub(crate) fn changed_document(&mut self, cx: &mut Context<Self>) {
+        self.numbering = None;
+        self.import_error = None;
+        self.ui.mapping_source = None;
+        self.choice_name
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.ui.active = true;
         self.ui.dirty = self.studio.is_blank()
             || self.studio.editor.can_undo()
@@ -435,7 +444,7 @@ impl Desktop {
             Err(error) => {
                 // Live properties have no raw draft in Studio. If the editor
                 // rejects a change, keep the field aligned with the accepted edit.
-                if typing {
+                if typing || self.studio.is_btw_form() {
                     self.sync_fields(cx);
                 }
                 self.notice = error.to_string();
@@ -444,7 +453,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn sync_fields(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_fields(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = &mut self.presentation {
             panel.sync(self.studio.editor.template(), cx);
         }
@@ -564,7 +573,10 @@ impl Desktop {
                 self.queue_preview(cx);
             }
             Field::Property(key) if committed || (!self.ui.precision() && everyday::live(*key)) => {
-                self.apply_edit(cx, |state| state.set_property(*key, text), !committed)
+                self.apply_edit(cx, |state| state.set_property(*key, text), !committed);
+                if *key == Property::MatrixGrid {
+                    self.sync_fields(cx);
+                }
             }
             Field::Dpi if committed => match text
                 .trim()
@@ -596,11 +608,22 @@ impl Desktop {
             cx.notify();
             return;
         }
+        // Capture and linked SVG settings can be left over from another import.
+        let btw = crate::documents::is_btw(&path);
+        if btw && self.studio.is_btw_form() {
+            self.studio.clear_btw_sources();
+            self.sync_fields(cx);
+            self.refresh(cx);
+        }
         let fallback = self.fallback.read(cx).text().trim().to_owned();
         let mappings = self.mappings.read(cx).text().trim().to_owned();
         let png_reference = self.png_reference.read(cx).text().to_owned();
         let png_path = self.png_path.read(cx).text().trim().to_owned();
-        let tokens = self.tokens.read(cx).text().to_owned();
+        let tokens = if btw {
+            String::new()
+        } else {
+            self.tokens.read(cx).text().to_owned()
+        };
         let Some(dpi) = self
             .dpi_field
             .read(cx)
@@ -618,24 +641,12 @@ impl Desktop {
         self.busy = true;
         self.notice = "Reading label file…".into();
         let load = cx.background_executor().spawn(async move {
-            if formats::InputFormat::from_path(&path).ok() == Some(formats::InputFormat::Btw) {
-                return Ok((path, Vec::new(), None, None, None));
-            }
-            let bytes = io::read_label(&path)?;
-            let fallback = (!fallback.is_empty())
+            let mapping = (!mappings.is_empty()).then(|| std::path::Path::new(&mappings));
+            let (bytes, mappings) = crate::documents::read_inputs(&path, mapping)?;
+            let fallback = (!btw && !fallback.is_empty())
                 .then(|| io::read_label(&PathBuf::from(fallback)))
                 .transpose()?;
-            let mappings = (!mappings.is_empty())
-                .then(|| {
-                    io::read_label(&PathBuf::from(mappings)).map_err(|error| {
-                        std::io::Error::new(
-                            error.kind(),
-                            format!("Could not read import mapping: {error}"),
-                        )
-                    })
-                })
-                .transpose()?;
-            let png = (!png_path.is_empty())
+            let png = (!btw && !png_path.is_empty())
                 .then(|| {
                     io::read_label(&PathBuf::from(png_path)).map_err(|error| {
                         std::io::Error::new(
@@ -665,7 +676,12 @@ impl Desktop {
                         ) {
                             Ok(()) => {
                                 view.changed_document(cx);
-                                view.notice = "Imported into the draft.".into();
+                                view.notice = if btw {
+                                    crate::documents::BTW_OPENED
+                                } else {
+                                    "Imported into the draft."
+                                }
+                                .into();
                             }
                             Err(error) => {
                                 view.studio.dpi = previous;
@@ -724,6 +740,11 @@ impl Desktop {
 
     pub fn load_preview_data(&mut self, cx: &mut Context<Self>) {
         if self.busy {
+            return;
+        }
+        if !self.studio.btw_choices().is_empty() {
+            self.notice = "Choose Manual entry before loading a single preview record.".into();
+            cx.notify();
             return;
         }
         let path = PathBuf::from(self.input.read(cx).text().trim());
@@ -929,6 +950,20 @@ impl Desktop {
         }
         if self.list.is_some() {
             self.list_key(key, modifiers.shift, window, cx);
+            return;
+        }
+        if self.numbering.is_some() {
+            match key.as_str() {
+                "tab" if modifiers.shift => window.focus_prev(),
+                "tab" => window.focus_next(),
+                "escape" => {
+                    self.numbering = None;
+                    self.focus.focus(window);
+                    cx.notify();
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
             return;
         }
         if key == "tab" {

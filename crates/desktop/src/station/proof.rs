@@ -70,7 +70,7 @@ pub(super) fn render(svg: &str) -> Result<Vec<u8>> {
     if !pixels
         .pixels()
         .iter()
-        .any(|p| p.alpha() > 0 && p.red() < 128)
+        .any(|p| p.alpha() > 0 && p.red().min(p.green()).min(p.blue()) < 128)
     {
         return Err(UNAVAILABLE);
     }
@@ -120,9 +120,9 @@ fn paint(
                 let usvg::ImageKind::PNG(data) = image.kind() else {
                     return Err(UNAVAILABLE);
                 };
-                // Check the 8-bit grayscale IHDR before the decoder allocates.
+                // Only the renderer's 8-bit grayscale and RGB profiles.
                 if !image.is_visible()
-                    || data.get(24..26) != Some(&[8, 0])
+                    || !matches!(data.get(24..26), Some([8, 0 | 2]))
                     || !data.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
                 {
                     return Err(UNAVAILABLE);
@@ -198,6 +198,27 @@ mod tests {
 
     fn proof(svg: &str) -> tiny_skia::Pixmap {
         tiny_skia::Pixmap::decode_png(&render(svg).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn published_rgb_preserves_channel_order_and_row_orientation() {
+        let mut carton =
+            Template::from_json(include_bytes!("../../../../examples/carton-4x6.vellum")).unwrap();
+        let mm = |v| Length::new(v, Unit::Mm).unwrap();
+        let mut logo = carton.elements[0].clone();
+        logo.bounds = ir::Bounds {
+            x: mm(10.),
+            y: mm(10.),
+            width: mm(20.),
+            height: mm(20.),
+        };
+        logo.content = Content::rgb_raster(1, 2, vec![255, 0, 32, 255, 128, 0]).unwrap();
+        carton.elements = vec![logo];
+        let image = proof(&published(&carton));
+        for (y, expected) in [(120, [255, 0, 32]), (200, [255, 128, 0])] {
+            let p = image.pixel(160, y).unwrap();
+            assert_eq!([p.red(), p.green(), p.blue()], expected);
+        }
     }
 
     #[test]

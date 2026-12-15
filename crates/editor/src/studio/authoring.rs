@@ -217,6 +217,7 @@ impl Studio {
         self.editor.insert(Element {
             id,
             show_when: None,
+            position: None,
             name: kind.title().into(),
             bounds,
             content,

@@ -11,7 +11,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, HtmlInputElement, KeyboardEvent};
 
 use crate::{
-    browser::{LocalFile, copy_text, download, from_url, mutate, notice, read_file},
+    browser::{LocalFile, copy_text, download, from_url, mutate, notice, read_file, store_url},
     canvas::canvas,
 };
 
@@ -22,6 +22,7 @@ mod batch;
 mod everyday;
 mod presentation;
 mod sheet;
+mod sources;
 mod stock;
 
 pub fn app() -> impl IntoView {
@@ -375,6 +376,7 @@ fn content_name(content: &ir::Content) -> &'static str {
         Line { .. } => "Line",
         Ellipse { .. } => "Ellipse",
         Raster { .. } => "Raster image",
+        RgbRaster { .. } => "RGB raster image",
         Vector { .. } => "Vector graphic",
     }
 }
@@ -477,10 +479,14 @@ fn inspector(studio: State, status: Status) -> impl IntoView {
                 <summary>"Variable data" <span class="count">{move || variables.with(Vec::len)}</span></summary>
                 <label class="check muted">
                     <input type="checkbox" prop:checked=move || studio.with(|s| s.save_defaults)
+                        disabled=move ||studio.with(|s|!s.btw_choices().is_empty())
                         on:change=move |e| mutate(studio, status, |s| { s.save_defaults = event_target_checked(&e); Ok(()) }) />
                     "Save edits as draft defaults"
                 </label>
-                {preview_data_controls(studio, status)}
+                {sources::controls(studio, status)}
+                <Show when=move ||studio.with(|s| !s.is_btw_form())>
+                    {move ||preview_data_controls(studio, status)}
+                </Show>
                 <div class="data-grid">
                     <For each=move || variables.get() key=|(name,kind)| (name.clone(), *kind as u8)
                         children=move |(name,kind)| data_field(studio,status,name,kind) />
@@ -499,6 +505,20 @@ fn property(
     value: String,
     locked: bool,
 ) -> impl IntoView {
+    if key == Property::MatrixGrid {
+        return view! {
+            <label class="wide">
+                <span>{key.title()}</span>
+                <input readonly=locked prop:value=value on:change=move |e| {
+                    let input=event_target::<HtmlInputElement>(&e);
+                    mutate(studio,status,|s|s.set_property(key,&input.value()));
+                    if let Some((_,accepted))=studio.with_untracked(|s|s.properties().into_iter().find(|(k,_)|*k==key)) {
+                        input.set_value(&accepted);
+                    }
+                }/>
+            </label>
+        }.into_any();
+    }
     if matches!(key, Property::RepeatCondition | Property::RepeatColumns) {
         return view! {
             <label class="wide">
@@ -668,6 +688,7 @@ fn data_field(studio: State, status: Status, name: String, kind: ValueType) -> i
         <label>
             <span>{name}<small>{format!("{kind:?}")}</small></span>
             <input autocomplete="off" spellcheck="false" id=id
+                readonly=move ||studio.with(|s|!s.btw_choices().is_empty())
                 aria-invalid=move || error.with(Option::is_some).to_string()
                 title=move || error.get()
                 prop:value=move || studio.with(|s| s.variable_text(&read))
@@ -750,6 +771,9 @@ fn import_drawer(studio: State, status: Status, open: RwSignal<bool>) -> impl In
     }
 }
 
+const BTW_OPENED: &str =
+    "Review the imported layout. Save label downloads an editable .vpack copy.";
+
 #[derive(Clone, Copy)]
 struct ImportFile {
     file: RwSignal<Option<LocalFile>>,
@@ -774,6 +798,21 @@ impl ImportFile {
         self.loading.get() || self.selected.get() && self.file.with(Option::is_none)
     }
 
+    fn clear(self) {
+        self.selected.set(false);
+        self.error.set(None);
+        read_file(None, self.file, self.generation, self.loading, self.error);
+    }
+
+    fn open_btw(
+        self,
+        studio: &mut Studio,
+        label: &LocalFile,
+    ) -> Result<(), editor::studio::StudioError> {
+        self.file
+            .with_untracked(|mapping| label.open(studio, mapping.as_ref()))
+    }
+
     fn control(
         self,
         label: &'static str,
@@ -796,9 +835,7 @@ impl ImportFile {
                     if let Some(input) = node.get() {
                         input.set_value("");
                     }
-                    self.selected.set(false);
-                    self.error.set(None);
-                    read_file(None, self.file, self.generation, self.loading, self.error);
+                    self.clear();
                 }>{clear}</button>
             </Show>
             <Show when=move || self.error.with(Option::is_some)>
@@ -819,12 +856,27 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
     let pending_loading = RwSignal::new(false);
     let fallback_loading = RwSignal::new(false);
     let tokens = RwSignal::new(String::new());
+    let btw = move || pending.with(|file| file.as_ref().is_some_and(LocalFile::is_btw));
     let submit = move |_| {
         if !everyday::replace_allowed(studio, true) {
             return;
         }
         pending.with_untracked(|file| {
             if let Some(file) = file {
+                if file.is_btw() {
+                    match studio.try_update(|s| mapping.open_btw(s, file)) {
+                        Some(Ok(())) => {
+                            studio.with_untracked(store_url);
+                            status.set(Some(BTW_OPENED.into()));
+                            open.set(false);
+                        }
+                        Some(Err(error)) => {
+                            status.set(Some(format!("Could not open .btw. {error}")))
+                        }
+                        None => (),
+                    }
+                    return;
+                }
                 let fallback =
                     fallback.with_untracked(|file| file.as_ref().map(|f| f.bytes.clone()));
                 let reference = png_reference.get_untracked();
@@ -852,13 +904,15 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                 <div class="drawer-head"><div><span class="eyebrow">"INGEST"</span><h2>"Import a label"</h2></div>
                     <button aria-label="Close import" on:click=move |_| open.set(false)>"Close"</button>
                 </div>
-                <p class="muted">"Open editable printer captures, vector files and vendor label layouts. Files are read in this browser."</p>
+                <p class="muted">"Open .btw files directly, or import printer captures, artwork and other label layouts. Files stay in this browser."</p>
                 <label><span>"Label file"</span><input aria-label="Label file" type="file"
                     accept=".vellum,.vpack,.zpl,.epl,.epl2,.tspl,.tspl2,.cpcl,.svg,.pdf,.dymo,.label,.lbx,.glabels,.nlbl,.prn,.btw"
                     on:change=move |event| {
                         let input = event_target::<HtmlInputElement>(&event);
+                        status.set(None);
                         read_file(input.files().and_then(|files| files.get(0)), pending, pending_id, pending_loading, status);
                     } /></label>
+                <div class="import-options" hidden=btw>
                 <div class="property-grid">
                     <label><span>"Source / output DPI"</span><input type="number" min="1" max="4800"
                         prop:value=move || studio.with(|s| s.dpi.get().to_string())
@@ -868,24 +922,30 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                     <textarea rows="3" placeholder="{{SSCC}}=sscc\n%SKU%=sku" prop:value=move || tokens.get()
                         on:input=move |e| tokens.set(event_target_value(&e))></textarea>
                 </label>
-                <label><span>"NiceLabel fallback · optional ZPL / PRN"</span>
+                <label><span>".nlbl fallback · optional ZPL / PRN"</span>
                     <input type="file" accept=".zpl,.prn" on:change=move |event| {
                         let input = event_target::<HtmlInputElement>(&event);
                         read_file(input.files().and_then(|files| files.get(0)), fallback, fallback_id, fallback_loading, status);
                     } />
                 </label>
+                </div>
+                <Show when=btw>
+                    <p class="muted small">"Use a JSON mapping for fields and fonts if needed. Save label creates a separate .vpack copy."</p>
+                </Show>
                 {mapping.control("Import mapping · optional JSON", ".json,application/json", "Clear mapping")}
+                <div class="import-options" hidden=btw>
                 <label><span>"Linked SVG image reference"</span>
                     <input type="text" placeholder="Exact reference from the diagnostic"
                         on:input=move |event| png_reference.set(event_target_value(&event)) />
                 </label>
                 {png.control("Replacement PNG · optional local file", ".png,image/png", "Clear PNG")}
+                </div>
                 <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get()
-                    || fallback_loading.get() || mapping.blocked() || png.blocked()
+                    || mapping.blocked() || (!btw() && (fallback_loading.get() || png.blocked()))
                     on:click=submit>{move || if studio.with(|s| s.imported_source().is_some()) {
                         "Replace imported draft"
                      } else { "Import into draft" }}</button>
-                 <button disabled=move || pending_loading.get() || pending.with(|file| {
+                 <button hidden=btw disabled=move || pending_loading.get() || pending.with(|file| {
                          !file.as_ref().is_some_and(|file| {
                              std::path::Path::new(&file.name).extension().and_then(|ext| ext.to_str())
                                  .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
@@ -907,11 +967,12 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                              None => (),
                          }
                      }>"Insert SVG artwork into current label"</button>
-                <p class="muted small">"For a BarTender .btw file, select a Zebra ZPL printer and use Print to File. Import the resulting .prn or .zpl."</p>
                 <div class="import-results">
                     <h3>"Import diagnostics"</h3>
                     <p class="import-error" role="status" data-testid="import-message">{move || status.get()}</p>
-                    {move || diagnostic_list(studio.with(|s| s.editor.import_diagnostics().to_vec()))}
+                    <Show when=move || !btw()>
+                        {move || diagnostic_list(studio.with(|s| s.editor.import_diagnostics().to_vec()))}
+                    </Show>
                 </div>
             </aside>
     }

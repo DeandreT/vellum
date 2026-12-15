@@ -435,3 +435,17 @@ fn rotation(index: i32) -> Option<Rotation> {
         _ => None,
     }
 }
+
+pub(crate) fn require_monochrome(template: &ir::Template) -> Result<(), FormatError> {
+    if let Some(layer) = template
+        .elements
+        .iter()
+        .find(|e| matches!(e.content, ir::Content::RgbRaster { .. }))
+    {
+        return Err(FormatError::render(
+            &layer.id,
+            "monochrome thermal output cannot preserve RGB artwork; use color PNG, SVG or PDF output",
+        ));
+    }
+    Ok(())
+}

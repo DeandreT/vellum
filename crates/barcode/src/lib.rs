@@ -81,7 +81,10 @@ impl Modules {
 pub const fn quiet_zones(symbology: Symbology) -> [usize; 4] {
     match symbology {
         Symbology::Qr | Symbology::Gs1DigitalLinkQr => [4; 4],
-        Symbology::DataMatrix | Symbology::Gs1DataMatrix => [1; 4],
+        Symbology::DataMatrix
+        | Symbology::DataMatrixSquare(_)
+        | Symbology::Gs1DataMatrix
+        | Symbology::Gs1DataMatrixSquare(_) => [1; 4],
         Symbology::Pdf417 => [2; 4],
         Symbology::Ean13 => [0, 7, 0, 11],
         Symbology::Ean8 => [0, 7, 0, 7],
@@ -125,9 +128,29 @@ pub fn encode(symbology: Symbology, data: &str) -> Result<Modules, BarcodeError>
             }
             (size as usize, size as usize, bits, hri)
         }
-        Symbology::DataMatrix | Symbology::Gs1DataMatrix => {
+        Symbology::DataMatrix
+        | Symbology::DataMatrixSquare(_)
+        | Symbology::Gs1DataMatrix
+        | Symbology::Gs1DataMatrixSquare(_) => {
             let builder = DataMatrixBuilder::new().with_macros(false);
-            let matrix = if symbology == Symbology::Gs1DataMatrix {
+            let builder = if let Symbology::DataMatrixSquare(side)
+            | Symbology::Gs1DataMatrixSquare(side) = symbology
+            {
+                let side = usize::from(side);
+                let sizes = datamatrix::SymbolList::default()
+                    .enforce_square()
+                    .enforce_width_in(side..=side);
+                if sizes.is_empty() {
+                    return Err(invalid("unsupported square ECC200 grid"));
+                }
+                builder.with_symbol_list(sizes)
+            } else {
+                builder
+            };
+            let matrix = if matches!(
+                symbology,
+                Symbology::Gs1DataMatrix | Symbology::Gs1DataMatrixSquare(_)
+            ) {
                 let gs1 = Gs1Data::parse_hri(data)?;
                 gs1.validate_datamatrix()?;
                 // The leading FNC1 marks GS1; ASCII GS delimits non-predefined fields.
@@ -202,6 +225,22 @@ mod tests {
             .collect();
         assert_eq!(prefix, "1101001110011110101110");
         assert_eq!(code.width(), 156);
+    }
+
+    #[test]
+    fn square_ecc200_preserves_grid_and_rejects_capacity_overflow() {
+        for side in [16, 20, 24] {
+            let m = encode(Symbology::DataMatrixSquare(side), "LOT-17").unwrap();
+            assert_eq!((m.width(), m.height()), (side as usize, side as usize));
+            assert_eq!(m.quiet(), [1; 4]);
+            assert_eq!(
+                datamatrix::DataMatrix::decode(&m.bits, m.width()).unwrap(),
+                b"LOT-17"
+            );
+        }
+        assert!(encode(Symbology::DataMatrixSquare(17), "A").is_err());
+        assert!(encode(Symbology::DataMatrixSquare(20), &"Z".repeat(80)).is_err());
+        assert!(encode(Symbology::DataMatrix, &"Z".repeat(80)).is_ok());
     }
 
     #[test]

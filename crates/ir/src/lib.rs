@@ -1,5 +1,6 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
+mod decisions;
 mod package;
 mod rows;
 mod sheet;
@@ -12,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use decisions::{DecimalCase, DecimalOp, Position, decimal_digits};
 pub use package::{
     FormField, OperatorForm, RevisionPackage, Sha256Digest, TemplatePackageManifest,
 };
@@ -62,8 +64,10 @@ pub enum Invalid {
     ElementId(String),
     #[error("invalid geometry for element {0}")]
     Geometry(String),
+    #[error("invalid data-driven expression for {0}")]
+    Decision(String),
     #[error(
-        "invalid visibility for {0}: use a boolean field or boolean lookup on an ordinary layer"
+        "invalid visibility for {0}: use a boolean field, boolean lookup or supported text condition on an ordinary layer"
     )]
     LayerCondition(String),
     #[error("invalid group or group members: {0}")]
@@ -216,13 +220,47 @@ pub enum Symbology {
     Qr,
     Gs1DigitalLinkQr,
     DataMatrix,
+    /// ECC200 with a specified number of modules per side, excluding quiet zones.
+    DataMatrixSquare(u16),
     Gs1DataMatrix,
+    Gs1DataMatrixSquare(u16),
     Pdf417,
     Gs1DataBarOmnidirectional,
     Gs1DataBarLimited,
     Gs1DataBarExpanded,
     Gs1DataBarOmniCompositeA,
     UspsIntelligentMail,
+}
+
+impl Symbology {
+    pub fn valid_square_grid(side: u16) -> bool {
+        matches!(
+            side,
+            10 | 12
+                | 14
+                | 16
+                | 18
+                | 20
+                | 22
+                | 24
+                | 26
+                | 32
+                | 36
+                | 40
+                | 44
+                | 48
+                | 52
+                | 64
+                | 72
+                | 80
+                | 88
+                | 96
+                | 104
+                | 120
+                | 132
+                | 144
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,13 +356,45 @@ pub enum Content {
         height: u32,
         grayscale: Vec<u8>,
     },
+    /// Opaque source RGB8 triples in row-major order, without row padding.
+    /// A distinct tag makes grayscale-only readers reject the entire design.
+    RgbRaster {
+        width: u32,
+        height: u32,
+        #[serde(with = "rgb_bytes")]
+        rgb: Vec<u8>,
+    },
     Vector {
         path: Vec<PathOp>,
         style: ShapeStyle,
     },
 }
 
+// Numeric JSON arrays can exceed the 64 MiB input limit even for a single
+// valid design. RGB triples take exactly four base64 characters per pixel.
+mod rgb_bytes {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(rgb: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(rgb))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<u8>, D::Error> {
+        let encoded = String::deserialize(decoder)?;
+        if encoded.len() > super::MAX_PIXELS * 4 {
+            return Err(D::Error::custom("RGB artwork exceeds the pixel limit"));
+        }
+        STANDARD.decode(encoded).map_err(D::Error::custom)
+    }
+}
+
 impl Content {
+    pub fn rgb_raster(width: u32, height: u32, rgb: Vec<u8>) -> Option<Self> {
+        let image = Self::RgbRaster { width, height, rgb };
+        image.valid().then_some(image)
+    }
+
     pub fn expression(&self) -> Option<&Expr> {
         match self {
             Self::Field { value, .. }
@@ -372,7 +442,10 @@ impl Content {
             Self::Text { style, .. } | Self::Field { style, .. } => style.size > Length::ZERO,
             Self::ShapedText { style, .. } | Self::RichText { style, .. } => style.valid(),
             Self::RepeatRows { .. } => true,
-            Self::Barcode { style, .. } => style.module > Length::ZERO,
+            Self::Barcode { style, .. } => {
+                style.module > Length::ZERO
+                    && !matches!(style.symbology,Symbology::DataMatrixSquare(n)|Symbology::Gs1DataMatrixSquare(n) if !Symbology::valid_square_grid(n))
+            }
             Self::Rectangle { style } | Self::Ellipse { style } => shape(style),
             Self::Line { end, stroke } => *end != Point::default() && *stroke > Length::ZERO,
             Self::Raster {
@@ -382,6 +455,13 @@ impl Content {
             } => {
                 let pixels = u64::from(*width) * u64::from(*height);
                 pixels > 0 && pixels <= MAX_PIXELS as u64 && grayscale.len() as u64 == pixels
+            }
+            Self::RgbRaster { width, height, rgb } => {
+                let pixels = u64::from(*width) * u64::from(*height);
+                *width <= 8192
+                    && *height <= 8192
+                    && (1..=MAX_PIXELS as u64).contains(&pixels)
+                    && rgb.len() as u64 == pixels * 3
             }
             Self::Vector { path, style } => {
                 shape(style) && matches!(path.first(), Some(PathOp::Move { .. })) && path.len() > 1
@@ -405,6 +485,8 @@ pub struct Element {
     pub reverse: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_when: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
     pub content: Content,
 }
 
@@ -414,6 +496,8 @@ fn layer_condition(expr: &Expr, schema: &Schema) -> bool {
     let kind = |name: &str| schema.get(name).map(|variable| variable.kind);
     match expr {
         Expr::Field(name) => kind(name) == Some(ValueType::Boolean),
+        Expr::Present(_) | Expr::TextEquals { .. } => expr.valid_decisions(schema),
+        Expr::DecimalCases { .. } => expr.valid_cases(schema, |v| matches!(v, "true" | "false")),
         Expr::Lookup {
             table,
             key,
@@ -557,11 +641,13 @@ impl Template {
             }
             self.placed_bounds(element.bounds)
                 .map_err(|_| Invalid::Geometry(element.id.clone()))?;
-            if let Content::Raster { grayscale, .. } = &element.content {
-                retained_pixels += grayscale.len();
-                if retained_pixels > MAX_RETAINED_PIXELS {
-                    return Err(Invalid::RasterBudget);
-                }
+            retained_pixels += match &element.content {
+                Content::Raster { grayscale, .. } => grayscale.len(),
+                Content::RgbRaster { rgb, .. } => rgb.len() / 3,
+                _ => 0,
+            };
+            if retained_pixels > MAX_RETAINED_PIXELS {
+                return Err(Invalid::RasterBudget);
             }
             let rows = match &element.content {
                 Content::RichText { spans, .. } => {
@@ -579,12 +665,20 @@ impl Template {
             {
                 return Err(Invalid::LayerCondition(element.id.clone()));
             }
+            if let Some(position) = &element.position
+                && (rows.is_some() || !position.valid(&self.variables))
+            {
+                return Err(Invalid::Decision(element.id.clone()));
+            }
             for expression in element
                 .content
                 .expression()
                 .into_iter()
                 .chain(rows.into_iter().flat_map(RowsLayout::expressions))
             {
+                if !expression.valid_decisions(&self.variables) {
+                    return Err(Invalid::Decision(element.id.clone()));
+                }
                 let mut unknown = None;
                 expression.visit_fields(&mut |field| {
                     if unknown.is_none() && !self.variables.contains_key(field) {

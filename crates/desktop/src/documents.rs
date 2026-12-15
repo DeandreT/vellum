@@ -1,4 +1,8 @@
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use editor::studio::{Output, Sample, Studio, StudioError};
 use formats::OutputFormat;
@@ -15,7 +19,29 @@ pub enum Action {
     Blank,
     Import,
     Open,
+    MapBtw(PathBuf),
     Recent(PathBuf),
+}
+
+pub(crate) const BTW_OPENED: &str =
+    "Review the imported layout. Save label creates an editable .vpack copy.";
+
+pub(crate) fn is_btw(path: &Path) -> bool {
+    formats::InputFormat::from_path(path).ok() == Some(formats::InputFormat::Btw)
+}
+
+pub(crate) fn read_inputs(
+    path: &Path,
+    mapping: Option<&Path>,
+) -> std::io::Result<(Vec<u8>, Option<Vec<u8>>)> {
+    let bytes = io::read_label(path)?;
+    let json = mapping.map(io::read_label).transpose().map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("Could not read import mapping: {error}"),
+        )
+    })?;
+    Ok((bytes, json))
 }
 
 #[derive(Default)]
@@ -110,15 +136,24 @@ impl Desktop {
             },
             Action::Blank => self.create_blank(cx),
             Action::Import => self.import(cx),
-            Action::Recent(path) => self.read_document(path, cx),
-            Action::Open => {
+            Action::Recent(path) => self.read_document(path, None, cx),
+            Action::Open | Action::MapBtw(_) => {
+                let source = match action {
+                    Action::MapBtw(path) => Some(path),
+                    _ => None,
+                };
+                let title = if source.is_some() {
+                    "Choose a field and font mapping (.json)"
+                } else {
+                    "Open label"
+                };
                 self.busy = true;
                 self.ui.picker = true;
                 let prompt = cx.prompt_for_paths(PathPromptOptions {
                     files: true,
                     directories: false,
                     multiple: false,
-                    prompt: Some("Open label".into()),
+                    prompt: Some(title.into()),
                 });
                 cx.spawn(async move |entity, cx| {
                     let result = prompt.await;
@@ -129,7 +164,11 @@ impl Desktop {
                             match result {
                                 Ok(Ok(Some(paths))) => {
                                     if let Some(path) = paths.into_iter().next() {
-                                        view.read_document(path, cx);
+                                        if let Some(source) = source {
+                                            view.read_document(source, Some(path), cx);
+                                        } else {
+                                            view.read_document(path, None, cx);
+                                        }
                                     }
                                 }
                                 Ok(Ok(None)) => (),
@@ -157,32 +196,59 @@ impl Desktop {
         }
     }
 
-    fn read_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn read_document(&mut self, path: PathBuf, mapping: Option<PathBuf>, cx: &mut Context<Self>) {
         self.busy = true;
         self.ui.picker = true;
+        self.ui.mapping_source = None;
+        if is_btw(&path) && self.studio.is_btw_form() {
+            self.studio.clear_btw_sources();
+            self.sync_fields(cx);
+            self.refresh(cx);
+        }
+        let retry = mapping.is_some();
         let task = cx.background_executor().spawn(async move {
-            let result = io::read_label(&path);
+            let result = read_inputs(&path, mapping.as_deref());
             (path, result)
         });
-        cx.spawn(async move|entity,cx|{
-            let (path,result)=task.await;
-            let _=entity.update(cx,|view,cx|{
-                view.busy=false;
-                view.ui.picker=false;
-                match result{
-                    Ok(bytes)=>match view.studio.import(&path.to_string_lossy(),&bytes,"",None){
-                        Ok(())=>{
-                            view.panel=SidePanel::Inspector;
-                            view.changed_document(cx);
-                            view.remember(path);
-                        },
-                        Err(_)=>view.notice="Could not open this label. Check the file or use Advanced import for other formats.".into(),
+        cx.spawn(async move |entity, cx| {
+            let (path, result) = task.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.busy = false;
+                view.ui.picker = false;
+                let btw = is_btw(&path);
+                let can_retry_mapping = btw && (result.is_ok() || retry);
+                let opened = result.map_err(|e| e.to_string()).and_then(|(bytes, json)| {
+                    view.studio
+                        .import_with_mappings(
+                            &path.to_string_lossy(),
+                            &bytes,
+                            "",
+                            None,
+                            json.as_deref(),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())
+                });
+                match opened {
+                    Ok(()) => {
+                        view.panel = SidePanel::Inspector;
+                        view.changed_document(cx);
+                        if btw {
+                            view.notice = BTW_OPENED.into();
+                        }
+                        view.remember(path);
                     }
-                    Err(_)=>view.notice="Cannot read this label. Use Open label to choose an available file.".into(),
+                    Err(error) => {
+                        view.notice = format!("Could not open this label. {error}");
+                        if can_retry_mapping {
+                            view.ui.mapping_source = Some(path);
+                        }
+                    }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub fn save_copy(&mut self, pdf: bool, cx: &mut Context<Self>) {
@@ -279,6 +345,24 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_btw_reads_binary_and_explicit_mapping_without_modifying_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("shipping.BtW");
+        let mapping = dir.path().join("fields.json");
+        let binary = b"\xff\0\x80label";
+        let json = br#"{"fields":{"Order":"order"},"fonts":{"Body":"monospace"}}"#;
+        fs::write(&source, binary).unwrap();
+        assert!(is_btw(&source));
+        assert!(read_inputs(&source, Some(&mapping)).is_err());
+        fs::write(&mapping, json).unwrap();
+        let (bytes, map) = read_inputs(&source, Some(&mapping)).unwrap();
+        assert_eq!(bytes, binary);
+        assert_eq!(map.as_deref(), Some(json.as_slice()));
+        assert_eq!(fs::read(source).unwrap(), binary);
+        assert_eq!(fs::read(mapping).unwrap(), json);
+    }
 
     #[test]
     fn conditional_preview_keeps_design_geometry_and_record_separate() {

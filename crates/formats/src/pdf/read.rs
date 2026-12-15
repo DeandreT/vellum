@@ -719,7 +719,7 @@ impl<'b> Reader<'_, 'b> {
                 return Ok(());
             }
         };
-        let grayscale = if packed_gray {
+        let mut pixels = if packed_gray {
             let mut pixels = Vec::with_capacity((w * h) as usize);
             for row in bytes.chunks_exact(row_bytes) {
                 for x in 0..w as usize {
@@ -728,42 +728,34 @@ impl<'b> Reader<'_, 'b> {
                 }
             }
             pixels
-        } else if channels == 1 {
-            bytes
         } else {
-            self.builder.warn(
-                "pdf_image_color",
-                &location,
-                "RGB image converted to grayscale.",
-            );
             bytes
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .copied()
-                .map(crate::raster::luminance)
-                .collect()
         };
-        let el = self.builder.push(
-            bounds(t.e, t.f, t.a.hypot(t.b), t.c.hypot(t.d))?,
+        if self.graphics.reverse {
+            for sample in &mut pixels {
+                *sample = 255 - *sample;
+            }
+        }
+        let content = if channels == 3 {
+            Content::rgb_raster(w as u32, h as u32, pixels).ok_or_else(|| {
+                self.builder
+                    .error(&location, "unsupported RGB image dimensions")
+            })?
+        } else {
             Content::Raster {
                 width: w as u32,
                 height: h as u32,
-                grayscale,
-            },
-        );
+                grayscale: pixels,
+            }
+        };
+        let el = self
+            .builder
+            .push(bounds(t.e, t.f, t.a.hypot(t.b), t.c.hypot(t.d))?, content);
         if packed_gray {
             el.name = location;
         }
         el.rotation = rotation;
         el.reverse = self.graphics.reverse;
-        if el.reverse
-            && let Content::Raster { grayscale, .. } = &mut el.content
-        {
-            for pixel in grayscale {
-                *pixel = 255 - *pixel;
-            }
-        }
         Ok(())
     }
 }

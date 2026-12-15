@@ -137,7 +137,7 @@ pub(super) fn require_static_layers(template: &Template) -> Result<(), FormatErr
     if let Some(layer) = template
         .elements
         .iter()
-        .find(|layer| layer.show_when.is_some())
+        .find(|layer| layer.show_when.is_some() || layer.position.is_some())
     {
         return Err(FormatError::render(
             &layer.id,

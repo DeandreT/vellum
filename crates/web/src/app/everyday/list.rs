@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
 
+mod numbering;
+use numbering::Job;
+
 use super::*;
 use crate::{
     authoring::list::{List, source_row, value_text},
@@ -24,11 +27,18 @@ pub(super) fn dialog(original: State, open: RwSignal<bool>) -> impl IntoView {
     // The chooser's reactive owner goes away as soon as the file opens.
     let working = RwSignal::new(None::<ArcRwSignal<List>>);
     let dirty = RwSignal::new(false);
+    let job = Job::new(original, working, dirty);
     let modal = NodeRef::<leptos::html::Dialog>::new();
     let close = move || {
-        if dirty.get_untracked() && !window().confirm_with_message(
-            "Discard the matches and corrections in this working copy? Your label and list file won’t change.",
-        ).unwrap_or(false) {
+        if dirty.get_untracked()
+            && !window()
+                .confirm_with_message(if job.is_some_and(|j|j.editing.get_untracked()) {
+                    "Discard this numbered job? Your label won’t change."
+                } else {
+                    "Discard the matches and corrections in this working copy? Your label and list file won’t change."
+                })
+                .unwrap_or(false)
+        {
             return;
         }
         if let Some(el) = modal.get_untracked() {
@@ -48,14 +58,22 @@ pub(super) fn dialog(original: State, open: RwSignal<bool>) -> impl IntoView {
                 <h2 id="list-title">"Use a list"</h2>
                 <button on:click=move |_|close()>{move ||if working.with(Option::is_some) {"Back to label"}else{"Cancel"}}</button>
             </div>
-            <p class="disclosure">"Work on a copy in this tab. Corrections change the PDF, not your label or original list."</p>
+            <p class="disclosure">{move ||if job.is_some_and(|j|j.editing.get()) {"Numbering stays in this tab. Your label and manual values won’t change."} else {"Work on a copy in this tab. Corrections change the PDF, not your label or original list."}}</p>
             {move ||working.with(Option::is_some).then(||{
-                let file=pending.with_untracked(|file|file.as_ref().map(|file|file.name.clone()).unwrap_or_default());
+                let file=if job.is_some_and(|j|j.editing.get_untracked()) {"Numbered labels".to_string()}else{pending.with_untracked(|file|file.as_ref().map(|file|file.name.clone()).unwrap_or_default())};
                 view!{<p class="list-source">{format!("{} · {file}",original.with_untracked(title))}</p>}
             })}
             {move ||match working.get() {
-                Some(list)=>workspace(list.into(),dirty).into_any(),
+                Some(list)=>workspace(list.into(),dirty,job.filter(|j|j.editing.get_untracked())).into_any(),
+                None if job.is_some_and(|j|j.editing.get())=>job.unwrap().panel().into_any(),
                 None=>view!{
+                    {job.map(|j|view!{
+                        <button disabled=move ||loading.get() on:click=move |_|{
+                            pending.set(None);
+                            error.set(None);
+                            j.editing.set(true);
+                        }>"Number labels for this job…"</button>
+                    })}
                     <label>"Choose a spreadsheet saved as CSV with column names, or a typed JSON list."
                         <input type="file" aria-label="List file" accept=".csv,.json" on:change=move |e|{
                             let input=event_target::<HtmlInputElement>(&e);
@@ -147,8 +165,8 @@ impl Work {
     }
 }
 
-fn workspace(list: RwSignal<List>, dirty: RwSignal<bool>) -> impl IntoView {
-    let w = Work {
+fn work(list: RwSignal<List>, dirty: RwSignal<bool>) -> Work {
+    Work {
         list,
         dirty,
         active: RwSignal::new(
@@ -158,7 +176,24 @@ fn workspace(list: RwSignal<List>, dirty: RwSignal<bool>) -> impl IntoView {
         all: RwSignal::new(true),
         selected: RwSignal::new(BTreeSet::new()),
         review: RwSignal::new(None),
-    };
+    }
+}
+
+pub(in crate::app) fn match_sources(list: RwSignal<List>, selector: &str) -> impl IntoView + use<> {
+    let w = work(list, RwSignal::new(false));
+    let keys = list.with_untracked(|l| l.keys.clone());
+    view! {
+        <div class="quick-fields">
+            {keys.into_iter().filter(|key|key!=selector).map(|key|field(w,key)).collect_view()}
+        </div>
+    }
+}
+
+fn workspace(list: RwSignal<List>, dirty: RwSignal<bool>, job: Option<Job>) -> impl IntoView {
+    let mut w = work(list, dirty);
+    if let Some(job) = job {
+        w.review = job.review;
+    }
     let total = list.with_untracked(|l| l.records.row_count());
     let row = Memo::new(move |_| list.with(|l| l.row));
     let step = move |forward: bool| {
@@ -197,7 +232,7 @@ fn workspace(list: RwSignal<List>, dirty: RwSignal<bool>) -> impl IntoView {
                 <p id="list-message" tabindex="-1" class="problem" role="alert">{move ||w.message.get()}</p>
                 {move ||w.review.with(|review|match review {
                     None=>corrections(w,row,total).into_any(),
-                    Some((rows,pdf))=>review_panel(w,rows,pdf,total).into_any(),
+                    Some((rows,pdf))=>review_panel(w,rows,pdf,total,job).into_any(),
                 })}
             </section>
             {proof(w,row)}
@@ -305,7 +340,13 @@ fn field(w: Work, key: String) -> impl IntoView {
     }
 }
 
-fn review_panel(w: Work, rows: &[usize], pdf: &Artifact, total: usize) -> impl IntoView {
+fn review_panel(
+    w: Work,
+    rows: &[usize],
+    pdf: &Artifact,
+    total: usize,
+    job: Option<Job>,
+) -> impl IntoView {
     let scope = if rows.len() == total {
         "All rows".into()
     } else {
@@ -333,9 +374,23 @@ fn review_panel(w: Work, rows: &[usize], pdf: &Artifact, total: usize) -> impl I
         <p>{scope}</p>
         <p>"One label per page, in list order. Save to this device."</p>
         {warnings}
-        <button on:click=move |_|{
-            w.review.set(None);w.message.set(None);focus("check-list".into());
-        }>"Back to corrections"</button>
+        {if let Some(job)=job {
+            view! {
+                <div>{move ||w.list.with(|list|list.keys.iter().map(|key|view!{
+                    <p>{format!("{key} · {}",list.studio.variable_text(key))}</p>
+                }).collect_view())}</div>
+                <button on:click=move |_|{
+                    job.working.set(None);
+                    job.review.set(None);
+                }>"Edit numbering"</button>
+            }.into_any()
+        } else {
+            view! {
+                <button on:click=move |_|{
+                    w.review.set(None);w.message.set(None);focus("check-list".into());
+                }>"Back to corrections"</button>
+            }.into_any()
+        }}
         <button class="primary finish" disabled=move ||w.list.with(|l|l.issue.is_some())
             on:click=move |_|w.review.with_untracked(|r|if let Some((_,pdf))=r{
                 notice(w.message,download_as(pdf,Output::Render(OutputFormat::Pdf),"labels.pdf"));

@@ -12,7 +12,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlInputElement, KeyboardEvent, UrlSearchParams};
 
 mod home;
-mod list;
+pub(super) mod list;
 mod paper;
 
 const PREFERENCE: &str = "vellum.studio.advanced";
@@ -228,6 +228,7 @@ fn fill(d: Desk) -> impl IntoView {
         <div class="split fill">
             <section class="form-pane">
                 <div class="title-row"><span>{icon("box")}</span><div><small>"Quick Fill"</small><h2>{move ||s.with(title)}</h2></div></div>
+                {super::sources::controls(s,d.status)}
                 <div class="quick-fields">{keys.into_iter().map(|n|field(d,n)).collect_view()}</div>
                 <button class="primary finish" disabled=move ||d.issue().is_some() on:click=move |_|d.go(Page::Review)>"Review"{icon("arrow")}</button>
             </section>
@@ -271,6 +272,7 @@ fn field(d: Desk, key: String) -> impl IntoView {
             <div class="entry">
                 {(key=="destination"||key=="sscc").then(||icon(if key=="sscc"{"barcode"}else{"pin"}))}
                 <input id=attr autocomplete="off" spellcheck="false" aria-describedby=note.clone()
+                    readonly=move ||state.with(|s|!s.btw_choices().is_empty())
                     placeholder=if key=="destination" {"Enter destination"}else{""}
                     inputmode=if kind==ValueType::Integer || key=="sscc" {"numeric"}else{"text"}
                     aria-invalid=move ||error.with(Option::is_some).to_string()
@@ -278,8 +280,8 @@ fn field(d: Desk, key: String) -> impl IntoView {
                     on:focus=move |_|d.focus.set(name.get_value())
                     on:input=move |e|set(event_target_value(&e)) />
                 {(key=="units" && kind==ValueType::Integer).then(||view! {
-                    <button type="button" aria-label="Decrease units" on:click=move |_|adjust_units(-1)>"−"</button>
-                    <button type="button" aria-label="Increase units" on:click=move |_|adjust_units(1)>"+"</button>
+                    <button type="button" aria-label="Decrease units" disabled=move ||state.with(|s|!s.btw_choices().is_empty()) on:click=move |_|adjust_units(-1)>"−"</button>
+                    <button type="button" aria-label="Increase units" disabled=move ||state.with(|s|!s.btw_choices().is_empty()) on:click=move |_|adjust_units(1)>"+"</button>
                 })}
             </div>
             <small id=note role="status">{move ||error.get()}</small>

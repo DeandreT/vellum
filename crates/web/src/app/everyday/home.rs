@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::{BTW_OPENED, ImportFile, LocalFile};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Draft {
@@ -104,23 +105,42 @@ pub(super) fn home(d: Desk) -> impl IntoView {
 }
 
 fn open(d: Desk) -> impl IntoView {
-    let pending = RwSignal::new(None);
+    let pending = RwSignal::new(None::<LocalFile>);
     let generation = RwSignal::new(0);
     let loading = RwSignal::new(false);
     let error = RwSignal::new(None);
+    let mapping = ImportFile::new();
+    let btw = move || pending.with(|file| file.as_ref().is_some_and(LocalFile::is_btw));
     view! {
-        <label>"Choose a Vellum label or editable package"
-            <input type="file" aria-label="Label file" accept=".vellum,.vpack" on:change=move |e|{
+        <label>"Choose a .vellum, .vpack or .btw file"
+            <input type="file" aria-label="Label file" accept=".vellum,.vpack,.btw" on:change=move |e|{
                 let input=event_target::<HtmlInputElement>(&e);
+                mapping.clear();
+                error.set(None);
                 read_file(input.files().and_then(|f|f.get(0)),pending,generation,loading,error);
             }/>
         </label>
+        <Show when=btw>
+            <p>"Open as a draft. Save label creates an editable .vpack copy and leaves the original unchanged."</p>
+            {mapping.control("Field and font mapping · optional JSON", ".json,application/json", "Clear mapping")}
+        </Show>
         <p role="alert" class="problem">{move ||error.get()}</p>
-        <button class="primary finish" disabled=move ||loading.get()||pending.with(Option::is_none)
+        <button class="primary finish" disabled=move ||loading.get()||pending.with(Option::is_none)||mapping.blocked()
             on:click=move |_|pending.with_untracked(|file|{
                 if let Some(file)=file && replace_allowed(d.studio,true){
-                    match d.studio.try_update(|s|s.import(&file.name,&file.bytes,"",None)) {
-                        Some(Ok(()))=>d.opened(),
+                    let btw = file.is_btw();
+                    match d.studio.try_update(|s| if btw {
+                        mapping.open_btw(s, file)
+                    } else {
+                        file.open(s, None)
+                    }) {
+                        Some(Ok(()))=>{
+                            d.opened();
+                            if btw {
+                                d.studio.with_untracked(crate::browser::store_url);
+                                d.status.set(Some(BTW_OPENED.into()));
+                            }
+                        },
                         Some(Err(e))=>error.set(Some(format!("This label could not be opened. {e}"))),
                         None=>(),
                     }

@@ -430,7 +430,8 @@ fn visit(
                 .attribute("preserveAspectRatio")
                 .unwrap_or("xMidYMid meet");
             if aspect != "none"
-                && let Content::Raster { width, height, .. } = &content
+                && let Content::Raster { width, height, .. }
+                | Content::RgbRaster { width, height, .. } = &content
             {
                 if !matches!(aspect, "xMidYMid" | "xMidYMid meet") {
                     builder.unsupported(
@@ -471,7 +472,7 @@ fn image_asset(
         let bytes = STANDARD
             .decode(data)
             .map_err(|e| builder.error(location, e))?;
-        return read_png(&bytes, builder, location).map(Some);
+        return crate::raster::decode_png(&bytes, builder, location, true).map(Some);
     }
     let Some(href) = href.filter(|href| !href.is_empty() && !href.starts_with("data:")) else {
         builder.migration_blocker(

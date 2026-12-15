@@ -90,6 +90,7 @@ impl Builder {
         self.template.elements.push(Element {
             id,
             show_when: None,
+            position: None,
             name: String::new(),
             bounds,
             content,

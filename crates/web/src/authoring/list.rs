@@ -6,7 +6,7 @@ use editor::{
     studio::{
         Artifact, Sample, Studio, StudioError,
         batch::batch_artifact,
-        list::{Cell, ListError, RecordList, affected_layers},
+        list::{Cell, ListError, RecordList, SerialInput, SerialRoles, affected_layers},
     },
 };
 use formats::{FormatError, OutputFormat};
@@ -57,6 +57,25 @@ impl List {
             _ => return Err("Choose a CSV or typed JSON file.".into()),
         }
         .map_err(|e| e.to_string())?;
+        Self::from_records(original, records)
+    }
+
+    /// Finish validation for the whole sequence before exposing any preview or PDF.
+    pub fn numbered(
+        original: &Studio,
+        roles: &SerialRoles,
+        rows: &[SerialInput],
+    ) -> Result<(Self, Vec<usize>, Artifact), String> {
+        let records = original
+            .serial_list(roles, rows)
+            .map_err(|e| e.to_string())?;
+        let mut list = Self::from_records(original, records)?;
+        let pages = (1..=list.records.row_count()).collect::<Vec<_>>();
+        let pdf = list.review(&pages)?;
+        Ok((list, pages, pdf))
+    }
+
+    fn from_records(original: &Studio, records: RecordList) -> Result<Self, String> {
         let mut studio = Studio::new(Sample::Carton).map_err(|e| e.to_string())?;
         studio.editor =
             Editor::new(original.editor.template().clone()).map_err(|e| e.to_string())?;
@@ -212,6 +231,42 @@ impl List {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_review_uses_expanded_rows_without_replacing_manual_data() {
+        let mut original = Studio::new(Sample::Carton).unwrap();
+        original.import("boxes.vellum",br#"{
+            "schema_version":1,"name":"Boxes","stock":{"width":80,"height":40,"gap":2},
+            "variables":{"number":{"kind":"integer"},"total":{"kind":"integer"},"part":{"kind":"text"},"sku":{"kind":"text"}},
+            "elements":[{"id":"caption","bounds":{"x":5,"y":5,"width":70,"height":12},
+            "content":{"kind":"field","value":{"kind":"field","value":"part"},"style":{"size":4}}}]
+        }"#,"",None).unwrap();
+        original.set_variable("part", "Manual").unwrap();
+        let roles = SerialRoles {
+            ordinal: "number".into(),
+            total: "total".into(),
+            parts: Some("part".into()),
+        };
+        let row = |sku: &str, parts: &[&str]| SerialInput {
+            record: BTreeMap::from([("sku".into(), sku.to_owned())]),
+            count: parts.len().to_string(),
+            parts: parts.iter().map(|s| s.to_string()).collect(),
+        };
+        let mut cards = [row("A", &["First", "Second"]), row("B", &["Third"])];
+        let (mut list, pages, pdf) = List::numbered(&original, &roles, &cards).unwrap();
+        assert_eq!(pages, [1, 2, 3]);
+        assert!(pdf.bytes.starts_with(b"%PDF"));
+        list.show(2);
+        assert_eq!(list.studio.variable_text("number"), "2");
+        assert!(list.svg.contains("Second"));
+        list.show(3);
+        assert_eq!(list.studio.variable_text("number"), "1");
+        assert_eq!(list.studio.variable_text("sku"), "B");
+        assert!(list.svg.contains("Third"));
+        cards[1].parts.clear();
+        assert!(List::numbered(&original, &roles, &cards).is_err());
+        assert_eq!(original.variable_text("part"), "Manual");
+    }
 
     #[test]
     fn subset_failure_returns_to_original_row_without_leaking_the_previous_label() {

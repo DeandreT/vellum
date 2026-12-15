@@ -3,7 +3,7 @@ use ir::{Bounds, Element, Length, RowsLayout, Template, Value};
 
 use crate::{
     Diagnostic, FormatError,
-    typography::{self, MAX_OUTLINE_OPS, Outline},
+    typography::{self, Curve, MAX_OUTLINE_OPS, Outline},
 };
 
 const MAX_VISIBLE_ROWS: usize = 256;
@@ -30,6 +30,19 @@ pub(crate) fn layout(
     let mut kept = 0;
     let mut hidden = 0;
     let mut first_hidden = None;
+    for column in &layout.columns {
+        if let ir::Expr::RowField {
+            column,
+            column_type,
+        } = &column.value
+            && table.columns.get(column) != Some(column_type)
+        {
+            return Err(FormatError::render(
+                id,
+                format!("Table requires column {column:?} of type {column_type:?}."),
+            ));
+        }
+    }
     for (index, row) in table.rows.iter().enumerate() {
         let row_number = index + 1;
         let key = match row.get(&table.key) {
@@ -102,6 +115,45 @@ pub(crate) fn layout(
             }
             outline.extend(cell);
         }
+    }
+    if let Some(inset) = layout.grid_inset
+        && kept > 0
+    {
+        // Draw only populated rows. Use filled paths, as for glyph outlines,
+        // so print and preview share identical borders and operation limits.
+        let width = element.bounds.width.mm();
+        let height = kept as f64 * pitch;
+        let stroke = 0.15_f64.min(pitch).min(width);
+        let mut border = |x: f64, y: f64, w: f64, h: f64| -> Result<(), FormatError> {
+            operations += 5;
+            if operations > MAX_OUTLINE_OPS {
+                return Err(FormatError::render(
+                    id,
+                    "row grid exceeds outline complexity limit",
+                ));
+            }
+            charge(5 * std::mem::size_of::<Curve>())?;
+            outline.push(vec![
+                Curve::Move(x, y),
+                Curve::Line(x + w, y),
+                Curve::Line(x + w, y + h),
+                Curve::Line(x, y + h),
+                Curve::Close,
+            ]);
+            Ok(())
+        };
+        for row in 0..=kept {
+            border(0., (row as f64 * pitch).min(height - stroke), width, stroke)?;
+        }
+        for column in &layout.columns {
+            border(
+                (column.x.mm() - inset.mm()).min(width - stroke),
+                0.,
+                stroke,
+                height,
+            )?;
+        }
+        border(width - stroke, 0., stroke, height)?;
     }
     if let Some(first) = first_hidden {
         diagnostics.push(Diagnostic::info(

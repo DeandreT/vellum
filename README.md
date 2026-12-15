@@ -271,6 +271,86 @@ for example `{"Legacy Label Sans":"monospace"}`. The report names each
 substitution. Vellum uses its built-in text style; it does not load the
 source font or preserve its metrics. Unmapped named fonts block conversion.
 
+For a supported `.btw` design, start with `vellum inspect label.btw --report`.
+Use Advanced mapping in Studio or pass separate CLI maps:
+
+```sh
+vellum import label.btw --field-map fields.json --font-map fonts.json -o label.vellum
+```
+
+Map exact source names, including any table qualifiers. For example, use
+`{"Product code":"sku"}` for fields and `{"Label Sans":"monospace"}` for
+ordinary text. For an outline face use
+`{"Label Sans":{"embedded":{"name":"Local Sans","data":"BASE64"}}}`, replacing
+`BASE64` with the standard base64 font bytes, not a file path. Repeating rows
+require embedded outlines. Symbol text requires the correct symbol face.
+Verify glyphs, spacing, and artwork before using a converted design.
+
+- A saved square ECC200 grid keeps its module count. A value that does not fit
+  blocks output. To change the grid, edit the barcode's square side length or
+  choose `auto` and check the available space and quiet zones again.
+- For a table, map the table name to a local lookup-table variable. Supply
+  a typed record with the declared column names and types and a unique key.
+  An empty table keeps its header. Excess rows or overflowing cell data stop
+  output; split large sets into separate records.
+- For a mapped file-selector form, supply local named row sets. Map the
+  selector as well as the visible fields. Leave the selector out of the row
+  sets: choosing a set supplies its name. Each row must provide the other
+  mapped text and integer fields. A change requires a fresh selection. Local
+  choices and preview rows are not saved in the package. In a single manual
+  record or CLI job, supply a nonblank selector tag yourself; it does not
+  choose or open a file.
+- For a converted serial or box-count prompt, use the local numbering
+  workflow below or continue supplying one complete record per label.
+- For a date-driven medical label, supply the print date explicitly. Required
+  symbol glyphs need matching licensed, embeddable outline faces; ordinary
+  letters and numbers cannot stand in for the symbols.
+
+Vellum does not connect to the original database, search folders, run scripts,
+or replay form buttons or print actions. Review the reported limitations.
+Dynamic energy labels with unverified text metrics or placement are
+inspection-only, even with all field mappings supplied. Color artwork
+requires a color-capable output; monochrome thermal output is refused.
+
+### Number a local batch
+
+In Studio, open **Use a list** and choose local numbering. Confirm the mapped
+integer fields for the current number and total. A fresh supported import
+suggests these roles; after reopening a saved design, select them explicitly.
+For a simple “X of Y” label, enter one count. For boxes, also choose a text
+field for parts, enter the shared fields and count for each source row, and
+enter one parts value per box. Review the generated rows before exporting
+the batch PDF. The job inputs stay out of the saved design.
+
+The CLI reads the same mapped field names from an explicit JSON plan:
+
+```sh
+vellum serial-batch label.vpack --plan job.json -o labels.pdf
+```
+
+For a count-only design with integer fields `number` and `total`, use
+`{"roles":{"ordinal":"number","total":"total"},"rows":[{"count":3}]}`.
+For a design that also has text fields `contents` and `order`, use:
+
+```json
+{
+  "roles": {"ordinal":"number","total":"total","parts":"contents"},
+  "rows": [
+    {"record":{"order":{"type":"text","value":"A"}},"count":2,"parts":["12","6"]},
+    {"record":{"order":{"type":"text","value":"B"}},"count":1,"parts":["4"]}
+  ]
+}
+```
+
+This produces A 1 of 2, A 2 of 2, then B 1 of 1. Each row restarts at 1.
+Supply the other mapped fields as typed values; omit generated fields from
+`record`. Counts must be positive whole numbers, with at most 4,096 labels
+in all. Keep the plan and expanded records within 4 MiB each. Invalid plans
+produce no PDF. Review any import notice about fitting four-digit numbers
+to the stock. If text crosses the stock edge, shorten the input or adjust
+the layout before generating the list. This operation does not reserve or advance a production
+counter, replay print actions, or remember a previous job's numbers.
+
 Use `--stock-map stock.json` to change single-label stock without moving or
 scaling objects. The map's `from` value must match the normalized `stock`
 from `inspect`; its `to` value uses the same schema and millimetres. A
@@ -347,10 +427,9 @@ preserve leading zeros.
   connections and scripts are reported as approximations or unsupported features.
   `--nicelabel-fallback label.prn` accepts a Zebra Print-to-File capture when the
   NiceLabel archive is unsupported or needs vendor-side rendering.
-- **BarTender:** Select a Zebra ZPL driver and use Print to File (`.prn` or `.zpl`).
-  For example, `vellum import carton.prn --token-map tokens.json -o carton.vellum`
-  converts captured text and barcode fields using exact tokens such as
-  `{"{{CARTON_ID}}":"carton_id","%ORDER%":"order"}`. Direct `.btw` import is refused.
+- **`.btw`:** Import supported unprotected, single-template layouts directly.
+  Use the field and font maps above. Unsupported archive versions, actions
+  and unresolved required data can block conversion.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for format boundaries, revision packages
 and transport behavior. Vellum is licensed **GPL-3.0-only**; see [LICENSE](LICENSE).

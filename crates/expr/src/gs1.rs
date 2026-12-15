@@ -120,6 +120,27 @@ pub struct Gs1Data {
 }
 
 impl Gs1Data {
+    /// Check the design even when there is no symbol payload for this record.
+    pub(crate) fn validate_identifiers(
+        fields: &[ir::AiField],
+        matrix: bool,
+    ) -> Result<(), Gs1Error> {
+        if fields.is_empty() {
+            return Err(Gs1Error::Syntax);
+        }
+        let mut seen = BTreeSet::new();
+        for field in fields {
+            spec(&field.ai)?;
+            if !seen.insert(&field.ai) {
+                return Err(Gs1Error::Duplicate(field.ai.clone()));
+            }
+        }
+        if matrix {
+            Self::matrix_identifiers(fields.iter().map(|field| &field.ai))?;
+        }
+        Ok(())
+    }
+
     pub fn new(fields: Vec<(String, String)>) -> Result<Self, Gs1Error> {
         if fields.is_empty() {
             return Err(Gs1Error::Syntax);
@@ -177,8 +198,12 @@ impl Gs1Data {
 
     /// Vellum's GS1 DataMatrix trade-item profile: a GTIN and its optional attributes.
     pub fn validate_datamatrix(&self) -> Result<(), Gs1Error> {
+        Self::matrix_identifiers(self.fields.iter().map(|(ai, _)| ai))
+    }
+
+    fn matrix_identifiers<'a>(ais: impl Iterator<Item = &'a String>) -> Result<(), Gs1Error> {
         let mut has_gtin = false;
-        for (ai, _) in &self.fields {
+        for ai in ais {
             match ai.as_str() {
                 "01" => has_gtin = true,
                 "10" | "11" | "13" | "15" | "17" | "21" => (),

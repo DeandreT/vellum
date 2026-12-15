@@ -138,6 +138,9 @@ fn outputs_serial(expr: &Expr, serial: &str) -> bool {
             .any(|field| outputs_serial(&field.input, serial)),
         // Arithmetic requires integers; the allocated serial is Text.
         Expr::Arithmetic { .. }
+        | Expr::Present(_)
+        | Expr::TextEquals { .. }
+        | Expr::DecimalCases { .. }
         | Expr::Lookup { .. }
         | Expr::Literal(_)
         | Expr::Integer(_)

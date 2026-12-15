@@ -28,7 +28,13 @@ sets the resolved stock dimensions; element rotations are clockwise around each
 element's anchor. Margins are printable-area guides. Element order is paint order.
 SVG uses a millimetre viewBox and searchable text. HTML wraps that SVG with an
 exact `@page`. PDF uses a physical page box, real WinAnsi text and vector paths.
-PNG is grayscale and quantizes barcode modules to whole target dots.
+PNG quantizes barcode modules to whole target dots and stays grayscale unless
+visible artwork uses `rgb_raster`. Each such element stores opaque, top-down
+RGB8 triples as standard base64 (up to 8192 per axis, sharing the 16 million
+pixel raster budget).
+Older readers reject the unfamiliar content tag. PNG, inline SVG/HTML images
+and PDF DeviceRGB preserve source color, without printer calibration. Thermal
+output and provisioning reject designs containing RGB artwork.
 
 ## Import and export boundaries
 
@@ -55,8 +61,15 @@ entities or fetch graphics. ZIP entries are read in memory without extraction.
   gLabels imports one stock definition and object layout, including compressed
   XML. NiceLabel imports supported layout XML members and standard saved items;
   unknown archive/schema variants and vendor scripts can be handled by
-  Print-to-File. BarTender supports Zebra Print-to-File and parameterization by
-  exact tokens; no proprietary `.btw` binary parsing or decryption.
+  Print-to-File.
+- Native `.btw` import checks the container and bounded compressed stream,
+  skips previews and dispatches the verified object data by archive version.
+  Supported layouts become editable objects with explicit local mappings.
+  A stored table schema defines types, not rows. A mapped operator selector
+  uses session-local typed row sets bound to a template and source revision;
+  replacing a mapping or switching choices invalidates the active preview.
+  The document cannot initiate connections, run code or issue print jobs.
+  Unresolved dynamic layouts are inspection-only.
 - GS1-128 validates `(00)`, `(01)`, `(02)`, lot, date, count, serial, common
   logistics AIs and supported measure AIs. Check digits, field lengths,
   characters, calendar dates and non-predefined-length separators are checked.

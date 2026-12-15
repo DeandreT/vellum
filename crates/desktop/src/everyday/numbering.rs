@@ -189,13 +189,16 @@ fn setup(job: &Job, studio: &Studio, cx: &Context<Desktop>) -> Div {
     let mut form = column()
         .gap(px(12.))
         .child(
-            action("manual-list", "Open a list with completed rows…").on_click(cx.listener(
+            action("manual-list", "Open a list from a file…").on_click(cx.listener(
                 |v, _, _, cx| {
                     v.numbering = None;
                     v.choose_list(cx);
                 },
             )),
         )
+        .child(hint(
+            "Choose CSV, TSV, JSON, flat XML or an XLSX file with one sheet and no formulas.",
+        ))
         .child(title("Number labels for this job", 22.))
         .child(hint(
             "Start at 1. For boxes, choose a parts field to restart numbering for each record.",

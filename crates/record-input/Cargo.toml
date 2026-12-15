@@ -1,0 +1,17 @@
+[package]
+name = "record-input"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+calamine = "0.36"
+ir.workspace = true
+quick-xml = "0.41"
+roxmltree = "0.21"
+thiserror.workspace = true
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

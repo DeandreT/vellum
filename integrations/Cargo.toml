@@ -9,6 +9,7 @@ rust-version = "1.90"
 license = "GPL-3.0-only"
 
 [dependencies]
+record-input = { path = "../crates/record-input" }
 async-nats = { version = "0.52", default-features = false, features = ["jetstream", "ring"] }
 calamine = "0.36"
 clap = { version = "4.6", features = ["derive", "env"] }

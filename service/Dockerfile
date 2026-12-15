@@ -20,14 +20,16 @@ RUN rustup target add wasm32-unknown-unknown \
 WORKDIR /src/crates/web
 RUN CARGO_BUILD_JOBS=2 trunk build --release --locked --public-url ./ --dist /out/studio \
     && cp /src/LICENSE /out/studio/
-# The image builds Studio directly, without the portable archive's notice pass.
-RUN set -eu; for crate in csv-1.4.0 csv-core-0.1.13; do \
-        dest="/out/studio/THIRD-PARTY-NOTICES/$crate"; \
-        mkdir -p "$dest"; \
-        for file in COPYING LICENSE-MIT; do \
-            cp "$CARGO_HOME"/registry/src/*/"$crate/$file" "$dest/$file"; \
-        done; \
-    done
+# Generate from the same locked workspace and toolchain as the served WASM.
+WORKDIR /src
+COPY scripts/release-licenses.toml scripts/
+COPY scripts/release-notices/trunk-LICENSE-MIT scripts/release-notices/
+COPY infra/studio-notices.py infra/
+RUN rustup component add rust-docs \
+    && bash scripts/ci-tool.sh cargo-about /usr/local/bin \
+    && python3 infra/studio-notices.py /out/studio/THIRD-PARTY-NOTICES \
+    && cd /out/studio \
+    && find THIRD-PARTY-NOTICES -type f -exec sha256sum {} + > /tmp/web-notices.sha256
 
 # Export the actual Trunk output to the Azure pack step, not the toolchain.
 FROM scratch AS studio-export
@@ -38,6 +40,7 @@ COPY .azure-studio/enterprise-auth/ /out/studio/enterprise-auth/
 COPY .azure-studio/THIRD-PARTY-NOTICES/msal.json /out/studio/THIRD-PARTY-NOTICES/msal.json
 # Pin the complete module, redirect, upstream distribution and MIT license set.
 RUN cd /out/studio && test -s THIRD-PARTY-NOTICES/msal.json \
+    && sha256sum --strict --quiet -c /tmp/web-notices.sha256 \
     && chmod -R a+rX enterprise-auth THIRD-PARTY-NOTICES \
     && test "$(find enterprise-auth -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)" \
         = '32602f379fb0f417e5508781c9edffbeb81f6eb2ca79aa00f2e22a6268efe5fe  -'

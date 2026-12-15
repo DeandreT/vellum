@@ -74,10 +74,12 @@ pub(super) fn dialog(original: State, open: RwSignal<bool>) -> impl IntoView {
                             j.editing.set(true);
                         }>"Number labels for this job…"</button>
                     })}
-                    <label>"Choose a spreadsheet saved as CSV with column names, or a typed JSON list."
-                        <input type="file" aria-label="List file" accept=".csv,.json" on:change=move |e|{
+                    <label>"Choose a CSV, TSV, XLSX, JSON or XML file"
+                        <input type="file" aria-label="List file" aria-describedby="list-formats"
+                            accept=".csv,.tsv,.xlsx,.json,.xml" on:change=move |e|{
                             let input=event_target::<HtmlInputElement>(&e);
                             let file=input.files().and_then(|f|f.get(0));
+                            error.set(None);
                             if file.as_ref().is_some_and(|f|f.size()>4_194_304.) {
                                 read_file(None,pending,generation,loading,error);
                                 error.set(Some("Choose a list up to 4 MiB.".into()));
@@ -86,6 +88,7 @@ pub(super) fn dialog(original: State, open: RwSignal<bool>) -> impl IntoView {
                             }
                         }/>
                     </label>
+                    <p id="list-formats" class="disclosure">"Start CSV, TSV and XLSX files with column names. Use one XLSX sheet without formulas. JSON arrays and flat XML records also work. Keep IDs and dates as text."</p>
                     <p role="alert" class="problem">{move ||error.get()}</p>
                     <button class="primary finish" disabled=move ||loading.get()||pending.with(Option::is_none)
                         on:click=move |_|pending.with_untracked(|file|{

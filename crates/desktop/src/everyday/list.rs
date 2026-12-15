@@ -1,6 +1,6 @@
 //! A list owns a separate preview editor. Neither corrections nor row changes
 //! enter the label's history, preview inputs, saved defaults or recent files.
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path, sync::Arc};
 
 use editor::{
     Editor,
@@ -21,7 +21,7 @@ use super::{action, caption, column, dark, gold, hint, priority, row, title};
 use crate::{
     app::{ACCENT, BLUE, BORDER, Desktop, SURFACE, TEXT},
     input::{FieldEvent, InputLine},
-    io, panels,
+    panels,
 };
 
 const ERROR: u32 = 0xa73524;
@@ -60,21 +60,12 @@ pub(crate) struct WorkingList {
     show_path: bool,
 }
 
-fn read(path: &Path) -> Result<RecordList, String> {
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    if !ext.eq_ignore_ascii_case("csv") && !ext.eq_ignore_ascii_case("json") {
-        return Err("Choose a CSV file with column names or a typed JSON list.".into());
-    }
-    let data = io::read_label(path).map_err(|_| "Cannot read this list. Choose a local file.")?;
-    if ext.eq_ignore_ascii_case("csv") {
-        RecordList::from_csv(&data)
-    } else {
-        RecordList::from_json(&data)
-    }
-    .map_err(|e| e.to_string())
+fn read(path: &Path, name: &str) -> Result<RecordList, String> {
+    let mut data = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(4 * 1024 * 1024 + 1).read_to_end(&mut data))
+        .map_err(|_| "Cannot read this list. Choose a local file.")?;
+    RecordList::from_file(name, &data).map_err(|e| e.to_string())
 }
 
 fn cell_text(cell: Option<&Cell>) -> String {
@@ -382,7 +373,7 @@ impl Desktop {
                 if link.is_some() {
                     "Link CSV to choice"
                 } else {
-                    "Use a list · CSV or JSON"
+                    "Open list · CSV, TSV, XLSX, JSON or XML"
                 }
                 .into(),
             ),
@@ -405,7 +396,7 @@ impl Desktop {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .into_owned();
-                            read(path).map(|records| Some((name, records)))
+                            read(path, &name).map(|records| Some((name, records)))
                         })
                         .await
                 }

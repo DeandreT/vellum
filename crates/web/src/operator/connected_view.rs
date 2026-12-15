@@ -322,7 +322,9 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                             None => "Submit one label",
                         }}}
                     </button>
-                    <p class="station-output">"This route may print a real label. Check the printer for physical output."</p>
+                    <p class="station-output" hidden=move || !has_route() && pending.with(Option::is_none)>
+                        "This route may print a real label. Check the printer for physical output."
+                    </p>
                 </form>
                 <div class="operator-feedback">
                     {move || issue.get().map(|error| view! { <p role="alert" class="operator-warning">{error}</p> })}

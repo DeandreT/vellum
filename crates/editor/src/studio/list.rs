@@ -8,7 +8,9 @@ use formats::serial_job::{SerialJob, SerialRow};
 use ir::{Record, Template, Value, Variable};
 use thiserror::Error;
 
-use super::{Studio, StudioError, parse_value, sheet::parse_records};
+use super::{Studio, StudioError, parse_value};
+
+mod files;
 
 // Match the Studio batch input and PDF record limits.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -16,6 +18,10 @@ const MAX_ROWS: usize = 4096;
 
 #[derive(Debug, Error)]
 pub enum ListError {
+    #[error("Invalid XML list: {0}")]
+    InputXml(String),
+    #[error("Invalid XLSX workbook: {0}")]
+    Workbook(String),
     #[error("{0}")]
     Serial(String),
     #[error("{0}")]
@@ -191,13 +197,13 @@ impl Studio {
     }
 }
 
-fn csv_error(row: usize) -> ListError {
+fn csv_error(row: usize, format: &'static str) -> ListError {
     if row == 0 {
-        ListError::Input("Check the quotes and line breaks in the CSV header.")
+        ListError::Input("Check the quotes and line breaks in the header.")
     } else {
         ListError::Cell {
             row,
-            field: "CSV".into(),
+            field: format.into(),
             message: "Check the quotes and line breaks in this row.".into(),
         }
     }
@@ -206,7 +212,7 @@ fn csv_error(row: usize) -> ListError {
 // Like integrations/src/source.rs, guard record boundaries because csv deliberately
 // tolerates malformed quotes. Leave all field decoding to csv. It skips blank lines,
 // so give each empty record an explicit empty first cell, never inside quoted text.
-fn csv_input(text: &str) -> Result<String, ListError> {
+fn csv_input(text: &str, delimiter: u8, format: &'static str) -> Result<String, ListError> {
     enum Position {
         Start,
         Bare,
@@ -217,6 +223,7 @@ fn csv_input(text: &str) -> Result<String, ListError> {
     let mut position = Start;
     let mut row = 0;
     let mut input = String::with_capacity(text.len());
+    let mut width = 1;
     for line in text.split_inclusive('\n') {
         let body = line
             .strip_suffix("\r\n")
@@ -231,18 +238,28 @@ fn csv_input(text: &str) -> Result<String, ListError> {
                 (Start | Closed, b'"') => Quoted,
                 (Quoted, b'"') => Closed,
                 (Quoted, _) => Quoted,
-                (_, b',') => Start,
-                (Closed, _) | (Bare, b'"') | (_, b'\r') => return Err(csv_error(row)),
+                (_, b) if b == delimiter => {
+                    width += 1;
+                    if width > 256 {
+                        return Err(ListError::Input("Use at most 256 columns."));
+                    }
+                    Start
+                }
+                (Closed, _) | (Bare, b'"') | (_, b'\r') => return Err(csv_error(row, format)),
                 _ => Bare,
             };
         }
         if !matches!(position, Quoted) {
             row += 1;
+            if row > MAX_ROWS + 1 {
+                return Err(ListError::Input("Use at most 4096 data rows."));
+            }
+            width = 1;
             position = Start;
         }
     }
     if matches!(position, Quoted) {
-        return Err(csv_error(row));
+        return Err(csv_error(row, format));
     }
     Ok(input)
 }
@@ -255,10 +272,6 @@ pub struct RecordList {
 }
 
 impl RecordList {
-    pub fn from_json(bytes: &[u8]) -> Result<Self, ListError> {
-        Self::from_records(parse_records("List", bytes)?)
-    }
-
     fn from_records(records: Vec<Record>) -> Result<Self, ListError> {
         let mut columns = BTreeSet::new();
         let mut rows = Vec::new();
@@ -276,27 +289,22 @@ impl RecordList {
 
     /// UTF-8 CSV with a header. Count logical data records, including empty ones.
     pub fn from_csv(bytes: &[u8]) -> Result<Self, ListError> {
-        if bytes.len() > MAX_BYTES {
-            return Err(ListError::Input(
-                "Split the list into files of at most 4 MiB.",
-            ));
-        }
-        let text = std::str::from_utf8(bytes).map_err(|_| ListError::Input("Use UTF-8 CSV."))?;
-        let input = csv_input(text.trim_start_matches('\u{feff}'))?;
+        Self::delimited(bytes, b',', "CSV")
+    }
+
+    fn delimited(bytes: &[u8], delimiter: u8, format: &'static str) -> Result<Self, ListError> {
+        let text = files::text(bytes)?;
+        let input = csv_input(text, delimiter, format)?;
         let mut reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter)
             .flexible(true)
             .from_reader(input.as_bytes());
-        let headers = reader.headers().map_err(|_| csv_error(0))?;
-        let mut columns: Vec<Arc<str>> = Vec::new();
-        for name in headers.iter().map(str::trim) {
-            if columns.len() == 256 || name.is_empty() || columns.iter().any(|c| c.as_ref() == name)
-            {
-                return Err(ListError::Input(
-                    "Use 1–256 unique, non-empty column names.",
-                ));
-            }
-            columns.push(Arc::<str>::from(name));
+        let headers = reader.headers().map_err(|_| csv_error(0, format))?;
+        let mut columns = Vec::new();
+        for name in headers {
+            files::header(&mut columns, name)?;
         }
+        let mut count = 0;
         let mut rows = Vec::new();
         for result in reader.records() {
             if rows.len() == MAX_ROWS {
@@ -304,14 +312,16 @@ impl RecordList {
                     "Split the list into batches of at most 4096 rows.",
                 ));
             }
-            let cells = result.map_err(|_| csv_error(rows.len() + 1))?;
+            let cells = result.map_err(|_| csv_error(rows.len() + 1, format))?;
             if cells.len() > columns.len() {
                 return Err(ListError::Cell {
                     row: rows.len() + 1,
-                    field: "CSV".into(),
+                    field: format.into(),
                     message: "More values than column names.".into(),
                 });
             }
+            count += cells.len();
+            files::check_count(count)?;
             rows.push(
                 columns
                     .iter()

@@ -47,16 +47,7 @@ pub fn value_text(value: &Value) -> String {
 
 impl List {
     pub fn open(original: &Studio, name: &str, bytes: &[u8]) -> Result<Self, String> {
-        let records = match name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("csv") => RecordList::from_csv(bytes),
-            Some("json") => RecordList::from_json(bytes),
-            _ => return Err("Choose a CSV or typed JSON file.".into()),
-        }
-        .map_err(|e| e.to_string())?;
+        let records = RecordList::from_file(name, bytes).map_err(|e| e.to_string())?;
         Self::from_records(original, records)
     }
 

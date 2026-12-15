@@ -103,6 +103,27 @@ studio is open. Save the blank draft before starting another one.
 See [Typed author data](AUTHOR-DATA.md) for lookup tables, formulas, and preview
 records that stay out of saved revisions.
 
+### Make labels from a local list
+
+In **Quick Fill**, choose **Use a list**. Open a file up to 4 MiB with up to
+4,096 data rows. Match each label field to a column, then step through the
+preview. The label defines the type of each field. Keep IDs such as `000042`
+as text and use `YYYY-MM-DD` for dates.
+
+- **CSV or TSV:** Use UTF-8 and put unique column names in the first row.
+- **XLSX:** Use one visible sheet with text headers. Paste values instead of
+  formulas. Store IDs and dates as text rather than relying on cell formatting.
+- **JSON:** Use an array of flat records, such as
+  `[{"item_id":"000042","units":2}]`. Studio also accepts typed records
+  such as `[{"item_id":{"type":"text","value":"000042"}}]`.
+- **Flat XML:** Put each field directly inside its record, for example
+  `<records><record><item_id>000042</item_id></record></records>`.
+
+Column matches apply to the whole list. Correct a value in the working copy
+to change just that row. Review all rows or select the ones you want, then
+choose **Save PDF**. Each included row makes one page. The original file and
+the label's saved values stay unchanged.
+
 ### Label stock
 
 Use **Label stock** to change dimensions, orientation, gap, and the safe

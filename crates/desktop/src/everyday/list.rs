@@ -35,6 +35,7 @@ struct Review {
 
 pub(crate) struct WorkingList {
     name: String,
+    link: Option<(u64, String)>,
     records: Arc<RecordList>,
     studio: Studio,
     fields: Vec<String>,
@@ -169,10 +170,11 @@ fn prepare(records: &RecordList, template: &Template, rows: Vec<usize>) -> Resul
 }
 
 impl WorkingList {
-    fn new(
+    pub(super) fn new(
         name: String,
         records: RecordList,
         original: &Studio,
+        link: Option<(u64, String)>,
         cx: &mut Context<Desktop>,
     ) -> Result<Self, String> {
         let mut studio = Studio::new(Sample::Carton).map_err(|e| e.to_string())?;
@@ -180,6 +182,16 @@ impl WorkingList {
             Editor::new(original.editor.template().clone()).map_err(|e| e.to_string())?;
         studio.dpi = original.dpi;
         let mut fields: Vec<_> = studio.editor.template().variables.keys().cloned().collect();
+        if link.is_some() {
+            let selector = studio
+                .editor
+                .template()
+                .operator_form
+                .as_ref()
+                .and_then(|form| form.fields.first())
+                .ok_or("Reopen the mapped form.")?;
+            fields.retain(|key| key != &selector.variable);
+        }
         fields.sort_by_key(|s| priority(s));
         if fields.is_empty() || records.columns().next().is_none() {
             return Err("Choose a label with fields and a list with named columns.".into());
@@ -209,6 +221,7 @@ impl WorkingList {
         .detach();
         let mut list = Self {
             name,
+            link,
             records: Arc::new(records),
             studio,
             fields,
@@ -286,6 +299,10 @@ impl WorkingList {
         // Queue a blank paper even if validation, rendering or decoding fails.
         self.pending = Some(None);
         self.render_field = None;
+        if self.link.is_some() {
+            // The selector is injected only after the operator picks a linked set.
+            return;
+        }
         let result = self.records.preview(&mut self.studio, self.row);
         if let Some(i) = self.unmatched() {
             self.issue = Some(format!("Match {} to a column.", caption(&self.fields[i])));
@@ -347,16 +364,28 @@ impl WorkingList {
 
 impl Desktop {
     pub(crate) fn choose_list(&mut self, cx: &mut Context<Self>) {
+        self.choose_list_for(None, cx);
+    }
+
+    pub(super) fn choose_list_for(&mut self, link: Option<(u64, String)>, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.ui.picker = true;
+        let linking = link.is_some();
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Use a list · CSV or JSON".into()),
+            prompt: Some(
+                if link.is_some() {
+                    "Link CSV to choice"
+                } else {
+                    "Use a list · CSV or JSON"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |entity, cx| {
             let result = match prompt.await {
@@ -364,6 +393,13 @@ impl Desktop {
                     cx.background_executor()
                         .spawn(async move {
                             let path = paths.first().ok_or("Choose a list.")?;
+                            if linking
+                                && !path
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+                            {
+                                return Err("Choose a CSV file with column names.".to_owned());
+                            }
                             let name = path
                                 .file_name()
                                 .unwrap_or_default()
@@ -381,7 +417,7 @@ impl Desktop {
                 v.ui.picker = false;
                 match result.and_then(|picked| {
                     picked
-                        .map(|(name, records)| WorkingList::new(name, records, &v.studio, cx))
+                        .map(|(name, records)| WorkingList::new(name, records, &v.studio, link, cx))
                         .transpose()
                 }) {
                     Ok(list) => v.list = list,
@@ -394,7 +430,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn check_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn check_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let list = self.list.as_mut().unwrap();
         w.focus(&self.focus);
         if !list.all && list.selected.is_empty() {
@@ -433,6 +469,10 @@ impl Desktop {
                         list.show(review.rows[0], None, cx);
                         list.review = Some(review);
                     }
+                    Err(problem) if v.numbering.is_some() => {
+                        v.numbering.as_mut().unwrap().error = problem.message;
+                        v.list = None;
+                    }
                     Err(problem) => {
                         if let Some(row) = problem.row {
                             let field = list
@@ -463,6 +503,10 @@ impl Desktop {
         if list.checking {
             return;
         }
+        if key == "escape" && !list.leaving && self.numbering.is_some() {
+            self.edit_numbering(w, cx);
+            return;
+        }
         match key {
             "tab" if shift => w.focus_prev(),
             "tab" => w.focus_next(),
@@ -488,6 +532,14 @@ impl Desktop {
             list.scroll.scroll_to_bottom();
         }
         cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn edit_numbering(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(image) = self.list.take().and_then(|l| l.image) {
+            let _ = w.drop_image(image);
+        }
+        self.focus.focus(w);
         cx.notify();
     }
 }
@@ -885,7 +937,7 @@ fn review_panel(list: &WorkingList, review: &Review, cx: &Context<Desktop>) -> D
     panel
 }
 
-fn footer(list: &WorkingList, cx: &Context<Desktop>) -> Div {
+fn footer(list: &WorkingList, numbered: bool, cx: &Context<Desktop>) -> Div {
     let bar = row()
         .flex_shrink_0()
         .justify_between()
@@ -894,12 +946,20 @@ fn footer(list: &WorkingList, cx: &Context<Desktop>) -> Div {
         .pt(px(10.));
     if let Some(review) = &list.review {
         return bar
-            .child(
-                action("back-list", "Back to list").on_click(change(cx, |l, _| {
-                    l.review = None;
-                    l.message.clear();
-                })),
-            )
+            .when(numbered, |d| {
+                d.child(
+                    action("edit-numbering", "Edit numbering")
+                        .on_click(cx.listener(|v, _, w, cx| v.edit_numbering(w, cx))),
+                )
+            })
+            .when(!numbered, |d| {
+                d.child(
+                    action("back-list", "Back to list").on_click(change(cx, |l, _| {
+                        l.review = None;
+                        l.message.clear();
+                    })),
+                )
+            })
             .when(
                 list.issue.is_none()
                     && !review
@@ -965,6 +1025,68 @@ fn footer(list: &WorkingList, cx: &Context<Desktop>) -> Div {
     )
 }
 
+fn link_panel(list: &WorkingList, name: &str, cx: &Context<Desktop>) -> Div {
+    let mut panel = column()
+        .gap(px(10.))
+        .child(title(format!("Link {name}"), 22.))
+        .child(hint(format!(
+            "{} · {} rows · Match columns for every row. The choice supplies the selector.",
+            list.name,
+            list.records.row_count()
+        )));
+    if let Some(start) = list.matching {
+        return panel.child(matches_panel(list, start, cx));
+    }
+    for (i, field) in list.fields.iter().enumerate() {
+        let column = if list.mapped(field) {
+            list.records.column(field)
+        } else {
+            "Choose column"
+        };
+        panel = panel.child(
+            panels::button(
+                ("link-field", i),
+                format!("{} · {column} ▾", caption(field)),
+                false,
+            )
+            .on_click(change(cx, move |l, _| {
+                l.field = i;
+                l.matching = Some(0);
+            })),
+        );
+    }
+    panel
+        .child(hint(list.message.clone()).text_color(rgb(ERROR)))
+        .child(
+            gold("link-rows", "Link rows").on_click(cx.listener(|v, _, w, cx| {
+                let Some(list) = &mut v.list else { return };
+                if let Some(i) = list.unmatched() {
+                    list.field = i;
+                    list.matching = Some(0);
+                    cx.notify();
+                    return;
+                }
+                let Some((token, name)) = &mut list.link else {
+                    return;
+                };
+                match v.studio.add_btw_source(*token, name, &list.records) {
+                    Ok(()) => {
+                        v.list = None;
+                        v.choice_name
+                            .update(cx, |line, cx| line.set_text(String::new(), cx));
+                        v.focus.focus(w);
+                        v.source_changed("Choose a record set to preview.".into(), cx);
+                    }
+                    Err(error) => {
+                        list.message = error.to_string();
+                        *token = v.studio.begin_btw_add(name);
+                        v.source_changed(String::new(), cx);
+                    }
+                }
+            })),
+        )
+}
+
 pub(super) fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) -> Div {
     let list = v.list.as_mut().unwrap();
     if let Some(next) = list.pending.take()
@@ -996,6 +1118,7 @@ pub(super) fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>)
                     .child(
                         action("leave", "Discard and return to label").on_click(cx.listener(
                             |v, _, w, cx| {
+                                v.numbering = None;
                                 if let Some(image) = v.list.take().and_then(|l| l.image) {
                                     let _ = w.drop_image(image);
                                 }
@@ -1031,6 +1154,18 @@ pub(super) fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>)
         )
         .child(div().flex_1())
         .child("Working copy · Preview only");
+    if let Some((_, name)) = &list.link {
+        return root.child(header).child(
+            div()
+                .id("link-columns")
+                .track_scroll(&list.scroll)
+                .overflow_y_scroll()
+                .p(px(24.))
+                .flex_1()
+                .min_h(px(0.))
+                .child(link_panel(list, name, cx)),
+        );
+    }
     let content = match (&list.review, list.matching) {
         (Some(review), _) => review_panel(list, review, cx),
         (_, Some(start)) => matches_panel(list, start, cx),
@@ -1052,7 +1187,9 @@ pub(super) fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>)
                 .child(content),
         )
         .child(hint("Changes here won’t update your file or saved label."))
-        .when(list.matching.is_none(), |d| d.child(footer(list, cx)));
+        .when(list.matching.is_none(), |d| {
+            d.child(footer(list, v.numbering.is_some(), cx))
+        });
     root.child(header)
         .when_some(v.ui.print_status, |root, status| {
             root.child(

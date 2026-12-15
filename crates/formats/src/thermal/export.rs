@@ -290,7 +290,9 @@ pub(super) fn emit_native(
                     Symbology::Qr
                         | Symbology::Gs1DigitalLinkQr
                         | Symbology::DataMatrix
+                        | Symbology::DataMatrixSquare(_)
                         | Symbology::Gs1DataMatrix
+                        | Symbology::Gs1DataMatrixSquare(_)
                         | Symbology::Pdf417
                         | Symbology::Gs1DataBarOmnidirectional
                         | Symbology::Gs1DataBarLimited

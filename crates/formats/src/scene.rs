@@ -39,7 +39,7 @@ impl Rect {
             && other.y < self.y + self.h
     }
 
-    fn crosses_page(self, width: f64, height: f64) -> bool {
+    pub(crate) fn crosses_page(self, width: f64, height: f64) -> bool {
         let slack = 0.000_01;
         self.x < -slack
             || self.y < -slack
@@ -87,11 +87,29 @@ impl<'a> Scene<'a> {
         format: OutputFormat,
         charge: impl Fn(usize) -> Result<(), FormatError>,
     ) -> Result<Self, FormatError> {
+        if format.is_thermal() {
+            crate::thermal::require_monochrome(template)?;
+        }
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
                 source,
             })?;
+        if let Some(form) = &template.operator_form {
+            for field in &form.fields {
+                let name = &field.variable;
+                let variable = &template.variables[name];
+                if variable.kind == ir::ValueType::Text
+                    && variable.default.is_none()
+                    && !matches!(record.get(name), Some(ir::Value::Text(text)) if !text.trim().is_empty())
+                {
+                    return Err(FormatError::Binding {
+                        element: "operator form".into(),
+                        source: expr::BindingError::Missing(name.clone()),
+                    });
+                }
+            }
+        }
         let (width, height) = template.stock.page_size();
         let mut scene = Self {
             template,
@@ -101,7 +119,6 @@ impl<'a> Scene<'a> {
             height: height.mm(),
         };
         for element in &template.elements {
-            let bounds = template.placed_bounds(element.bounds)?;
             charge(element.id.len().saturating_mul(2).saturating_add(256))?;
             let visible = match &element.show_when {
                 None => true,
@@ -109,7 +126,7 @@ impl<'a> Scene<'a> {
                     FormatError::render(&element.id, format!("layer visibility: {source}"))
                 })?,
             };
-            let bind = |expression| {
+            let bind = |expression: &ir::Expr| {
                 bindings
                     .evaluate(expression)
                     .map_err(|source| FormatError::Binding {
@@ -117,11 +134,35 @@ impl<'a> Scene<'a> {
                         source,
                     })
             };
+            let mut bounds = element.bounds;
+            if let Some(position) = &element.position {
+                for (axis, target) in [(&position.x, &mut bounds.x), (&position.y, &mut bounds.y)] {
+                    if let Some(rule) = axis {
+                        *target = ir::Position::coordinate(&bind(rule)?).ok_or_else(|| {
+                            FormatError::render(&element.id, "invalid dynamic coordinate")
+                        })?;
+                    }
+                }
+            }
+            let bounds = template.placed_bounds(bounds)?;
+            let absent = !visible && matches!(element.show_when, Some(ir::Expr::Present(_)));
             let mut thermal_underlines = Vec::new();
             let resolved = match &element.content {
                 Content::Text { text, style } => {
                     charge(text.len())?;
                     Resolved::Text(text.clone(), *style)
+                }
+                Content::Field {
+                    value: value @ ir::Expr::Gs1(_),
+                    style,
+                } if absent => {
+                    bindings
+                        .validate_hidden_payload(value, None)
+                        .map_err(|source| FormatError::Binding {
+                            element: element.id.clone(),
+                            source,
+                        })?;
+                    Resolved::Text(String::new(), *style)
                 }
                 Content::Field { value, style } => {
                     let text = bind(value)?;
@@ -163,6 +204,15 @@ impl<'a> Scene<'a> {
                     &mut scene.diagnostics,
                     &charge,
                 )?),
+                Content::Barcode { value, style } if absent => {
+                    bindings
+                        .validate_hidden_payload(value, Some(style.symbology))
+                        .map_err(|source| FormatError::Binding {
+                            element: element.id.clone(),
+                            source,
+                        })?;
+                    Resolved::Other
+                }
                 Content::Barcode { value, style } => {
                     let value = bind(value)?;
                     charge(value.len().saturating_mul(32))?;
@@ -178,6 +228,20 @@ impl<'a> Scene<'a> {
             let outside = local_bounds(element)
                 .on_page(element.rotation, bounds)
                 .crosses_page(scene.width, scene.height);
+            if element.position.is_some() {
+                let text = match &resolved {
+                    Resolved::Text(text, style) => Some((text.as_str(), *style)),
+                    _ => None,
+                };
+                if outside
+                    || paint_bounds(element, bounds, text).crosses_page(scene.width, scene.height)
+                {
+                    return Err(FormatError::render(
+                        &element.id,
+                        "dynamic layer crosses the stock edge",
+                    ));
+                }
+            }
             if outside && matches!(element.content, Content::RepeatRows { .. }) {
                 return Err(FormatError::render(
                     &element.id,
@@ -191,7 +255,7 @@ impl<'a> Scene<'a> {
                     "Element bounds extend outside the stock.",
                 ));
             }
-            if matches!(resolved, Resolved::Barcode { .. }) && outside {
+            if matches!(element.content, Content::Barcode { .. }) && outside {
                 // An imported stock can carry approximate text bounds, but never print a clipped code.
                 return Err(FormatError::render(
                     &element.id,

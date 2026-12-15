@@ -101,10 +101,41 @@ impl<'a> Bindings<'a> {
         display(&self.eval(expression, 0, &mut operations)?)
     }
 
+    /// Keep required inputs, filters and expression limits active without
+    /// assembling an absent symbol's data into a printable GS1 message.
+    pub fn validate_hidden_payload(
+        &self,
+        expression: &Expr,
+        symbology: Option<ir::Symbology>,
+    ) -> Result<(), BindingError> {
+        if let Expr::Gs1(fields) = expression {
+            let mut operations = 4095;
+            if fields.len() > operations {
+                return Err(BindingError::Limit);
+            }
+            Gs1Data::validate_identifiers(
+                fields,
+                matches!(
+                    symbology,
+                    Some(ir::Symbology::Gs1DataMatrix | ir::Symbology::Gs1DataMatrixSquare(_))
+                ),
+            )?;
+            for field in fields {
+                self.eval(&field.input, 1, &mut operations)?;
+            }
+        } else {
+            self.evaluate(expression)?;
+        }
+        Ok(())
+    }
+
     pub fn evaluate_boolean(&self, expression: &Expr) -> Result<bool, BindingError> {
         let mut operations = 4096;
         match self.eval(expression, 0, &mut operations)? {
             Value::Boolean(value) => Ok(value),
+            Value::Text(value) if matches!(expression, Expr::DecimalCases { .. }) => {
+                value.parse().map_err(|_| BindingError::RowCondition)
+            }
             _ => Err(BindingError::RowCondition),
         }
     }
@@ -147,6 +178,26 @@ impl<'a> Bindings<'a> {
         let value = match expression {
             Expr::Literal(text) => Value::Text(text.clone()),
             Expr::Integer(number) => Value::Integer(*number),
+            Expr::Present(name) => Value::Boolean(!self.text(name)?.is_empty()),
+            Expr::TextEquals { field, value } => {
+                let input = self.text(field)?;
+                if !matches!(input, "0" | "1") || !matches!(value.as_str(), "0" | "1") {
+                    return Err(BindingError::Invalid(field.clone()));
+                }
+                Value::Boolean(input == value)
+            }
+            Expr::DecimalCases {
+                field,
+                cases,
+                fallback,
+            } => {
+                *operations = operations
+                    .checked_sub(cases.len())
+                    .ok_or(BindingError::Limit)?;
+                let selected = ir::DecimalCase::select(self.text(field)?, cases, fallback)
+                    .ok_or_else(|| BindingError::Invalid(field.clone()))?;
+                Value::Text(selected.to_owned())
+            }
             Expr::Field(name) => {
                 let value = self.input(name)?;
                 if matches!(value, Value::LookupTable(_)) {
@@ -217,6 +268,19 @@ impl<'a> Bindings<'a> {
         };
         check_size(&value)?;
         Ok(value)
+    }
+
+    fn text(&self, field: &str) -> Result<&str, BindingError> {
+        let value = self.input(field)?;
+        check_size(value)?;
+        match value {
+            Value::Text(text) => Ok(text),
+            _ => Err(BindingError::Type {
+                field: field.into(),
+                expected: ValueType::Text,
+                actual: value.kind(),
+            }),
+        }
     }
 
     fn lookup(
@@ -296,6 +360,21 @@ fn apply(value: Value, filter: &Filter) -> Result<Value, BindingError> {
             }
             format!("{text:0>width$}", width = usize::from(*width))
         }
+        Filter::DutchFixed { places } if *places <= 1 => {
+            let Value::Text(text) = value else {
+                return Err(invalid());
+            };
+            let (whole, fraction) = ir::decimal_digits(&text).ok_or_else(invalid)?;
+            let exact = fraction.trim_end_matches('0');
+            if (whole.len() > 1 && whole.starts_with('0')) || exact.len() > usize::from(*places) {
+                return Err(invalid());
+            }
+            if *places == 0 {
+                whole.to_owned()
+            } else {
+                format!("{whole},{exact:0<1}")
+            }
+        }
         Filter::Decimal { places } if *places <= 12 => {
             let places = usize::from(*places);
             match value {
@@ -309,6 +388,18 @@ fn apply(value: Value, filter: &Filter) -> Result<Value, BindingError> {
             Value::Integer(number) if (*min..=*max).contains(&number) => return Ok(value),
             _ => return Err(invalid()),
         },
+        Filter::AddYears { years } => {
+            let Value::Date(date) = &value else {
+                return Err(invalid());
+            };
+            if !value.valid() {
+                return Err(invalid());
+            }
+            let year = date[..4].parse::<i32>().map_err(|_| invalid())?;
+            let next = year.checked_add(*years).ok_or_else(invalid)?;
+            let shifted = Value::Date(format!("{next:04}{}", &date[4..]));
+            return shifted.valid().then_some(shifted).ok_or_else(invalid);
+        }
         Filter::DateYyMmDd | Filter::DateMask { .. } => {
             let Value::Date(date) = value else {
                 return Err(invalid());
@@ -322,10 +413,26 @@ fn apply(value: Value, filter: &Filter) -> Result<Value, BindingError> {
             };
             match mask {
                 DateMask::Iso => date,
+                DateMask::YearDayMonth => format!("{}-{}-{}", &date[..4], &date[8..], &date[5..7]),
                 DateMask::Compact => date.replace('-', ""),
                 DateMask::DayFirst => format!("{}/{}/{}", &date[8..], &date[5..7], &date[..4]),
                 DateMask::Short => date[2..].replace('-', ""),
             }
+        }
+        Filter::Mod43CheckDigit => {
+            const ALPHABET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+            let mut text = display(&value)?;
+            if text.is_empty() {
+                return Err(invalid());
+            }
+            let sum = text
+                .chars()
+                .try_fold(0, |sum, ch| {
+                    ALPHABET.find(ch).map(|index| (sum + index) % 43)
+                })
+                .ok_or_else(invalid)?;
+            text.push(char::from(ALPHABET.as_bytes()[sum]));
+            text
         }
         Filter::Gs1CheckDigit => {
             let mut text = display(&value)?;

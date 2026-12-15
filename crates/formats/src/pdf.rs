@@ -214,6 +214,7 @@ impl Page {
 
 #[derive(Clone, Copy)]
 struct Image<'a> {
+    rgb: bool,
     width: u32,
     height: u32,
     reverse: bool,
@@ -266,7 +267,7 @@ impl<'a> Image<'a> {
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Image",
                 "Width" => i64::from(self.width), "Height" => i64::from(self.height),
-                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8
+                "ColorSpace" => if self.rgb { "DeviceRGB" } else { "DeviceGray" }, "BitsPerComponent" => 8
             },
             bytes,
         );
@@ -404,12 +405,18 @@ fn paint_items<'a>(
                 Content::Raster {
                     width,
                     height,
-                    grayscale,
+                    grayscale: pixels,
+                }
+                | Content::RgbRaster {
+                    width,
+                    height,
+                    rgb: pixels,
                 } => {
                     let image = Image {
+                        rgb: matches!(el.content, Content::RgbRaster { .. }),
                         width: *width,
                         height: *height,
-                        pixels: grayscale,
+                        pixels,
                         reverse: el.reverse,
                     };
                     let object = image.resource(document, &el.id)?;

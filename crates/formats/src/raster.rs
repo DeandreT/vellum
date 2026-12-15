@@ -14,8 +14,35 @@ use crate::{
 };
 
 pub(crate) fn export(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Vec<u8>, FormatError> {
-    let canvas = render(scene, dpi)?;
-    png_bytes(canvas.width, canvas.height, &canvas.gray, Some(dpi))
+    if scene
+        .items
+        .iter()
+        .any(|item| matches!(item.element.content, Content::RgbRaster { .. }))
+    {
+        let image = composite(scene, dpi)?.0;
+        let rgb: Vec<_> = image
+            .data()
+            .chunks_exact(4)
+            .flat_map(|pixel| &pixel[..3])
+            .copied()
+            .collect();
+        png_bytes(
+            image.width(),
+            image.height(),
+            &rgb,
+            png::ColorType::Rgb,
+            Some(dpi),
+        )
+    } else {
+        let canvas = render(scene, dpi)?;
+        png_bytes(
+            canvas.width,
+            canvas.height,
+            &canvas.gray,
+            png::ColorType::Grayscale,
+            Some(dpi),
+        )
+    }
 }
 
 pub(crate) struct Canvas {
@@ -83,7 +110,9 @@ pub(crate) fn dimensions(width: f64, height: f64, dpi: Dpi) -> Result<(u32, u32)
     Ok((width, height))
 }
 
-pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatError> {
+type Marks<'a> = Vec<(&'a str, Rect, bool)>;
+
+fn composite<'a>(scene: &mut Scene<'a>, dpi: Dpi) -> Result<(Pixmap, Marks<'a>), FormatError> {
     let (width, height) = dimensions(scene.width, scene.height, dpi)?;
     let mut canvas = Pixmap::new(width, height)
         .ok_or_else(|| FormatError::render("stock", "raster allocation failed"))?;
@@ -102,7 +131,7 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
                 shade: if black { 0 } else { 255 },
             }
             .rect(mark, false);
-            marks.push((&element.id, mark, black));
+            marks.push((element.id.as_str(), mark, black));
         }
         if element.reverse {
             let mut overlay = Pixmap::new(width, height)
@@ -115,16 +144,24 @@ pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatEr
                 .iter_mut()
                 .zip(overlay.data().as_chunks::<4>().0)
             {
-                // Premultiplied black is zero; luminance deficit supplies the inversion alpha.
-                let invert = u16::from(over[3] - over[0]);
-                let gray = u16::from(under[0]);
-                let blend = ((gray * (255 - invert) + (255 - gray) * invert + 127) / 255) as u8;
-                under[..3].fill(blend);
+                // Apply the premultiplied inversion mask independently per channel.
+                for (channel, &mask) in under[..3].iter_mut().zip(over) {
+                    let invert = u16::from(over[3] - mask);
+                    let value = u16::from(*channel);
+                    *channel =
+                        ((value * (255 - invert) + (255 - value) * invert + 127) / 255) as u8;
+                }
             }
         } else {
             draw(&mut canvas, item, transform, dpi, &mut scene.diagnostics)?;
         }
     }
+    Ok((canvas, marks))
+}
+
+pub(crate) fn render(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Canvas, FormatError> {
+    let (canvas, marks) = composite(scene, dpi)?;
+    let (width, height) = (canvas.width(), canvas.height());
     let gray: Vec<u8> = canvas
         .data()
         .as_chunks::<4>()
@@ -424,6 +461,30 @@ fn draw(
                 }
                 pen.path(builder.finish(), *style);
             }
+            Content::RgbRaster { width, height, rgb } => {
+                let mut image = Pixmap::new(*width, *height)
+                    .ok_or_else(|| FormatError::render(&el.id, "RGB allocation failed"))?;
+                for (pixel, color) in image
+                    .data_mut()
+                    .chunks_exact_mut(4)
+                    .zip(rgb.chunks_exact(3))
+                {
+                    pixel[..3].copy_from_slice(color);
+                    pixel[3] = 255;
+                }
+                let scale = Transform::from_scale(
+                    rect.w as f32 / *width as f32,
+                    rect.h as f32 / *height as f32,
+                );
+                pen.canvas.draw_pixmap(
+                    0,
+                    0,
+                    image.as_ref(),
+                    &tiny_skia::PixmapPaint::default(),
+                    scale.post_concat(transform),
+                    None,
+                );
+            }
             Content::Raster {
                 width,
                 height,
@@ -458,12 +519,13 @@ fn draw(
 pub(crate) fn png_bytes(
     width: u32,
     height: u32,
-    gray: &[u8],
+    samples: &[u8],
+    color: png::ColorType,
     dpi: Option<Dpi>,
 ) -> Result<Vec<u8>, FormatError> {
     let mut output = Vec::new();
     let mut encoder = png::Encoder::new(&mut output, width, height);
-    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     if let Some(dpi) = dpi {
         let ppm = (dot_scale(dpi) * 1000.0).round() as u32;
@@ -477,7 +539,7 @@ pub(crate) fn png_bytes(
         .write_header()
         .map_err(|e| FormatError::render("PNG", e))?;
     writer
-        .write_image_data(gray)
+        .write_image_data(samples)
         .map_err(|e| FormatError::render("PNG", e))?;
     writer.finish().map_err(|e| FormatError::render("PNG", e))?;
     Ok(output)
@@ -487,6 +549,15 @@ pub(crate) fn read_png(
     bytes: &[u8],
     builder: &mut Builder,
     location: &str,
+) -> Result<Content, FormatError> {
+    decode_png(bytes, builder, location, false)
+}
+
+pub(crate) fn decode_png(
+    bytes: &[u8],
+    builder: &mut Builder,
+    location: &str,
+    preserve_rgb: bool,
 ) -> Result<Content, FormatError> {
     let format = builder.format;
     let error = |message: &str| FormatError::parse(format, location, message);
@@ -509,6 +580,11 @@ pub(crate) fn read_png(
         .map_err(|e| error(&e.to_string()))?;
     let bytes = &data[..info.buffer_size()];
     use png::ColorType::*;
+    if preserve_rgb && info.color_type == Rgb {
+        data.truncate(info.buffer_size());
+        return Content::rgb_raster(info.width, info.height, data)
+            .ok_or_else(|| error("unsupported RGB image dimensions"));
+    }
     if info.color_type != Grayscale {
         builder.warn(
             "png_grayscale",

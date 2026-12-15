@@ -180,6 +180,18 @@ pub enum Expr {
     Literal(String),
     Integer(i64),
     Field(String),
+    /// True for nonempty text, using the field's usual default and requiredness.
+    Present(String),
+    /// Exact binary text switch, without numeric coercion.
+    TextEquals {
+        field: String,
+        value: String,
+    },
+    DecimalCases {
+        field: String,
+        cases: Vec<crate::DecimalCase>,
+        fallback: String,
+    },
     RowField {
         column: String,
         column_type: ValueType,
@@ -207,7 +219,8 @@ impl Expr {
     pub fn visit_fields(&self, visit: &mut impl FnMut(&str)) {
         match self {
             Self::Literal(_) | Self::Integer(_) | Self::RowField { .. } => (),
-            Self::Field(name) => visit(name),
+            Self::Field(name) | Self::Present(name) => visit(name),
+            Self::DecimalCases { field, .. } | Self::TextEquals { field, .. } => visit(field),
             Self::Concat(parts) => {
                 for part in parts {
                     part.visit_fields(visit);
@@ -243,6 +256,8 @@ pub enum ArithmeticOp {
 pub enum DateMask {
     #[serde(rename = "YYYY-MM-DD")]
     Iso,
+    #[serde(rename = "YYYY-DD-MM")]
+    YearDayMonth,
     #[serde(rename = "YYYYMMDD")]
     Compact,
     #[serde(rename = "DD/MM/YYYY")]
@@ -264,10 +279,27 @@ pub enum Filter {
     Trim,
     Upper,
     Lower,
-    ZeroPad { width: u16 },
-    Decimal { places: u8 },
-    IntegerRange { min: i64, max: i64 },
+    ZeroPad {
+        width: u16,
+    },
+    Decimal {
+        places: u8,
+    },
+    /// Exact unsigned text with zero or one displayed decimal place (LCID 0x0413).
+    DutchFixed {
+        places: u8,
+    },
+    IntegerRange {
+        min: i64,
+        max: i64,
+    },
     DateYyMmDd,
-    DateMask { mask: DateMask },
+    DateMask {
+        mask: DateMask,
+    },
     Gs1CheckDigit,
+    Mod43CheckDigit,
+    AddYears {
+        years: i32,
+    },
 }

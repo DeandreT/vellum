@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+serial-job = ["dep:serde_json"]
+
 [dependencies]
 base64 = "0.22"
 encoding_rs = "0.8"
@@ -15,6 +18,7 @@ png = "0.18"
 roxmltree = "0.21"
 rustybuzz = "0.20"
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 svgtypes = "0.16"
 thiserror.workspace = true
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
@@ -26,6 +30,7 @@ ir.workspace = true
 expr.workspace = true
 barcode.workspace = true
 zip = { version = "7.2", default-features = false, features = ["deflate"] }
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_json.workspace = true

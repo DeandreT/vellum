@@ -11,6 +11,9 @@ const MAX_COLUMNS: usize = 16;
 pub struct RowsLayout {
     pub table: String,
     pub row_height: Length,
+    /// Horizontal inset from each column's grid line to the cell text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_inset: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_when: Option<Expr>,
     pub columns: Vec<RowColumn>,
@@ -56,6 +59,15 @@ impl RowsLayout {
         }
         if self.columns.is_empty() || self.columns.len() > MAX_COLUMNS {
             return Err(invalid("declare 1–16 columns"));
+        }
+        if let Some(inset) = self.grid_inset
+            && (inset <= Length::ZERO
+                || self.columns.iter().any(|c| {
+                    c.x < inset
+                        || c.x.mm() + c.width.mm() + inset.mm() > bounds.width.mm() + 0.000_000_5
+                }))
+        {
+            return Err(invalid("grid insets must fit the row region"));
         }
         let mut right = 0.0;
         for column in &self.columns {

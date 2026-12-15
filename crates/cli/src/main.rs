@@ -66,6 +66,16 @@ enum Command {
     },
     /// Convert multiple labels and report each result without overwriting any files.
     ImportBatch(ImportBatch),
+    /// Generate one local PDF from mapped ordinal, total and optional per-box inputs.
+    SerialBatch {
+        /// Editable .vellum design or verified .vpack.
+        input: PathBuf,
+        /// Local JSON plan with roles and source rows.
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Emit the counter handoff payload from an explicitly verified live value.
     CounterHandoff(counter_handoff::CounterHandoff),
     /// Set portable OpenType typography on a text element and write an editable label.
@@ -225,6 +235,19 @@ fn run(command: Command) -> Result<()> {
             source,
         } => migration::convert(&input, &output, &source, strict, report),
         Command::ImportBatch(args) => args.run(),
+        Command::SerialBatch {
+            input,
+            plan,
+            output,
+        } => {
+            let template = load_template(&input)?;
+            let job = formats::serial_job::SerialJob::parse(&read(&plan)?)?;
+            let records = job.expand(&template)?;
+            let pdf = formats::compile_batch_pdf(&template, &records, Default::default())?;
+            diagnostics(&pdf.diagnostics)?;
+            save(&output, &pdf.bytes)?;
+            stdout(&json!({"path": output, "labels": records.len(), "sha256": pdf.sha256}))
+        }
         Command::CounterHandoff(args) => args.run(),
         Command::Typography(args) => args.run(),
         Command::Compile {

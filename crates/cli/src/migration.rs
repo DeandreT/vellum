@@ -21,7 +21,7 @@ pub(super) struct Source {
     /// JSON object mapping source field names to local record keys.
     #[arg(long)]
     field_map: Option<PathBuf>,
-    /// JSON object mapping exact gLabels font families to "monospace".
+    /// Map exact font names to "monospace", or embed outline fonts for .btw layouts.
     #[arg(long)]
     font_map: Option<PathBuf>,
     /// JSON object with normalized `from` and replacement `to` stock.
@@ -56,9 +56,10 @@ impl Source {
     fn load(&self, path: &Path) -> Result<(Imported, MigrationOrigin)> {
         let (mut imported, origin) = if is_package(path) {
             if self.font_map.is_some() {
-                return Err(
-                    io::Error::other("font mapping requires the original gLabels layout").into(),
-                );
+                return Err(io::Error::other(
+                    "font mapping requires the original .glabels or .btw layout",
+                )
+                .into());
             }
             (
                 Imported {
@@ -69,12 +70,7 @@ impl Source {
             )
         } else {
             let format = InputFormat::from_path(path)?;
-            // Some formats are refused based on extension without examining their bytes.
-            let input = if format == InputFormat::Btw {
-                Vec::new()
-            } else {
-                read(path)?
-            };
+            let input = read(path)?;
             let options = ImportOptions {
                 dpi: Dpi::try_from(self.dpi)?,
                 tokens: self
@@ -87,8 +83,11 @@ impl Source {
                 nicelabel_fallback: self.nicelabel_fallback.as_deref().map(read).transpose()?,
             };
             let imported = if let Some(path) = &self.font_map {
-                if format != InputFormat::Glabels {
-                    return Err(io::Error::other("font mapping requires a gLabels layout").into());
+                if !matches!(format, InputFormat::Glabels | InputFormat::Btw) {
+                    return Err(io::Error::other(
+                        "font mapping requires a .glabels or .btw layout",
+                    )
+                    .into());
                 }
                 formats::import_with_font_map(format, &input, &options, &json_file(path)?)?
             } else if format == InputFormat::Svg

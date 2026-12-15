@@ -163,6 +163,7 @@ impl ThermalProfile {
         template: &Template,
         font: Option<&[u8]>,
     ) -> Result<Provisioning, FormatError> {
+        super::require_monochrome(template)?;
         if self.media.is_some() {
             return Err(unsupported_media());
         }

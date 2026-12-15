@@ -11,14 +11,16 @@ pub(crate) const REQUIRED_SYMBOL: &str = "migration_required_symbol";
 pub(crate) const COUNTER_STATE: &str = "migration_counter_state";
 pub(crate) const REQUIRED_ARTWORK: &str = "migration_required_artwork";
 pub(crate) const REQUIRED_FONT: &str = "migration_required_font";
+pub(crate) const DYNAMIC_LAYOUT: &str = "migration_dynamic_layout";
 
 /// Exact source families mapped to an available Vellum text style.
 pub type FontMap = BTreeMap<String, FontTarget>;
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FontTarget {
     Monospace,
+    Embedded(ir::EmbeddedFont),
 }
 
 /// Change stock only when the imported, normalized stock matches `from`.
@@ -55,7 +57,7 @@ impl ImportMappings {
                 return Err(FormatError::Migration {
                     location: "import mapping".into(),
                     message:
-                        "Embedded PNG mappings require an SVG input; font mappings require gLabels."
+                        "Embedded PNG mappings require an SVG input; font mappings require a .glabels or .btw layout."
                             .into(),
                 });
             }
@@ -161,12 +163,24 @@ enum ObjectTreatment {
 impl Imported {
     /// Keep inspect useful for partial conversions without allowing an unsafe draft to be saved.
     pub fn require_resolved(&self) -> Result<(), FormatError> {
-        if let Some(diagnostic) = self.diagnostics.iter().find(|item| {
-            matches!(
-                item.code.as_str(),
-                EXTERNAL_MERGE | REQUIRED_SYMBOL | COUNTER_STATE | REQUIRED_ARTWORK | REQUIRED_FONT
-            )
-        }) {
+        // A field or font map cannot repair unrepresented layout behavior.
+        if let Some(diagnostic) = self
+            .diagnostics
+            .iter()
+            .find(|item| item.code == DYNAMIC_LAYOUT)
+            .or_else(|| {
+                self.diagnostics.iter().find(|item| {
+                    matches!(
+                        item.code.as_str(),
+                        EXTERNAL_MERGE
+                            | REQUIRED_SYMBOL
+                            | COUNTER_STATE
+                            | REQUIRED_ARTWORK
+                            | REQUIRED_FONT
+                    )
+                })
+            })
+        {
             return Err(FormatError::Migration {
                 location: diagnostic.location.clone(),
                 message: diagnostic.message.clone(),
@@ -258,6 +272,12 @@ impl Imported {
             .elements
             .iter()
             .flat_map(fields)
+            .chain(
+                self.template
+                    .operator_form
+                    .iter()
+                    .flat_map(|form| form.fields.iter().map(|field| field.variable.clone())),
+            )
             .collect::<BTreeSet<_>>();
         for (source, mut variable) in std::mem::take(&mut self.template.variables) {
             if external && required.contains(&source) {
@@ -276,6 +296,11 @@ impl Imported {
         for element in &mut self.template.elements {
             if let Some(condition) = &mut element.show_when {
                 rename_fields(condition, names);
+            }
+            if let Some(position) = &mut element.position {
+                for axis in position.x.iter_mut().chain(&mut position.y) {
+                    rename_fields(axis, names);
+                }
             }
             if let Content::Field { value, .. }
             | Content::ShapedText { value, .. }
@@ -330,7 +355,7 @@ impl Imported {
                     id: &element.id,
                     name: &element.name,
                     treatment: match (&element.content, origin) {
-                        (Content::Raster { .. }, _)
+                        (Content::Raster { .. } | Content::RgbRaster { .. }, _)
                         | (Content::Vector { .. }, MigrationOrigin::RenderedCapture) => {
                             ObjectTreatment::PlacedArtwork
                         }
@@ -360,7 +385,12 @@ fn fields(element: &Element) -> BTreeSet<String> {
             });
         }
     }
-    for expression in content.expression().into_iter().chain(&element.show_when) {
+    for expression in content
+        .expression()
+        .into_iter()
+        .chain(&element.show_when)
+        .chain(element.position.iter().flat_map(ir::Position::expressions))
+    {
         expression.visit_fields(&mut |name| {
             names.insert(name.to_owned());
         });
@@ -371,7 +401,10 @@ fn fields(element: &Element) -> BTreeSet<String> {
 fn rename_fields(expression: &mut Expr, names: &BTreeMap<String, String>) {
     match expression {
         Expr::Literal(_) | Expr::Integer(_) | Expr::RowField { .. } => {}
-        Expr::Field(name) => {
+        Expr::Field(name)
+        | Expr::Present(name)
+        | Expr::DecimalCases { field: name, .. }
+        | Expr::TextEquals { field: name, .. } => {
             if let Some(target) = names.get(name) {
                 name.clone_from(target);
             }

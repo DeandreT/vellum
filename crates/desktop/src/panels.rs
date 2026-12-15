@@ -348,7 +348,8 @@ pub fn catalog(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
 }
 
 pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {
-    let bound = view.bound_input();
+    let linked = !view.studio.btw_choices().is_empty();
+    let bound = view.bound_input().filter(|_| !linked);
     let count = view.studio.editor.selection().len();
     let group = view.studio.editor.selected_group();
     let locked = view.studio.editor.has_locked_selection();
@@ -379,6 +380,7 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                             if matches!(
                                 property,
                                 Property::Binding
+                                    | Property::MatrixGrid
                                     | Property::ShowWhen
                                     | Property::Emphasize
                                     | Property::RunText(_)
@@ -621,22 +623,29 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Variable data"),
                         )
-                        .child(
-                            button(
-                                "save-defaults",
-                                if view.studio.save_defaults {
-                                    "Draft defaults"
-                                } else {
-                                    "Preview only"
-                                },
-                                view.studio.save_defaults,
+                        .when(!linked, |panel| {
+                            panel.child(
+                                button(
+                                    "save-defaults",
+                                    if view.studio.save_defaults {
+                                        "Draft defaults"
+                                    } else {
+                                        "Preview only"
+                                    },
+                                    view.studio.save_defaults,
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.studio.save_defaults = !view.studio.save_defaults;
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.studio.save_defaults = !view.studio.save_defaults;
-                                cx.notify();
-                            })),
-                        ),
+                        }),
                 )
+                .when(view.studio.is_btw_form(), |panel| {
+                    panel.child(crate::everyday::sources::panel(view, cx))
+                })
                 .child(div().flex().child(
                     button("add-variable-open", "Add variable", view.adding_variable).on_click(
                         cx.listener(|view, _, _, cx| {
@@ -654,7 +663,14 @@ pub fn inspector(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement 
                             .iter()
                             .filter(|(name, _)| bound.is_none_or(|(n, _)| n != name))
                             .map(|(name, input)| {
-                                div().w(px(148.0)).child(label(name.clone(), input.clone()))
+                                if linked {
+                                    div().w_full().child(format!(
+                                        "{name} · {}",
+                                        view.studio.variable_text(name)
+                                    ))
+                                } else {
+                                    div().w(px(148.0)).child(label(name.clone(), input.clone()))
+                                }
                             }),
                     ),
                 )
@@ -852,12 +868,12 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
         .border_l_1().border_color(rgb(BORDER)).p(px(11.0)).flex().flex_col().gap(px(8.0))
         .child(heading("INGEST","Import label"))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
-            "ZPL, EPL2, TSPL, CPCL, SVG, PDF, DYMO, P-touch, gLabels, NiceLabel and Zebra print captures."
+            "Open .btw files directly, or import printer captures, SVG, PDF and other label layouts."
         ))
         .child(label("Label or preview record path",view.input.clone()))
         .child(label("Source / output DPI",view.dpi_field.clone()))
         .child(label("Capture token mapping",view.tokens.clone()))
-        .child(label("NiceLabel fallback capture",view.fallback.clone()))
+        .child(label(".nlbl fallback capture",view.fallback.clone()))
         .child(label("Import mapping · optional JSON",view.mappings.clone()))
         .child(label("Linked SVG image reference",view.png_reference.clone()))
         .child(label("Replacement PNG · optional local file",view.png_path.clone()))
@@ -870,13 +886,15 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
             .when(view.busy, |button| button.opacity(0.45))
             .on_click(cx.listener(|view, _, _, cx| view.insert_artwork(cx))))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
-            "BarTender .btw: use a Zebra ZPL driver and Print to File, then import the resulting .prn or .zpl."
+            "For .btw files, use the JSON mapping for fields and fonts. Review the layout, then use Save label to keep an editable .vpack copy."
         ))
         .child(heading("RESULT","Import diagnostics"))
         .children(view.import_error.iter().map(|message| {
-            div().p(px(6.0)).text_size(px(11.0)).text_color(rgb(ACCENT)).child(message.clone())
+            div().p(px(6.0)).text_size(px(11.0)).text_color(rgb(0x854400)).child(message.clone())
         }))
-        .child(div().flex().flex_col().gap(px(6.0)).children(view.studio.editor.import_diagnostics().iter().map(diagnostic)))
+        .when(view.import_error.is_none(), |panel| panel.child(
+            div().flex().flex_col().gap(px(6.0)).children(view.studio.editor.import_diagnostics().iter().map(diagnostic))
+        ))
 }
 
 pub fn new_label(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoElement {

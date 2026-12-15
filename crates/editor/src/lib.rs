@@ -56,6 +56,7 @@ pub struct Editor {
     layout_guides: Vec<Guide>,
     selection: BTreeSet<String>,
     preview: Record,
+    local_sources: Option<studio::btw::Session>,
     diagnostics: Vec<Diagnostic>,
     undo: VecDeque<History>,
     redo: Vec<History>,
@@ -136,6 +137,7 @@ impl Editor {
             layout_guides: Vec::new(),
             selection: BTreeSet::new(),
             preview: Record::new(),
+            local_sources: None,
             diagnostics: Vec::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -179,6 +181,7 @@ impl Editor {
     }
 
     pub fn set_preview_record(&mut self, record: Record) -> Result<(), EditError> {
+        self.invalidate_sources();
         Bindings::new(&self.template.variables, &record)?;
         self.preview = record;
         // Previous preview edits refer to the replaced snapshot. Preserve
@@ -458,11 +461,19 @@ impl Editor {
         search::find_hits(&self.template, &self.preview, query)
     }
 
+    // Never let undo resurrect a row tied to an earlier design or mapping.
+    fn invalidate_sources(&mut self) {
+        if self.local_sources.take().is_some() {
+            self.preview.clear();
+        }
+    }
+
     pub fn undo(&mut self) -> Result<bool, EditError> {
         let Some(entry) = self.undo.back() else {
             return Ok(false);
         };
         let forward = try_apply(&mut self.template, &mut self.preview, &entry.inverse, false)?;
+        self.invalidate_sources();
         if let Some(mut entry) = self.undo.pop_back() {
             self.selection = entry.selection_before.clone();
             entry.forward = forward;
@@ -476,6 +487,7 @@ impl Editor {
             return Ok(false);
         };
         let inverse = try_apply(&mut self.template, &mut self.preview, &entry.forward, false)?;
+        self.invalidate_sources();
         if let Some(mut entry) = self.redo.pop() {
             self.selection = entry.selection_after.clone();
             entry.inverse = inverse;
@@ -493,6 +505,7 @@ impl Editor {
         let require_package = forward
             .iter()
             .any(|m| matches!(m, Mutation::Presentation(Some(_))));
+        self.invalidate_sources();
         let inverse = try_apply(
             &mut self.template,
             &mut self.preview,

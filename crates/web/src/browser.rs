@@ -4,11 +4,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, BlobPropertyBag, File, HtmlAnchorElement, Url, UrlSearchParams};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocalFile {
-    pub name: String,
-    pub bytes: Vec<u8>,
-}
+pub use crate::route::LocalFile;
 
 pub fn notice(state: RwSignal<Option<String>>, result: Result<(), impl std::fmt::Display>) {
     state.set(result.err().map(|error| error.to_string()));
@@ -33,7 +29,7 @@ pub fn from_url() -> Result<Studio, StudioError> {
     crate::route::from_params(|name| params.as_ref().and_then(|p| p.get(name)))
 }
 
-fn store_url(studio: &Studio) {
+pub(crate) fn store_url(studio: &Studio) {
     let Some(window) = web_sys::window() else {
         return;
     };

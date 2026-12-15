@@ -35,6 +35,7 @@ pub(super) fn edit(
                 layout: RowsLayout {
                     table: text.into(),
                     row_height: element.bounds.height,
+                    grid_inset: None,
                     show_when: None,
                     columns: vec![RowColumn {
                         x: Length::ZERO,

@@ -1,5 +1,29 @@
 use editor::studio::{Output, Sample, Studio, StudioError};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl LocalFile {
+    pub fn is_btw(&self) -> bool {
+        formats::InputFormat::from_path(std::path::Path::new(&self.name)).ok()
+            == Some(formats::InputFormat::Btw)
+    }
+
+    pub fn open(&self, studio: &mut Studio, mapping: Option<&Self>) -> Result<(), StudioError> {
+        studio.import_with_mappings(
+            &self.name,
+            &self.bytes,
+            "",
+            None,
+            mapping.map(|file| file.bytes.as_slice()),
+            None,
+        )
+    }
+}
+
 pub fn from_params(get: impl Fn(&str) -> Option<String>) -> Result<Studio, StudioError> {
     let sample = get("template")
         .as_deref()
@@ -26,6 +50,36 @@ mod tests {
     use formats::OutputFormat;
 
     use super::*;
+
+    #[test]
+    fn blocked_btw_and_mapping_keep_the_edited_import_and_undo_history() {
+        let mut studio = Studio::new(Sample::Bin).unwrap();
+        let original = LocalFile {
+            name: "carton.vellum".into(),
+            bytes: include_bytes!("../../../examples/carton-4x6.vellum").to_vec(),
+        };
+        original.open(&mut studio, None).unwrap();
+        let before = studio.variable_text("destination");
+        studio.set_variable("destination", "Dock 9").unwrap();
+        let label = LocalFile {
+            name: "another.BTW".into(),
+            bytes: vec![0xff, 0, 1],
+        };
+        let invalid = LocalFile {
+            name: "mapping.json".into(),
+            bytes: b"{".to_vec(),
+        };
+        assert!(label.is_btw());
+        assert!(matches!(
+            label.open(&mut studio, Some(&invalid)),
+            Err(StudioError::MappingJson(_))
+        ));
+        assert!(label.open(&mut studio, None).is_err());
+        assert_eq!(studio.imported_source(), Some("carton.vellum"));
+        assert_eq!(studio.variable_text("destination"), "Dock 9");
+        studio.history(false).unwrap();
+        assert_eq!(studio.variable_text("destination"), before);
+    }
 
     #[test]
     fn valid_deep_link_restores_selection_and_display_state() {

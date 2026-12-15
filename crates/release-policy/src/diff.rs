@@ -25,7 +25,7 @@ impl Inventory {
         for element in &template.elements {
             if matches!(
                 element.content,
-                Content::Raster { .. } | Content::Vector { .. }
+                Content::Raster { .. } | Content::RgbRaster { .. } | Content::Vector { .. }
             ) {
                 assets.insert(
                     format!("artwork:{}", element.id),

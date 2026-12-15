@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 pub(crate) mod list;
+pub(crate) mod numbering;
 mod preview;
+pub(crate) mod sources;
 pub(crate) use preview::{decoder, display_image};
 
 use editor::studio::{InsertKind, Property, Sample, Studio};
@@ -36,6 +38,7 @@ pub struct Workspace {
     pub dirty: bool,
     pub picker: bool,
     pub pending: Option<Action>,
+    pub mapping_source: Option<std::path::PathBuf>,
     pub output: bool,
     pub focus_first: bool,
     pub reveal_focus: bool,
@@ -68,6 +71,7 @@ impl Workspace {
             dirty: false,
             picker: false,
             pending: None,
+            mapping_source: None,
             output: false,
             focus_first: false,
             reveal_focus: false,
@@ -291,6 +295,7 @@ impl Desktop {
             self.ui.previous = self.ui.screen;
         }
         self.ui.screen = next;
+        self.ui.mapping_source = None;
         self.ui.focus_first = next == Screen::Fill;
         self.drag = None;
         self.focus.focus(window);
@@ -418,8 +423,8 @@ fn header(v: &Desktop, wide: bool, cx: &mut Context<Desktop>) -> Div {
         .when(v.ui.screen == Screen::Fill, |d| {
             d.when(!v.variables.is_empty(), |d| {
                 d.child(
-                    dark("use-list", "Use a list").on_click(cx.listener(|v, _, _, cx| {
-                        v.choose_list(cx);
+                    dark("use-list", "Use a list").on_click(cx.listener(|v, _, w, cx| {
+                        numbering::open(v, w, cx);
                     })),
                 )
             })
@@ -561,7 +566,9 @@ fn home(v: &Desktop, width: f32, cx: &mut Context<Desktop>) -> Div {
                             "What are you labeling?",
                             if wide { 41. } else { 33. },
                         ))
-                        .child(hint("Start with a design or pick up where you left off.")),
+                        .child(hint(
+                            "Start with a design or open a .vellum, .vpack or .btw file.",
+                        )),
                 )
                 .child(
                     gold("open", "Open label")
@@ -716,6 +723,9 @@ fn form(v: &Desktop, focused: Option<&str>, width: f32, cx: &mut Context<Desktop
     if !edit {
         fields = fields.child(hint("Quick Fill"));
     }
+    if v.studio.is_btw_form() {
+        fields = fields.child(sources::panel(v, cx));
+    }
     if let Some(el) = selected {
         if let Some((name, input)) = bound {
             fields = fields.child(value_group(v, name, input, focused));
@@ -824,6 +834,11 @@ fn value_group(
     input: &gpui::Entity<crate::input::InputLine>,
     focused: Option<&str>,
 ) -> Div {
+    if !v.studio.btw_choices().is_empty() {
+        return column()
+            .child(title(caption(name), 16.))
+            .child(hint(v.studio.variable_text(name)));
+    }
     let problem = v.repair(name);
     let tone = if problem.is_some() {
         0xa73524
@@ -937,6 +952,9 @@ pub fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) -> Div
     if v.list.is_some() {
         return list::render(v, w, cx);
     }
+    if let Some(job) = &v.numbering {
+        return numbering::panel(job, &v.studio, cx);
+    }
     if v.ui.pending.is_some() {
         return root
             .items_center()
@@ -980,7 +998,23 @@ pub fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) -> Div
                 .p(px(8.)),
         );
     }
-    if !v.notice.is_empty() && !advanced {
+    if let Some(source) = v.ui.mapping_source.clone() {
+        root = root.child(
+            row()
+                .px(px(24.))
+                .py(px(7.))
+                .bg(rgb(0xfff4df))
+                .child(
+                    hint(v.notice.clone())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_color(rgb(0x754211)),
+                )
+                .child(action("map-btw", "Choose mapping JSON").on_click(
+                    cx.listener(move |v, _, _, cx| v.request(Action::MapBtw(source.clone()), cx)),
+                )),
+        );
+    } else if !v.notice.is_empty() && !advanced {
         root = root.child(
             hint(v.notice.clone())
                 .bg(rgb(0xfff4df))
@@ -1056,7 +1090,7 @@ pub fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) -> Div
             input.update(cx, |f, _| f.roomy = !advanced);
         }
     }
-    if v.ui.focus_first {
+    if v.ui.focus_first && v.studio.btw_choices().is_empty() {
         v.ui.focus_first = false;
         if let Some(n) = problem.clone().or_else(|| {
             v.variables

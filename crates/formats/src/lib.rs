@@ -1,12 +1,16 @@
 //! Label imports and deterministic rendering targets.
 
 mod batch;
+mod btw;
+pub use btw::BtwFormSources;
 mod ingest;
 mod migration;
 mod pdf;
 mod raster;
 mod rows;
 mod scene;
+#[cfg(feature = "serial-job")]
+pub mod serial_job;
 mod sheet;
 mod svg;
 mod thermal;
@@ -156,7 +160,7 @@ pub enum FormatError {
         message: String,
     },
     #[error(
-        "BarTender .btw binaries are proprietary and cannot be imported. Select a Zebra ZPL driver in BarTender, Print to File as .prn or .zpl, and import the capture with a token map."
+        "Unrecognized .btw file. Choose an original, unprotected design. For a separate capture, use Print to File with a ZPL driver."
     )]
     BarTenderBinary,
     #[error("binding failed for {element}: {source}")]
@@ -260,16 +264,13 @@ pub fn import_with_font_map(
     options: &ImportOptions,
     fonts: &FontMap,
 ) -> Result<Imported, FormatError> {
-    if format == InputFormat::Btw {
-        return Err(FormatError::BarTenderBinary);
-    }
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(FormatError::InputTooLarge);
     }
-    if !fonts.is_empty() && format != InputFormat::Glabels {
+    if !fonts.is_empty() && !matches!(format, InputFormat::Glabels | InputFormat::Btw) {
         return Err(FormatError::Migration {
             location: "font map".into(),
-            message: "Explicit font mapping is currently supported for gLabels layouts.".into(),
+            message: "Font mapping requires a .glabels or .btw layout.".into(),
         });
     }
     let imported = match format {
@@ -288,7 +289,7 @@ pub fn import_with_font_map(
         | InputFormat::Brother
         | InputFormat::Glabels
         | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
-        InputFormat::Btw => return Err(FormatError::BarTenderBinary),
+        InputFormat::Btw => btw::import(bytes, fonts)?,
     };
     imported.template.validate()?;
     Ok(imported)

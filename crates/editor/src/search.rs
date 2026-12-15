@@ -54,9 +54,15 @@ pub(super) fn find_hits(template: &Template, preview: &Record, query: &str) -> V
             );
         }
         match &element.content {
-            Content::Raster { width, height, .. } => {
+            // Index image metadata, never serialize the pixel buffer into search terms.
+            Content::Raster { width, height, .. } | Content::RgbRaster { width, height, .. } => {
+                let kind = if matches!(element.content, Content::RgbRaster { .. }) {
+                    "rgb_raster"
+                } else {
+                    "raster"
+                };
                 fields.extend([
-                    ("kind".into(), "raster".into()),
+                    ("kind".into(), kind.into()),
                     ("image.width".into(), width.to_string()),
                     ("image.height".into(), height.to_string()),
                 ]);

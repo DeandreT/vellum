@@ -21,6 +21,10 @@ docker buildx build --platform linux/amd64 --load -f service/Dockerfile -t vellu
 
 The first step exports the container-built Studio, runs the common packer offline after seeding the locked npm cache, and stages only `enterprise-auth/` and `THIRD-PARTY-NOTICES/msal.json` under `.azure-studio/`. With a preseeded npm cache set `npm_config_offline=true` to skip seeding. This does not provision the Rust build inputs. Use the same checkout and builder for both steps. Discard the generated directory with the build context. The image verifies the complete identity asset set; refresh its sorted SHA-256 inventory digest in `service/Dockerfile` when changing those assets. Node/npm are not runtime dependencies.
 
+The web build generates `THIRD-PARTY-NOTICES/` before the identity overlay. It uses the pinned Cargo About tool and release policy, checks coverage against Web's locked normal WASM dependencies (excluding host proc macros), and includes upstream notices, Rust library terms and the Trunk bootstrap license. The packaged stage checks the generated files after adding MSAL. Keep the entire directory with Studio.
+
+To check the notice payload without starting the service, run `python3 infra/test-studio-notices.py PATH/TO/THIRD-PARTY-NOTICES` from the repository root against the `studio-export` output or the image's `/app/studio/THIRD-PARTY-NOTICES`. Use Python 3.11+, the builder's Rust toolchain, pinned `cargo-about` on PATH and Cargo's locked crates.io cache. The check compares upstream files with checksum-verified archives and exercises missing dependency rejection.
+
 Then run `bash infra/smoke-image.sh vellum-service:local`; it runs the packaged migration and verifies the packaged API serves its actual WASM from the same origin in loopback mode. The Dockerfile builds the independent locked Rust service and the repository's actual locked Trunk/WASM studio at the same source. It does not build the native studio.
 
 ## Optional Studio sign-in

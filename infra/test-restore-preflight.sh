@@ -62,7 +62,7 @@ deny_preflight 'incomplete record'
 
 jq -c '.version=2' "$temp/source" > "$temp/gateway-a.jsonl"
 inventory
-deny_preflight 'only ordinary v1 gateway journals'
+deny_preflight 'invalid journal version or missing prepared pair'
 
 cp -- "$temp/source" "$temp/gateway-a.jsonl"
 jq -cn '{unix_ms:2,event:"claim_key",key:"00000000-0000-4000-8000-000000000011"}' >> "$temp/gateway-a.jsonl"
@@ -110,6 +110,7 @@ mv -- "$temp/wrong-scope.json" "$temp/evidence.json"
 deny_preflight 'scope does not match'
 inventory
 candidate=$(preflight)
+python3 -B "$root/test-prepared-preflight.py" "$agent" "$temp/evidence.json" "$temp/payload"
 if [[ ${2:-} == --preflight-only ]]; then exit 0; fi
 export JOURNAL_REF RECOVERY_JOB_APPROVAL
 JOURNAL_REF=$(jq -er '.journalRef' <<< "$candidate")

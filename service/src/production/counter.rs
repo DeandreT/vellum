@@ -216,7 +216,53 @@ impl SerialRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expr, SerialRange, outputs_serial};
+    use super::{Expr, SerialRange, Template, binds_serial, outputs_serial};
+
+    #[test]
+    fn selecting_text_with_a_serial_does_not_print_the_serial() {
+        use formats::{OutputFormat, compile};
+        use ir::{DecimalCase, DecimalOp, Record, Value};
+
+        // A one-digit counter can also be a valid binary text switch.
+        let data = Record::from([("serial".into(), Value::Text("1".into()))]);
+        let render = |value: Expr| {
+            let design = serde_json::json!({
+                "schema_version": 1, "name": "Lot", "stock": {"width": 50, "height": 25},
+                "variables": {"serial": {"kind": "text"}},
+                "elements": [{"id": "lot", "bounds": {"x": 1, "y": 1, "width": 40, "height": 8},
+                    "content": {"kind": "field", "value": value, "style": {"size": 3}}}]
+            });
+            let template = Template::from_json(design.to_string().as_bytes()).unwrap();
+            let zpl = compile(&template, &data, OutputFormat::Zpl, Default::default()).unwrap();
+            (binds_serial(&template, "serial"), zpl.bytes)
+        };
+        let (bound, printed) = render(Expr::Field("serial".into()));
+        assert!(bound);
+        assert_eq!(printed, render(Expr::Literal("1".into())).1);
+        let equals = Expr::TextEquals {
+            field: "serial".into(),
+            value: "1".into(),
+        };
+        let grade = Expr::DecimalCases {
+            field: "serial".into(),
+            cases: vec![DecimalCase {
+                op: DecimalOp::Ge,
+                threshold: "1".into(),
+                value: "A".into(),
+            }],
+            fallback: "B".into(),
+        };
+        for (selector, text) in [
+            (Expr::Present("serial".into()), "true"),
+            (equals, "true"),
+            (grade, "A"),
+        ] {
+            let (bound, selected) = render(selector);
+            assert!(!bound);
+            assert_eq!(selected, render(Expr::Literal(text.into())).1);
+            assert_ne!(selected, printed);
+        }
+    }
 
     #[test]
     fn lookup_key_is_not_output_but_a_sibling_sscc_is() {

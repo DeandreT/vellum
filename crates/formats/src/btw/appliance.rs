@@ -148,10 +148,17 @@ pub(super) fn import(body: &[u8], fonts: &FontMap) -> Result<Imported> {
         let movement = moves.remove(&object.name);
         if let Some(m) = &movement {
             object.verify_anchor(m.x, resets[&object.name])?;
-        } else if let Some(frame) = object.opaque_frame() {
-            if let Some(covered) = pictures.insert((object.layer, frame), object.name.clone()) {
-                b.warn("btw_covered_artwork",covered,format!("Covered by {:?} in the same layer. Both pictures are retained in paint order.",object.name));
-            }
+        } else if let Some(frame) = object.opaque_frame()
+            && let Some(covered) = pictures.insert((object.layer, frame), object.name.clone())
+        {
+            b.warn(
+                "btw_covered_artwork",
+                covered,
+                format!(
+                    "Covered by {:?} in the same layer. Both pictures are retained in paint order.",
+                    object.name
+                ),
+            );
         }
         ids.insert(id, object.add(&mut b, visibility, movement)?);
     }

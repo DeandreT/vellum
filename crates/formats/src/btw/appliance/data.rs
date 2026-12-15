@@ -259,10 +259,7 @@ impl Archive {
                 "OnNewRecord" => record = Some(body),
                 "OnPrintStart" | "OnIdenticalCopies" | "Functions and Subs" | "OnPrintCancel"
                 | "OnPrePrompt" | "OnPostPrompt" | "OnSerialize" | "OnScreenUpdate"
-                    if rules::inactive(&body) =>
-                {
-                    ()
-                }
+                    if rules::inactive(&body) => {}
                 _ if rules::editor_only(&name, &body) => (),
                 _ => {
                     return Err(unsupported(

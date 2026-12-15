@@ -3,7 +3,7 @@ use calamine::{Reader, Xlsx};
 use record_input::xlsx::{CellValue, Error, cell_value, check_archive};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Cursor, Read},
+    io::{self, Cursor, Read},
 };
 
 use super::Batch;

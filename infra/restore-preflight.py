@@ -4,10 +4,13 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path, PureWindowsPath
 from uuid import UUID
 
@@ -35,6 +38,24 @@ def unique_members(pairs):
 def digest(path):
     with path.open("rb") as data:
         return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def copy_retained(source, copy):
+    # Walk from the root or cwd using pinned directory descriptors. Neither
+    # a preliminary stat nor a later path-based reopen is safe on a link.
+    with ExitStack() as stack:
+        parent = None
+        for part in source.parts[:-1]:
+            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        fd = os.open(source.name, flags, dir_fd=parent)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                "retained journal and ledger must be single-link regular files")
+        with os.fdopen(fd, "rb", closefd=False) as data, copy.open("wb") as output:
+            shutil.copyfileobj(data, output)
 
 
 def records(lines, job):
@@ -94,9 +115,7 @@ def verify_prepared(pair, gateway, source, copy, entries, seen_pairs):
     # Never dereference or rebind the original host's path, including UNC paths.
     require(Path(pair["ledger"]).is_absolute() or PureWindowsPath(pair["ledger"]).is_absolute(),
             "invalid prepared ledger path")
-    retained = source.with_suffix(".ledger")
-    require(retained.is_file() and not retained.is_symlink(), "missing retained prepared ledger")
-    shutil.copyfile(retained, copy)
+    copy_retained(source.with_suffix(".ledger"), copy)
     require(digest(copy) == gateway["ledgerSha256"], "retained ledger digest differs")
     with copy.open("rb") as ledger:
         header = b"VellumCapture\0\x01" + UUID(pair_id).bytes
@@ -117,7 +136,7 @@ def verify_prepared(pair, gateway, source, copy, entries, seen_pairs):
 
 
 def verify_journal(agent, source, copy, gateway, job, seen_pairs):
-    shutil.copyfile(source, copy)
+    copy_retained(source, copy)
     require(digest(copy) == gateway["sha256"], "retained journal digest differs from the reviewed inventory")
     with copy.open("rb") as lines:
         header_line = next(lines, b"")

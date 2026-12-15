@@ -1,18 +1,80 @@
 """Exercise restore decisions against disposable, CLI-written connected histories."""
 
+import errno
 import json
+import os
 import runpy
 import socket
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
 site = runpy.run_path(str(HERE.parent / "scripts/check-managed-print.py"))
 digest = site["digest"]
 invoke = site["invoke"]
+
+
+def check_retained_paths(root, journal, ledger, command):
+    copy_retained = runpy.run_path(str(HERE / "restore-preflight.py"))["copy_retained"]
+    output = root / "copy"
+    def refused():
+        result = subprocess.run(command, capture_output=True, timeout=15)
+        assert result.returncode == 1 and not result.stdout and b"Keep the restore hold" in result.stderr
+
+    for member in (journal, ledger):
+        target = root / member.name
+        member.rename(target)
+        for link in (target, root / "missing"):
+            member.symlink_to(link)
+            # Identical approved bytes behind a link must fail just like a
+            # dangling link. Neither case may perform a following stat first.
+            with patch("os.stat", side_effect=AssertionError("path metadata probe")):
+                try:
+                    copy_retained(member, output)
+                except OSError as error:
+                    assert error.errno == errno.ELOOP, error
+                else:
+                    raise AssertionError("opened retained link")
+            assert not output.exists()
+            refused()
+            member.unlink()
+        member.hardlink_to(target)
+        refused()
+        member.unlink()
+        os.mkfifo(member)
+        refused()
+        member.unlink()
+        target.rename(member)
+
+    alias = root / "alias"
+    alias.symlink_to(journal.parent, target_is_directory=True)
+    try:
+        copy_retained(alias / journal.name, output)
+    except OSError as error:
+        assert error.errno in (errno.ELOOP, errno.ENOTDIR), error
+    else:
+        raise AssertionError("followed linked journal directory")
+
+    # Switching the path after descriptor validation cannot switch the bytes.
+    expected = journal.read_bytes()
+    original_fstat = os.fstat
+
+    def replace_after_stat(fd):
+        info = original_fstat(fd)
+        journal.rename(root / "saved")
+        journal.symlink_to(ledger)
+        return info
+
+    with patch("os.fstat", side_effect=replace_after_stat):
+        copy_retained(journal, output)
+    assert output.read_bytes() == expected
+    journal.unlink()
+    (root / "saved").rename(journal)
+    print("Retained links and pipes refused; path replacement did not change the copied bytes.")
 
 
 def check(agent, inventory, payload, root):
@@ -71,9 +133,10 @@ def check(agent, inventory, payload, root):
     # Keep the header verbatim but take its original directory out of reach.
     source.parent.rename(root / "disconnected")
     accepted = examine(complete, captured)
+    check_retained_paths(root, journal, ledger, command)
     assert examine(complete, captured) == accepted
     examine(complete, captured, "possible handoff", target=site["JOB"])
-    examine(complete, None, "missing retained prepared ledger")
+    examine(complete, None, "missing, unreadable or malformed")
     examine(complete, captured, "ledger digest differs", ledgerSha256=digest(empty))
     examine(complete, captured, "ledger identity", ledgerId=site["ATTEMPT"])
     examine(complete, captured + b"x", "uncommitted bytes")

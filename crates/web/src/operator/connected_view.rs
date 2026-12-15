@@ -202,12 +202,12 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
         });
     };
 
+    let has_route =
+        move || lookup.with(|order| order.as_ref().is_some_and(|o| o.has_print_route()));
     let ready_to_print = move || {
         !busy.get()
             && (pending.with(Option::is_some)
-                || (preview.get() == PreviewState::Visible
-                    && lookup
-                        .with(|order| order.as_ref().is_some_and(|order| order.has_print_route()))))
+                || (preview.get() == PreviewState::Visible && has_route()))
     };
     let next_allowed = move || state.with(|result| can_start_next(result.map(|(_, state)| state)));
     let next_order = move |_| {
@@ -220,6 +220,7 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
             Ok(()) => {
                 pending.set(None);
                 lookup.set(None);
+                printer.set(String::new());
                 order_key.set(String::new());
                 state.set(None);
                 issue.set(None);
@@ -268,9 +269,13 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                         <label>
                             <span>"Allowed printer"</span>
                             <select prop:value=move || printer.get()
-                                disabled=move || locked() || lookup.with(Option::is_none)
+                                disabled=move || locked() || !has_route()
                                 on:change=move |event| printer.set(event_target_value(&event))>
-                                <option value="" disabled>"Choose an allowed printer"</option>
+                                <option value="" disabled>{move || if has_route() {
+                                    "Choose an allowed printer"
+                                } else {
+                                    "No printer available"
+                                }}</option>
                                 {move || lookup.with(|order| order.as_ref().map(|order| order.printer_ids.clone()))
                                     .unwrap_or_default().into_iter().map(|id| {
                                         let label = id.clone();
@@ -284,7 +289,7 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                         <label>
                             <span>"Copies"</span>
                             <input aria-label="Label copies" type="number" min="1" max="1" step="1" on:keydown=quantity_key prop:value=move || copies.get()
-                                disabled=move || locked() || lookup.with(Option::is_none)
+                                disabled=move || locked() || !has_route()
                                 on:input=move |event| {
                                     let value = event_target_value(&event);
                                     if value.trim().parse::<u32>() == Ok(1)
@@ -300,6 +305,8 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                     <p class="station-review-note">{move || {
                         if let Some(route) = pending.with(|saved| saved.as_ref().map(|s| s.request.printer_id.clone())) {
                             format!("One label · Printer: {route}")
+                        } else if !has_route() {
+                            "Printing requires an assigned route.".to_owned()
                         } else if printer.with(String::is_empty) {
                             "Review the label and choose an assigned printer.".to_owned()
                         } else {
@@ -315,7 +322,9 @@ fn station_view(profile: Profile, scope: Recovery, saved: Option<Submission>) ->
                             None => "Submit one label",
                         }}}
                     </button>
-                    <p class="station-output">"This route may print a real label. Check the printer for physical output."</p>
+                    <p class="station-output" hidden=move || !has_route() && pending.with(Option::is_none)>
+                        "This route may print a real label. Check the printer for physical output."
+                    </p>
                 </form>
                 <div class="operator-feedback">
                     {move || issue.get().map(|error| view! { <p role="alert" class="operator-warning">{error}</p> })}

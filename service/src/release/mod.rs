@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::api::ApiError;
 
 pub(crate) mod lookup;
+pub(crate) mod review;
 mod routes;
 pub use routes::dispatch_schedule;
 pub(crate) use routes::routes;

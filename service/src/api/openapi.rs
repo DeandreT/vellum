@@ -2,6 +2,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod review;
+
 fn repeating_rows(samples: &mut Value, carton: &ir::Template) {
     let mut template = ir::Template::from_json(include_bytes!(
         "../../../qualification/f03/order-lines.vellum"
@@ -118,6 +120,7 @@ fn checked_package(template: &ir::Template, version: u16) -> RevisionPackage {
     let bytes = serde_json::to_vec(&package).unwrap();
     let request: RevisionPackage = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(request.verify().unwrap(), *template);
+    assert!(verify_portable(&request).is_ok());
     let body = serde_json::to_value(&request).unwrap();
     assert_eq!(body["manifest"]["package_version"], version);
     // Keep the canonical template, digest and length intact. Only verify()
@@ -471,6 +474,7 @@ async fn wire_samples() {
     }
     samples["publishRevision"]["request:table"] = json!(lookup_package);
     repeating_rows(&mut samples, &template);
+    review::samples(&mut samples, &spec).await;
     if let Some(path) = std::env::var_os("VELLUM_OPENAPI_SAMPLES") {
         std::fs::write(path, serde_json::to_vec(&samples).unwrap()).unwrap();
     }

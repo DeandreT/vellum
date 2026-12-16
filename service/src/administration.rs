@@ -45,6 +45,7 @@ pub(crate) fn routes() -> Router<App> {
 enum WorkRole {
     Publish,
     Operate,
+    Analyze,
 }
 
 impl WorkRole {
@@ -52,6 +53,7 @@ impl WorkRole {
         match self {
             Self::Publish => "publish",
             Self::Operate => "operate",
+            Self::Analyze => "analyze",
         }
     }
 }
@@ -320,7 +322,7 @@ async fn apply(
         Change::RevokeHuman { subject } => {
             let roles = sqlx::query(
                 "DELETE FROM memberships WHERE tenant_id = $1 AND subject = $2
-                 AND role IN ('publish', 'operate')",
+                 AND role IN ('publish', 'operate', 'analyze')",
             )
             .bind(tenant)
             .bind(subject)

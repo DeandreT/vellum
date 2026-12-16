@@ -1,9 +1,13 @@
 //! Deterministic, typed data binding. No scripts, I/O, time, or locale inputs.
 
 pub mod gs1;
+mod trace;
+
+pub use trace::{BindingTrace, InputUse, ValueSource};
 
 use ir::{
-    ArithmeticOp, DateMask, Expr, Filter, LookupTable, Record, Schema, TableError, Value, ValueType,
+    ArithmeticOp, BindingRole, DateMask, Expr, Filter, LookupTable, Record, Schema, TableError,
+    Value, ValueType,
 };
 use thiserror::Error;
 
@@ -97,8 +101,17 @@ impl<'a> Bindings<'a> {
     }
 
     pub fn evaluate(&self, expression: &Expr) -> Result<String, BindingError> {
+        self.evaluate_with_trace(expression, BindingRole::Value, None)
+    }
+
+    pub fn evaluate_with_trace(
+        &self,
+        expression: &Expr,
+        role: BindingRole,
+        trace: Option<&mut BindingTrace<'_>>,
+    ) -> Result<String, BindingError> {
         let mut operations = 4096;
-        display(&self.eval(expression, 0, &mut operations)?)
+        display(&self.eval(expression, 0, &mut operations, role, trace)?)
     }
 
     /// Keep required inputs, filters and expression limits active without
@@ -107,6 +120,15 @@ impl<'a> Bindings<'a> {
         &self,
         expression: &Expr,
         symbology: Option<ir::Symbology>,
+    ) -> Result<(), BindingError> {
+        self.validate_hidden_payload_with_trace(expression, symbology, None)
+    }
+
+    pub fn validate_hidden_payload_with_trace(
+        &self,
+        expression: &Expr,
+        symbology: Option<ir::Symbology>,
+        mut trace: Option<&mut BindingTrace<'_>>,
     ) -> Result<(), BindingError> {
         if let Expr::Gs1(fields) = expression {
             let mut operations = 4095;
@@ -121,17 +143,37 @@ impl<'a> Bindings<'a> {
                 ),
             )?;
             for field in fields {
-                self.eval(&field.input, 1, &mut operations)?;
+                self.eval(
+                    &field.input,
+                    1,
+                    &mut operations,
+                    BindingRole::Value,
+                    trace.as_deref_mut(),
+                )?;
             }
         } else {
-            self.evaluate(expression)?;
+            self.evaluate_with_trace(expression, BindingRole::Value, trace)?;
         }
         Ok(())
     }
 
     pub fn evaluate_boolean(&self, expression: &Expr) -> Result<bool, BindingError> {
+        self.evaluate_boolean_with_trace(expression, None)
+    }
+
+    pub fn evaluate_boolean_with_trace(
+        &self,
+        expression: &Expr,
+        trace: Option<&mut BindingTrace<'_>>,
+    ) -> Result<bool, BindingError> {
         let mut operations = 4096;
-        match self.eval(expression, 0, &mut operations)? {
+        match self.eval(
+            expression,
+            0,
+            &mut operations,
+            BindingRole::Condition,
+            trace,
+        )? {
             Value::Boolean(value) => Ok(value),
             Value::Text(value) if matches!(expression, Expr::DecimalCases { .. }) => {
                 value.parse().map_err(|_| BindingError::RowCondition)
@@ -154,6 +196,19 @@ impl<'a> Bindings<'a> {
         }
     }
 
+    /// Origin without evaluating an expression (for a filtered-out row).
+    pub fn input_source(&self, name: &str) -> Option<ValueSource> {
+        if self.record.contains_key(name) {
+            Some(ValueSource::Sample)
+        } else {
+            self.schema
+                .get(name)?
+                .default
+                .as_ref()
+                .map(|_| ValueSource::Default)
+        }
+    }
+
     fn input(&self, name: &str) -> Result<&'a Value, BindingError> {
         let definition = self
             .schema
@@ -170,6 +225,8 @@ impl<'a> Bindings<'a> {
         expression: &Expr,
         depth: usize,
         operations: &mut usize,
+        role: BindingRole,
+        mut trace: Option<&mut BindingTrace<'_>>,
     ) -> Result<Value, BindingError> {
         if depth >= 48 || *operations == 0 {
             return Err(BindingError::Limit);
@@ -178,9 +235,9 @@ impl<'a> Bindings<'a> {
         let value = match expression {
             Expr::Literal(text) => Value::Text(text.clone()),
             Expr::Integer(number) => Value::Integer(*number),
-            Expr::Present(name) => Value::Boolean(!self.text(name)?.is_empty()),
+            Expr::Present(name) => Value::Boolean(!self.text(name, role, trace)?.is_empty()),
             Expr::TextEquals { field, value } => {
-                let input = self.text(field)?;
+                let input = self.text(field, role, trace)?;
                 if !matches!(input, "0" | "1") || !matches!(value.as_str(), "0" | "1") {
                     return Err(BindingError::Invalid(field.clone()));
                 }
@@ -194,14 +251,18 @@ impl<'a> Bindings<'a> {
                 *operations = operations
                     .checked_sub(cases.len())
                     .ok_or(BindingError::Limit)?;
-                let selected = ir::DecimalCase::select(self.text(field)?, cases, fallback)
-                    .ok_or_else(|| BindingError::Invalid(field.clone()))?;
+                let selected =
+                    ir::DecimalCase::select(self.text(field, role, trace)?, cases, fallback)
+                        .ok_or_else(|| BindingError::Invalid(field.clone()))?;
                 Value::Text(selected.to_owned())
             }
             Expr::Field(name) => {
                 let value = self.input(name)?;
                 if matches!(value, Value::LookupTable(_)) {
                     return Err(BindingError::ScalarRequired);
+                }
+                if let Some(observer) = trace {
+                    observer.field(name, role, self.record.contains_key(name), value)?;
                 }
                 value.clone()
             }
@@ -220,12 +281,17 @@ impl<'a> Bindings<'a> {
                         actual: value.kind(),
                     });
                 }
+                if let Some(observer) = trace {
+                    observer.cell(None, column, role, value)?;
+                }
                 value.clone()
             }
             Expr::Concat(inputs) => {
                 let mut text = String::new();
                 for input in inputs {
-                    text.push_str(&display(&self.eval(input, depth + 1, operations)?)?);
+                    let value =
+                        self.eval(input, depth + 1, operations, role, trace.as_deref_mut())?;
+                    text.push_str(&display(&value)?);
                     if text.len() > MAX_TEXT {
                         return Err(BindingError::Limit);
                     }
@@ -233,11 +299,16 @@ impl<'a> Bindings<'a> {
                 Value::Text(text)
             }
             Expr::Format { input, filters } => {
-                let mut value = self.eval(input, depth + 1, operations)?;
+                let first = trace.as_ref().map_or(0, |t| t.inputs.len());
+                let mut value =
+                    self.eval(input, depth + 1, operations, role, trace.as_deref_mut())?;
                 for filter in filters {
                     *operations = operations.checked_sub(1).ok_or(BindingError::Limit)?;
                     value = apply(value, filter)?;
                     check_size(&value)?;
+                }
+                if let Some(observer) = trace {
+                    observer.filtered(first, role, filters, &value)?;
                 }
                 value
             }
@@ -245,7 +316,13 @@ impl<'a> Bindings<'a> {
                 let values = fields
                     .iter()
                     .map(|field| {
-                        let value = self.eval(&field.input, depth + 1, operations)?;
+                        let value = self.eval(
+                            &field.input,
+                            depth + 1,
+                            operations,
+                            role,
+                            trace.as_deref_mut(),
+                        )?;
                         Ok((field.ai.clone(), display(&value)?))
                     })
                     .collect::<Result<_, BindingError>>()?;
@@ -257,12 +334,22 @@ impl<'a> Bindings<'a> {
                 column,
                 column_type,
             } => {
-                let key = self.eval(key, depth + 1, operations)?;
-                self.lookup(table, key, column, *column_type)?
+                let key = self.eval(
+                    key,
+                    depth + 1,
+                    operations,
+                    BindingRole::Selector,
+                    trace.as_deref_mut(),
+                )?;
+                let (index, value) = self.lookup(table, key, column, *column_type)?;
+                if let Some(observer) = trace {
+                    observer.cell(Some((table, index)), column, role, &value)?;
+                }
+                value
             }
             Expr::Arithmetic { op, left, right } => {
-                let left = self.eval(left, depth + 1, operations)?;
-                let right = self.eval(right, depth + 1, operations)?;
+                let left = self.eval(left, depth + 1, operations, role, trace.as_deref_mut())?;
+                let right = self.eval(right, depth + 1, operations, role, trace)?;
                 arithmetic(*op, left, right)?
             }
         };
@@ -270,9 +357,22 @@ impl<'a> Bindings<'a> {
         Ok(value)
     }
 
-    fn text(&self, field: &str) -> Result<&str, BindingError> {
+    fn text(
+        &self,
+        field: &str,
+        role: BindingRole,
+        trace: Option<&mut BindingTrace<'_>>,
+    ) -> Result<&str, BindingError> {
         let value = self.input(field)?;
         check_size(value)?;
+        if let Some(observer) = trace {
+            observer.field(
+                field,
+                role.decision(),
+                self.record.contains_key(field),
+                value,
+            )?;
+        }
         match value {
             Value::Text(text) => Ok(text),
             _ => Err(BindingError::Type {
@@ -289,7 +389,7 @@ impl<'a> Bindings<'a> {
         key: Value,
         column: &str,
         expected: ValueType,
-    ) -> Result<Value, BindingError> {
+    ) -> Result<(usize, Value), BindingError> {
         let table = self.table(name)?;
         let Value::Text(key) = key else {
             return Err(BindingError::LookupType(name.to_owned()));
@@ -302,17 +402,18 @@ impl<'a> Bindings<'a> {
         if table.columns.get(column) != Some(&expected) {
             return Err(invalid_column());
         }
-        let Some(row) = table
-            .rows
-            .iter()
-            .find(|row| matches!(row.get(&table.key), Some(Value::Text(value)) if value == &key))
-        else {
+        let Some((index, row)) = table.rows.iter().enumerate().find(
+            |(_, row)| matches!(row.get(&table.key), Some(Value::Text(value)) if value == &key),
+        ) else {
             return Err(BindingError::LookupKey {
                 table: name.to_owned(),
                 key,
             });
         };
-        row.get(column).cloned().ok_or_else(invalid_column)
+        Ok((
+            index + 1,
+            row.get(column).cloned().ok_or_else(invalid_column)?,
+        ))
     }
 }
 
@@ -337,7 +438,8 @@ fn check_size(value: &Value) -> Result<(), BindingError> {
     Ok(())
 }
 
-fn display(value: &Value) -> Result<String, BindingError> {
+/// Scalar display used by plain text bindings, before any explicit filters.
+pub fn display(value: &Value) -> Result<String, BindingError> {
     Ok(match value {
         Value::Text(v) | Value::Date(v) => v.clone(),
         Value::Boolean(v) => v.to_string(),

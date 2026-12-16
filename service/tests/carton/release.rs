@@ -87,6 +87,34 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(created["candidate"]["stage"], "draft");
+    let download = async |token, status| {
+        let path = format!("{base}/versions/1/package");
+        let response = checked(
+            app.request(Method::GET, &path, token, None, None).await,
+            status,
+        )
+        .await;
+        if status == StatusCode::OK {
+            let version = &created["candidate"];
+            let headers = response.headers();
+            assert_eq!(headers["cache-control"], "no-store");
+            assert_eq!(headers["content-type"], "application/octet-stream");
+            assert_eq!(headers["x-vellum-revision-number"], "1");
+            assert_eq!(
+                headers["x-vellum-revision-id"],
+                version["revision_id"].as_str().unwrap()
+            );
+            assert_eq!(
+                headers["x-vellum-package-sha256"],
+                version["package_sha256"].as_str().unwrap()
+            );
+            assert_eq!(
+                response.bytes().await.unwrap(),
+                serde_json::to_vec(&package).unwrap()
+            );
+        }
+    };
+    download(actors.reviewer, StatusCode::NOT_FOUND).await;
     let transition = format!("{base}/transitions");
     let change = async |token, snapshot: &Value, action, status| {
         json_value(
@@ -97,11 +125,16 @@ pub(super) async fn verify(
     };
     let review = change(actors.author, &created, "submit_for_review", StatusCode::OK).await;
     assert_eq!(review["candidate"]["stage"], "in_review");
+    download(actors.publisher, StatusCode::FORBIDDEN).await;
+    download(operator, StatusCode::FORBIDDEN).await;
+    download(actors.reviewer, StatusCode::OK).await;
     change(actors.author, &review, "approve", StatusCode::FORBIDDEN).await;
     let approved = change(actors.reviewer, &review, "approve", StatusCode::OK).await;
+    download(actors.reviewer, StatusCode::NOT_FOUND).await;
     change(actors.reviewer, &approved, "publish", StatusCode::FORBIDDEN).await;
     let released = change(actors.publisher, &approved, "publish", StatusCode::OK).await;
     assert_eq!(released["candidate"]["stage"], "released");
+    download(actors.reviewer, StatusCode::OK).await;
 
     let context = format!("/v1/tenants/{tenant}/sites/{OTHER_SITE}/operator/context");
     for (token, status) in [
@@ -281,6 +314,9 @@ pub(super) async fn verify(
         snapshot["published"].is_null().then_some(())
     })
     .await;
+    // With history enabled the retained package is still reviewable, even
+    // without reprint permission. It is no longer valid for checkout.
+    download(actors.reviewer, StatusCode::OK).await;
     let mut checkout = reader.begin().await.unwrap();
     assert!(matches!(
         check_current(&mut checkout, tenant, revision_id, &proof).await,

@@ -1,11 +1,11 @@
 use barcode::{Modules, encode};
-use expr::Bindings;
+use expr::{BindingTrace, Bindings};
 use ir::{
-    Align, BarcodeStyle, Bounds, Content, Dpi, Element, Record, Rotation, Symbology, Template,
-    TextStyle,
+    Align, BarcodeStyle, BindingRole, Bounds, Content, Dpi, Element, Record, Rotation, Symbology,
+    Template, TextStyle,
 };
 
-use crate::{Diagnostic, FormatError, OutputFormat, rows, typography};
+use crate::{Diagnostic, FormatError, OutputFormat, evidence::Trace, rows, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rect {
@@ -16,7 +16,7 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    fn on_page(self, rotation: Rotation, bounds: Bounds) -> Self {
+    pub(crate) fn on_page(self, rotation: Rotation, bounds: Bounds) -> Self {
         let (x, y, w, h) = (self.x, self.y, self.w, self.h);
         let (x, y, w, h) = match rotation {
             Rotation::None => (x, y, w, h),
@@ -65,6 +65,7 @@ pub(crate) struct Item<'a> {
 pub(crate) struct Scene<'a> {
     pub template: &'a Template,
     pub items: Vec<Item<'a>>,
+    pub trace: Option<Trace<'a>>,
     pub diagnostics: Vec<Diagnostic>,
     pub width: f64,
     pub height: f64,
@@ -86,6 +87,16 @@ impl<'a> Scene<'a> {
         record: &Record,
         format: OutputFormat,
         charge: impl Fn(usize) -> Result<(), FormatError>,
+    ) -> Result<Self, FormatError> {
+        Self::resolve(template, record, format, charge, None)
+    }
+
+    pub(crate) fn resolve(
+        template: &'a Template,
+        record: &Record,
+        format: OutputFormat,
+        charge: impl Fn(usize) -> Result<(), FormatError>,
+        trace: Option<Trace<'a>>,
     ) -> Result<Self, FormatError> {
         if format.is_thermal() {
             crate::thermal::require_monochrome(template)?;
@@ -115,21 +126,30 @@ impl<'a> Scene<'a> {
         let mut scene = Self {
             template,
             items: Vec::new(),
+            trace,
             diagnostics: Vec::new(),
             width: width.mm(),
             height: height.mm(),
         };
         for element in &template.elements {
             charge(element.id.len().saturating_mul(2).saturating_add(256))?;
+            let mut reads = scene.trace.as_ref().map(|_| BindingTrace::new(None));
             let visible = match &element.show_when {
                 None => true,
-                Some(condition) => bindings.evaluate_boolean(condition).map_err(|source| {
-                    FormatError::render(&element.id, format!("layer visibility: {source}"))
-                })?,
+                Some(condition) => bindings
+                    .evaluate_boolean_with_trace(condition, reads.as_mut())
+                    .map_err(|source| {
+                        FormatError::contextual_binding(
+                            &element.id,
+                            source,
+                            scene.trace.is_some(),
+                            || "layer visibility".into(),
+                        )
+                    })?,
             };
-            let bind = |expression: &ir::Expr| {
+            let bind = |expression: &ir::Expr, role, trace: Option<&mut BindingTrace<'_>>| {
                 bindings
-                    .evaluate(expression)
+                    .evaluate_with_trace(expression, role, trace)
                     .map_err(|source| FormatError::Binding {
                         element: element.id.clone(),
                         source,
@@ -139,7 +159,8 @@ impl<'a> Scene<'a> {
             if let Some(position) = &element.position {
                 for (axis, target) in [(&position.x, &mut bounds.x), (&position.y, &mut bounds.y)] {
                     if let Some(rule) = axis {
-                        *target = ir::Position::coordinate(&bind(rule)?).ok_or_else(|| {
+                        let axis = bind(rule, BindingRole::Position, reads.as_mut())?;
+                        *target = ir::Position::coordinate(&axis).ok_or_else(|| {
                             FormatError::render(&element.id, "invalid dynamic coordinate")
                         })?;
                     }
@@ -148,6 +169,8 @@ impl<'a> Scene<'a> {
             let bounds = template.placed_bounds(bounds)?;
             let absent = !visible && matches!(element.show_when, Some(ir::Expr::Present(_)));
             let mut thermal_underlines = Vec::new();
+            let mut outlined_text = None;
+            let mut first_glyph = 0;
             let resolved = match &element.content {
                 Content::Text { text, style } => {
                     charge(text.len())?;
@@ -158,7 +181,7 @@ impl<'a> Scene<'a> {
                     style,
                 } if absent => {
                     bindings
-                        .validate_hidden_payload(value, None)
+                        .validate_hidden_payload_with_trace(value, None, reads.as_mut())
                         .map_err(|source| FormatError::Binding {
                             element: element.id.clone(),
                             source,
@@ -166,19 +189,26 @@ impl<'a> Scene<'a> {
                     Resolved::Text(String::new(), *style)
                 }
                 Content::Field { value, style } => {
-                    let text = bind(value)?;
+                    let text = bind(value, BindingRole::Value, reads.as_mut())?;
                     charge(text.len())?;
                     Resolved::Text(text, *style)
                 }
-                Content::ShapedText { value, style } => Resolved::ShapedText(typography::layout(
-                    &bind(value)?,
-                    &element.id,
-                    element.bounds,
-                    style,
-                    &assets,
-                    &mut scene.diagnostics,
-                    &charge,
-                )?),
+                Content::ShapedText { value, style } => {
+                    let text = bind(value, BindingRole::Value, reads.as_mut())?;
+                    let outline = typography::layout(
+                        &text,
+                        &element.id,
+                        element.bounds,
+                        style,
+                        &assets,
+                        &mut scene.diagnostics,
+                        &charge,
+                    )?;
+                    if reads.is_some() {
+                        outlined_text = Some(text);
+                    }
+                    Resolved::ShapedText(outline)
+                }
                 Content::RichText { spans, style } => {
                     let (mut outline, marks) = typography::rich_layout(
                         spans,
@@ -194,6 +224,13 @@ impl<'a> Scene<'a> {
                         // Only the printer rasterizer replaces them with device-aligned marks.
                         outline.drain(..marks.len());
                         thermal_underlines = marks;
+                    } else {
+                        // Keep PNG/SVG/PDF paint intact, but an underline alone
+                        // is not evidence of the text it decorates.
+                        first_glyph = marks.len();
+                    }
+                    if reads.is_some() {
+                        outlined_text = Some(spans.iter().map(|span| span.text.as_str()).collect());
                     }
                     Resolved::ShapedText(outline)
                 }
@@ -204,10 +241,15 @@ impl<'a> Scene<'a> {
                     &bindings,
                     &mut scene.diagnostics,
                     &charge,
+                    scene.trace.as_mut().map(|trace| (trace, bounds)),
                 )?),
                 Content::Barcode { value, style } if absent => {
                     bindings
-                        .validate_hidden_payload(value, Some(style.symbology))
+                        .validate_hidden_payload_with_trace(
+                            value,
+                            Some(style.symbology),
+                            reads.as_mut(),
+                        )
                         .map_err(|source| FormatError::Binding {
                             element: element.id.clone(),
                             source,
@@ -215,7 +257,7 @@ impl<'a> Scene<'a> {
                     Resolved::Other
                 }
                 Content::Barcode { value, style } => {
-                    let value = bind(value)?;
+                    let value = bind(value, BindingRole::Value, reads.as_mut())?;
                     charge(value.len().saturating_mul(32))?;
                     let modules =
                         encode(style.symbology, &value).map_err(|source| FormatError::Barcode {
@@ -273,16 +315,19 @@ impl<'a> Scene<'a> {
                     "text contains unsupported control characters",
                 ));
             }
-            // A hidden layer still undergoes binding, geometry, font and work checks.
-            if !visible {
-                continue;
-            }
-            scene.items.push(Item {
+            let item = Item {
                 element,
                 bounds,
                 resolved,
                 thermal_underlines,
-            });
+            };
+            if let (Some(trace), Some(reads)) = (&mut scene.trace, reads) {
+                trace.layer(&item, visible, reads, outlined_text.as_deref(), first_glyph)?;
+            }
+            // A hidden layer still undergoes binding, geometry, font and work checks.
+            if visible {
+                scene.items.push(item);
+            }
         }
         if template.stock.gap.mm() > 0.0 && matches!(format, OutputFormat::Zpl | OutputFormat::Cpcl)
         {
@@ -317,6 +362,18 @@ pub(crate) struct BarcodeLayout<'a> {
     pub black: Vec<Rect>,
     pub mask: Rect,
     pub caption: Option<(&'a str, f64, f64, f64)>,
+}
+
+impl BarcodeLayout<'_> {
+    /// Exclude the optional human-readable band from the machine-readable
+    /// channel. Both barcode layout paths reserve 1.3 times the caption size.
+    pub(crate) fn symbol_area(&self) -> Rect {
+        let band = self.caption.map_or(0.0, |(_, _, _, size)| size * 1.3);
+        Rect {
+            h: self.mask.h - band,
+            ..self.mask
+        }
+    }
 }
 
 impl Item<'_> {

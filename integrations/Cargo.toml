@@ -17,6 +17,7 @@ csv = "1.4"
 futures-util = "0.3"
 httpdate = "1"
 ir = { path = "../crates/ir" }
+label-review = { path = "../crates/label-review", default-features = false }
 quick-xml = "0.41"
 roxmltree = "0.21"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
@@ -32,6 +33,11 @@ zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
+
+[dev-dependencies]
+base64 = "0.22"
+formats = { path = "../crates/formats" }
+label-review = { path = "../crates/label-review", default-features = false, features = ["engine"] }
 
 [lints.rust]
 unsafe_code = "deny"

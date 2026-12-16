@@ -57,10 +57,15 @@ pub(super) fn compile_with(
     .into_bytes();
 
     let mut native = String::new();
+    let mut native_bytes = output.len();
     let mut fallback = Vec::new();
     let mut painted: Vec<Rect> = Vec::new();
     let mut device_fonts = false;
+    let mut commands = scene.trace.as_ref().map(|_| Vec::new());
     for item in scene.items.iter().filter(|_| policy != Policy::Raster) {
+        if let Some(trace) = &scene.trace {
+            trace.check()?;
+        }
         let layout = matches!(item.resolved, Resolved::Barcode { .. })
             .then(|| item.barcode(Some(dpi)))
             .transpose()?;
@@ -74,8 +79,19 @@ pub(super) fn compile_with(
         match emit_native(item, format, dpi, scene.width, scene.height, layout.as_ref())? {
             Some(command) => {
                 device_fonts |= matches!(item.resolved, Resolved::Text(..));
-                if !command.is_empty() { painted.push(area); }
-                native.push_str(&command);
+                if !command.is_empty() {
+                    painted.push(area);
+                    if let Some(commands) = &mut commands {
+                        commands.push(item);
+                    }
+                }
+                // A later item may force a whole-page raster instead. Stop
+                // retaining an oversized tentative stream, but don't reject
+                // the artifact unless this branch actually wins.
+                native_bytes = native_bytes.saturating_add(command.len());
+                if scene.trace.as_ref().is_none_or(|trace| trace.artifact_fits(native_bytes)) {
+                    native.push_str(&command);
+                }
             }
             None => fallback.push((&item.element.id, "Rendered the page as a monochrome printer graphic to preserve unsupported native geometry, styling or data.")),
         }
@@ -89,6 +105,14 @@ pub(super) fn compile_with(
         ));
     }
     if fallback.is_empty() && policy != Policy::Raster {
+        // Tentative native commands are discarded wholesale on fallback. Only
+        // this branch confirms native emission; fallback observes the rasterizer.
+        if let (Some(trace), Some(commands)) = (&mut scene.trace, commands) {
+            trace.check_artifact(native_bytes)?;
+            for item in commands {
+                trace.native(item)?;
+            }
+        }
         output.extend(native.into_bytes());
         if device_fonts {
             scene.diagnostics.push(Diagnostic::warning("device_font", "label", "Native text uses printer-resident fonts; font metrics may differ from vector or raster exports."));
@@ -117,6 +141,11 @@ pub(super) fn compile_with(
                 &glyph.location,
                 "declared raster profile cannot render a required glyph",
             ));
+        }
+        if let Some(trace) = &scene.trace {
+            // ^GFA encodes two ASCII bytes per packed byte, before its headers.
+            let stride = (canvas.width as usize).div_ceil(8);
+            trace.check_artifact(output.len() + 2 * stride * canvas.height as usize)?;
         }
         write_graphic(&mut output, format, &canvas);
     }
@@ -183,7 +212,7 @@ pub(super) fn emit_native(
             output = match format {
                 OutputFormat::Zpl => format!(
                     "^FO{x},{y}^A0N,{size},{}^FH_^FD{}^FS\n",
-                    (size * 3 / 5).max(1),
+                    zpl_cell_width(size),
                     zpl_data(text)
                 ),
                 OutputFormat::Epl if font <= 5 => format!(
@@ -463,6 +492,11 @@ fn native_zpl_barcode(
         _ => return Ok(None),
     };
     Ok(Some(format!("^FO{x},{y}{command}^FS\n")))
+}
+
+/// Nominal ^A0N cell width, not a measurement of a printer's resident glyphs.
+pub(crate) fn zpl_cell_width(size: i32) -> i32 {
+    (size * 3 / 5).max(1)
 }
 
 fn bitmap_font(size: i32) -> (i32, i32) {

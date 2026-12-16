@@ -1,0 +1,59 @@
+{
+  "inspect-badge.json": {
+    "status": "ready",
+    "variables": {"guest": {"kind": "text", "has_default": false}},
+    "layers": [{"element_id": "name", "kind": "field"}]
+  },
+  "inspect-linked.json": {
+    "status": "blocked",
+    "identity": {
+      "source_kind": "template",
+      "input_sha256": "7999bb4284758ef51351e05a1665bce514a0c2cedb280f22dda3cc4cf0181101",
+      "template_sha256": "ccb54c659e3924b8b12a885b9d2c7233f510202e4dc7ac5e81a712b97223aec1"
+    },
+    "layers": [{"element_id": "name", "kind": "field"}],
+    "diagnostics": [{"code": "linked_font", "severity": "error", "stage": "source", "pointer": "/source/template/fonts", "location": {}}]
+  },
+  "inspect-thermal.json": {
+    "identity": {
+      "input_sha256": "317f3f330b51b612c9dd644528eb862b7c4820a01afcebe1647a759a44968342",
+      "thermal_sha256": "0a347eb38f96bb7c6197d59174df31f46fcb2a712567ca323f2367d901e76453",
+      "stock": {"source_dpi": 203}
+    }
+  },
+  "inspect-translation.json": {
+    "identity": {
+      "translation": {
+        "adapter_reported": true,
+        "document_sha256": "9c83ca87359f5ce4de259620aa9749101b0f4463052c38414e1a0fd85469f4b7"
+      }
+    }
+  },
+  "preview-badge.json": {
+    "status": "rendered",
+    "target": {"format": "png", "dpi": 203},
+    "preview": {"media_type": "image/png", "width_px": 639, "height_px": 280},
+    "output": {"mode": "png"}
+  },
+  "verify-badge.json": {
+    "verdict": "fail",
+    "cases": [
+      {"id": "unicode", "verdict": "pass"},
+      {"id": "missing", "verdict": "fail"},
+      {"id": "invalid", "verdict": "fail"},
+      {"id": "after-invalid", "verdict": "pass"}
+    ]
+  },
+  "verify-disabled-seats.json": {
+    "verdict": "fail",
+    "cases": [{
+      "id": "two-seats", "render_status": "rendered", "verdict": "fail",
+      "checks": [
+        {"requirement_id":"seat-line", "verdict":"fail", "code":"required_output_missing",
+         "location":{"element_id":"details", "table":"tickets", "column":"seat", "source_row":1, "channel":"text"}},
+        {"requirement_id":"seat-line", "verdict":"fail", "code":"required_output_missing",
+         "location":{"element_id":"details", "table":"tickets", "column":"seat", "source_row":2, "channel":"text"}}
+      ]
+    }]
+  }
+}

@@ -3,7 +3,9 @@
 The first service profile publishes an immutable revision and submits one
 4 × 6-inch carton label per job as 203 dpi ZPL. It uses the workspace renderer
 and accepts existing `.vpack` files. The local studio and CLI still work
-independently. Only an outbound, enrolled site agent can receive output.
+independently. Only an outbound, enrolled site agent can receive a job payload.
+The separate label review API can inspect, preview or verify a design without
+creating a job or involving an agent.
 
 ## Run the disposable qualification fixture
 
@@ -22,6 +24,24 @@ clients. It uses the existing `examples/carton-4x6.vellum` and
 The harness verifies immutability, duplicate submissions and deliveries, tenant
 and agent isolation, service restart, receipt replay, and held and uncertain
 output. Its client writes to a capture file. Nothing goes to a printer.
+
+Use `bash service/scripts/test-local.sh --review -j 2` for both review gates
+(also requires Python 3 to read Cargo's build output). First, the signed
+administration fixture exercises the 0010 → 0011 upgrade with existing grants,
+separate scopes, revocation and the reviewer lock. Then the runner builds the
+locked `integrations` example `review_sdk` and runs the standard carton suite
+with PostgreSQL and Floci.
+
+The example calls the running service with an ephemeral Local human bearer
+and a tenant `analyze` grant. The fixture compares complete inspect, preview
+and verify reports with direct HTTP and the local engine for the same badge
+requests, including the PNG, a passing verification and the mixed failing
+suite. It also requires a `403` for a reviewer without the inline grant and
+checks digest pinning, concurrent requests and unchanged jobs, lookups,
+counters, audit, outbox and stored blobs. Require exit zero, a passing
+`administration::tests::enterprise_administration_over_http` and exactly one
+each of `LABEL_REVIEW_SDK_API_OK` and `LABEL_REVIEW_HTTP_OK`. These are
+synthetic service checks, not a response replay, WASM run or cloud deployment.
 
 For the enterprise administration subset, use
 `bash service/scripts/test-local.sh --admin-only -j 2`. It reuses the pinned
@@ -66,11 +86,86 @@ router syntax and add representative samples for new operations.
 
 Send `Authorization: Bearer <access_token>` on all `/v1` endpoints. Human
 endpoints require the stated Entra delegated scope and a corresponding Vellum
-membership. Operators can access jobs only for their assigned sites. A cross-tenant
-or inaccessible object is never returned. An error from the application is
-`{"error":"unauthenticated|forbidden|not_found|conflict|invalid_request|unavailable"}`;
-framework errors for malformed JSON/URLs and oversized requests use their HTTP
-status. Retry transient failures with the original idempotency key.
+grant. Operators can access jobs only for their assigned sites. A cross-tenant
+or inaccessible object is never returned. Application errors have an `error`
+code, for example `{"error":"forbidden"}`. Use the endpoint's documented
+HTTP status and code. For writes requiring an idempotency key, use the original
+key when retrying transient failures.
+
+### Inspect, preview and verify a label
+
+Send one JSON POST to the API or Local listener under `/v1/tenants/{tenant}`.
+Use `Content-Type: application/json` and a human bearer. There is no upload,
+preflight, site, printer or idempotency key. These routes produce private
+reports, not saved order lookups, counter reservations, approvals or jobs.
+
+| Suffix | Operation | Complete synthetic request | Result |
+| --- | --- | --- | --- |
+| `/label-inspections` | `inspectLabel` | [Badge design](../crates/label-review/fixtures/inspect-badge.json) | Inputs, layers, bindings, stock and diagnostics; a blocked design may still have recoverable structure. |
+| `/label-previews` | `previewLabel` | [Badge with Zoë](../crates/label-review/fixtures/preview-badge.json) | One design PNG and target receipt, or `blocked` with diagnostics and no partial image. |
+| `/label-verifications` | `verifyLabel` | [Badge suite](../crates/label-review/fixtures/verify-badge.json) | Ordered cases and checks with evidence and an aggregate verdict. No images. |
+
+For a first preview, POST the linked badge request as-is. Expect `200`,
+`status: rendered` and a 639 × 280 PNG at the default 203 dpi. Decode standard
+padded `preview.bytes_base64` and check the byte count and SHA-256 against
+`preview.content_length` and `preview.content_sha256`. For PNG the `output`
+receipt covers the same bytes. For `target: {"format":"zpl","dpi":300}`
+it covers a separate compilation at that DPI, not the PNG. The service returns
+the ZPL receipt, not device commands. The design PNG is not a printer emulation.
+Supported targets are `png` and `zpl` at 203, 300 or 600 dpi. Preview defaults
+to `{}` data; a supplied target and every verification suite must pin both fields.
+
+Choose one `source`:
+
+- Inline `template`, `package` (verified `.vpack` JSON), [thermal ZPL](../crates/label-review/fixtures/inspect-thermal.json)
+  or [translation](../crates/label-review/fixtures/inspect-translation.json)
+  (`vellum.translation.v1`) requires `Labels.Analyze` and
+  tenant `analyze` membership. Source DPI interprets dots; target DPI is
+  independent. Import is strict unless inspection or preview explicitly sets
+  `strict: false` to explore approximations.
+- A [stored version](../crates/label-review/fixtures/inspect-stored.json) instead
+  requires `Releases.Review` and the controlled label's `reviewer` grant. Replace
+  the sample `label_id`, `revision_number` and `package_sha256` with the exact
+  release reference. Use the digest of the **whole package**, not its manifest's
+  inner template digest. Eligible versions are the in-review candidate, current
+  publication and retained publications with history enabled. Each request checks
+  the grant, eligibility and pin under the shared label lock. It then releases the
+  transaction and verifies only the captured immutable bytes. There is no latest
+  version fallback. Local human bearers require the same grants without Entra scopes.
+
+A workstation font link contains an identity, not the face bytes. Inline and
+translated templates can still be inspected for structure, but such links
+block rendering even if unused, approved as substitutes or sent with
+`strict: false`. Packages with links are rejected for publication and inline
+review (`422`); an unusable retained package fails snapshot verification
+(`503`). Review never searches the host's fonts.
+
+A `200` means the review completed, not that the label passed. The badge suite
+has two passing cases around a missing and a malformed value; the overall verdict
+is `fail`. [Disabled detail](../crates/label-review/fixtures/verify-disabled-seats.json)
+can render a heading that says “Seat B7” yet fail both required row checks.
+Only `pass` clears verification; a failure takes precedence over `inconclusive`.
+Replay a case through preview to investigate. Compare [expected projections](../crates/label-review/fixtures/expected.json)
+on matching engine builds and targets. `identity.input_sha256` covers the typed
+request including defaults and sorted map keys, not the output artifact. Invalid
+case data is retained verbatim for this hash, including duplicate fields. Keep
+reports, images, evidence and digests private. Responses use `Cache-Control: no-store`;
+review logs record the operation, HTTP status, elapsed time and report size only.
+
+Review failures use sanitized JSON. Fix malformed JSON or tenant IDs (`400`),
+body size (`413`), media type (`415`), or contract, suite reference and capacity
+errors (`422`) before resubmitting. Check authentication (`401`), grants (`403`),
+eligibility (`404`) or reconcile an authorized pin mismatch (`409`). Retry identical
+requests with bounded backoff only for transport failures, `429 review_busy`
+(respect `Retry-After: 1`) or transient `503 unavailable` including deadline expiry.
+
+Limits per request: 2 MiB of JSON including base64, 16 cases, 64 requirements,
+256 original input rows across cases before exclusions or filtering, 2 MiB per
+artifact, 8 MiB of encoded response, 16 million pixels per canvas and 32 million
+across actual raster passes including fallback and masks. Reused output counts
+once. Two reviews can run per process and one per tenant in that process. The
+five-second deadline is cooperative: a timed-out or disconnected worker keeps
+its slot until it actually stops. No partial report is returned on limit errors.
 
 ### Publish
 
@@ -317,15 +412,21 @@ of each person or service principal, rather than a display name or application
 client ID. A single operation returns `{"changed":true}` when it changes
 the database; a repeat with no change returns `{"changed":false}`. Changes
 and their audit entries commit together. Administrators cannot use this
-endpoint to grant themselves publishing or site operation access.
+endpoint to grant themselves a work role or site assignment.
 
-- Assign or remove a `publish` or `operate` membership:
+- Assign or remove a `publish`, `operate` or `analyze` membership:
   `{"operation":"role","subject":"<human_oid>","role":"operate","assigned":true}`.
   To operate, the person also needs an assignment to the intended site:
   `{"operation":"operator_site","subject":"<human_oid>","site":"<site_uuid>","assigned":true}`.
   Use `assigned:false` to remove one site. Removing `operate` removes its site
   assignments; assigning the role again does not silently restore them.
-- Remove a person's publishing and operating access in that tenant:
+- For inline label analysis, use `{"operation":"role","subject":"<human_oid>","role":"analyze","assigned":true}`.
+  The tenant membership requires the separate delegated `Labels.Analyze` scope.
+  It grants no publishing, operator, site or stored package access. Stored versions
+  require `Releases.Review` and a `reviewer` grant on that specific controlled
+  label instead. The loopback fixture uses a human bearer and the same database
+  grants without Entra scopes. Neither agent nor app-only identities qualify.
+- Remove a person's publishing, operating and inline analysis access in that tenant:
   `{"operation":"revoke_human","subject":"<human_oid>"}`. Their history remains
   available to auditors. Label-specific releases and designated privileged
   memberships have their own approval and revocation procedures.
@@ -485,11 +586,21 @@ continuity before separate print release. Configure stock under the print lock
 before enabling offline preparation. On failure stay closed and repair forward;
 never remove migrations or reactivate a three-migration writer.
 
-**Upgrading from 0006:** Pause new work, close claims, reconcile outstanding
-attempts and isolate all old writers as above. Run the target release's
-`migrate` through 0010 in order in one maintenance window. Reapply matching
-grants and verify the full history for each role before restarting. Migration
-0009 does not grant anyone permission to change retention policy.
+**Upgrading from 0006–0010:** Pause new work, close claims, reconcile outstanding
+attempts and drain and isolate all old writers as above. On an app-free target,
+run the target release's `migrate` through 0011 in order in one maintenance
+window. Migration 0009 does not grant anyone permission to change retention
+policy. Migration 0011 replaces the membership role check, preserving existing
+rows and assigning nobody `analyze`. Allow for validation of `memberships`
+under a table lock. Compare grants before and after the upgrade.
+
+Reapply `deploy/postgresql-grants.sql` and run `check-compatibility` separately
+as API, agent and worker. No extra database privileges are needed. Keep exact
+migration bytes (LF); stop on checksum drift. Older binaries reject the new
+history and cannot revoke `analyze`. Use only same-schema signed revisions
+for canary or rollback; repair forward rather than removing a migration. Keep
+new review traffic gated until supported and release printing separately.
+See [signed rollout and rollback](../infra/README.md#signed-rollout-and-rollback).
 
 `api`, `agent` and `worker` check the exact successful SQLx migration versions
 and checksums before serving or processing work. `vellum-service check-compatibility`
@@ -533,11 +644,11 @@ credentials where available.
   and local fixture surfaces allow reconciliation and receipt replay but cannot
   grant new attempts.
 - Use Entra single-tenant v2 access tokens and include `idtyp` as an optional
-  access-token claim for the app-role flow. Configure `Administration.Manage`
-  and `Audit.Export` as separate delegated scopes on the existing API audience
-  for the approved human clients. Bootstrap tenant and site rows, printers,
-  and privileged memberships privately; use the identity API for ongoing
-  publishing, operator and agent assignments.
+  access-token claim for the app-role flow. Configure `Administration.Manage`,
+  `Audit.Export` and `Labels.Analyze` as separate delegated scopes on the
+  existing API audience for the approved human clients that need them.
+  Bootstrap tenant and site rows, printers, and privileged memberships privately;
+  use the identity API for ongoing work role and agent assignments.
 - `VELLUM_MODE=local` requires a loopback listener and loopback emulator URLs.
   `VELLUM_LOCAL_IDENTITIES` maps the hex SHA-256 of ephemeral local Bearer
   credentials to fixture actors; it has no effect in Azure mode.

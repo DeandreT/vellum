@@ -212,11 +212,17 @@ pub(crate) fn resolve(template: &Template) -> Result<std::borrow::Cow<'_, Assets
     Ok(assets)
 }
 
+/// Compare only the requested family and style, including appliance mapping keys.
+/// Callers establish the face identity and enforce portability separately.
+pub fn matches_font_request(item: &FontUse, id: &FontIdentity) -> bool {
+    exact(&item.requested, item.weight, item.italic, id)
+}
+
 fn valid(item: &FontUse, id: &FontIdentity, substitute: bool) -> bool {
     if substitute {
         item.symbol_slot.is_none() && item.weight == id.weight && item.italic == id.italic
     } else {
-        exact(&item.requested, item.weight, item.italic, id)
+        matches_font_request(item, id)
     }
 }
 

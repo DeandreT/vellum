@@ -29,6 +29,8 @@ use vellum_service::{
     worker,
 };
 
+#[path = "carton/analysis.rs"]
+mod analysis;
 #[path = "carton/faults.rs"]
 mod faults;
 #[path = "carton/offline.rs"]
@@ -1107,6 +1109,7 @@ async fn carton_workflow_survives_restarts_and_redelivery_without_reprinting() {
         &template,
     )
     .await;
+    analysis::verify(&app, &db, &storage, &authors, operator, agent).await;
     if let Some(browser) = browser {
         browser.verify(&app, &db, &package).await;
     }

@@ -70,7 +70,11 @@ impl Field {
     }
 }
 
-pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), FormatError> {
+pub(super) fn read(
+    reader: &mut DeviceReader<'_>,
+    bytes: &[u8],
+    review: bool,
+) -> Result<(), FormatError> {
     let format = reader.builder.format;
     if !bytes.windows(3).any(|window| window == b"^XA") {
         let guidance = if format == InputFormat::Prn {
@@ -80,6 +84,7 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
         };
         return Err(reader.builder.error("ZPL", guidance));
     }
+    let initial_stock = reader.builder.template.stock;
     let mut opened = false;
     let mut closed = false;
     let mut count = 0;
@@ -133,7 +138,9 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
         .unwrap_or(bytes.len());
         let raw = &bytes[header_end..next];
         let ascii = std::str::from_utf8(raw).unwrap_or_default().trim();
-        let params: Vec<_> = ascii.split(',').map(str::trim).collect();
+        // Only indices 0 through 7 are command parameters. Fields and graphic
+        // payloads can contain arbitrarily many commas; they use raw/ascii.
+        let params: Vec<_> = ascii.split(',').take(8).map(str::trim).collect();
         let label = format!("{} at byte {start}", String::from_utf8_lossy(command));
         let param = |index: usize| params.get(index).copied().unwrap_or_default();
         let num = |index: usize, default: f64| {
@@ -188,7 +195,11 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
         }
         count += 1;
         if count > 100_000 {
-            return Err(reader.builder.error(&label, "too many commands"));
+            return Err(if review {
+                FormatError::InputTooLarge
+            } else {
+                reader.builder.error(&label, "too many commands")
+            });
         }
         match command {
             b"^XZ" => {
@@ -212,9 +223,21 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                     &label,
                 )?;
             }
+            // A missing first parameter isn't evidence of physical stock.
+            // Review restores the seed (supplied size or placeholder) while
+            // legacy imports retain the existing 812/1218-dot convention.
+            b"^PW" if review && param(0).is_empty() => {
+                reader.builder.template.stock.width = initial_stock.width;
+                reader.has_width = false;
+            }
             b"^PW" => reader.width(reader.physical(num(0, 812.0)?))?,
             b"^LL" => {
-                reader.height(reader.physical(num(0, 1218.0)?))?;
+                if review && param(0).is_empty() {
+                    reader.builder.template.stock.height = initial_stock.height;
+                    reader.has_height = false;
+                } else {
+                    reader.height(reader.physical(num(0, 1218.0)?))?;
+                }
                 if !param(1).is_empty() {
                     reader.builder.warn(
                         "zpl_media",
@@ -518,6 +541,9 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                 let size = num(2, 0.0)?;
                 let stride = num(3, 0.0)?;
                 let data = ascii.splitn(5, ',').nth(4).unwrap_or_default();
+                if review && size > (MAX_PIXELS / 8) as f64 {
+                    return Err(ir::Invalid::RasterBudget.into());
+                }
                 if size < 1.0
                     || size > (MAX_PIXELS / 8) as f64
                     || stride < 1.0
@@ -527,7 +553,15 @@ pub(super) fn read(reader: &mut DeviceReader<'_>, bytes: &[u8]) -> Result<(), Fo
                 {
                     return Err(reader.builder.error(&label, "invalid graphic dimensions"));
                 }
-                reader.builder.reserve_raster(size as u64 * 8, &label)?;
+                // reserve_raster's only failure is the cumulative pixel cap;
+                // malformed RLE, Z64 or row dimensions below are still Parse.
+                if let Err(error) = reader.builder.reserve_raster(size as u64 * 8, &label) {
+                    return Err(if review {
+                        ir::Invalid::RasterBudget.into()
+                    } else {
+                        error
+                    });
+                }
                 let payload = graphic(data, size as usize, stride as usize)
                     .map_err(|m| reader.builder.error(&label, m))?;
                 field.graphic = Some(

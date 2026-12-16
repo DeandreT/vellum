@@ -4,7 +4,11 @@ mod batch;
 mod btw;
 mod compatibility;
 pub use btw::BtwFormSources;
-pub use compatibility::{FontResource, Preflight, preflight, preflight_btw, relink};
+pub use compatibility::{
+    FontResource, Preflight, matches_font_request, preflight, preflight_btw, relink,
+};
+pub mod evidence;
+pub use evidence::{EvidenceBudget, EvidenceError, Evidenced, compile_with_evidence};
 mod ingest;
 mod migration;
 mod pdf;
@@ -34,7 +38,8 @@ pub use migration::{
 pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{
     LineResident, Provisioning, ResidentDialect, ResidentFont, ResidentInventory, ThermalOutput,
-    ThermalProfile, ZplFinishing, ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
+    ThermalProfile, ZplFinishing, ZplImport, ZplMedia, ZplMediaMode, ZplResident, ZplSensor,
+    import_zpl_with_stock,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -204,6 +209,26 @@ impl FormatError {
             message: message.to_string(),
         }
     }
+
+    /// Legacy row and visibility errors have human-readable context. Review
+    /// needs the same typed capacity refusal as an ordinary field expression.
+    fn contextual_binding(
+        element: &str,
+        source: expr::BindingError,
+        review: bool,
+        context: impl FnOnce() -> String,
+    ) -> Self {
+        if review && matches!(source, expr::BindingError::Limit) {
+            Self::Binding {
+                element: element.into(),
+                source,
+            }
+        } else if review {
+            Self::render(element, context())
+        } else {
+            Self::render(element, format!("{}: {source}", context()))
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -351,21 +376,27 @@ pub fn compile(
     options: CompileOptions,
 ) -> Result<Compiled, FormatError> {
     let mut scene = scene::Scene::new(template, data, format)?;
+    compile_scene(&mut scene, format, options)
+}
+
+fn compile_scene(
+    scene: &mut scene::Scene<'_>,
+    format: OutputFormat,
+    options: CompileOptions,
+) -> Result<Compiled, FormatError> {
     let bytes = match format {
         OutputFormat::Zpl | OutputFormat::Epl | OutputFormat::Tspl | OutputFormat::Cpcl => {
-            thermal::compile(&mut scene, format, options.dpi)?
+            thermal::compile(scene, format, options.dpi)?
         }
-        OutputFormat::Svg | OutputFormat::Html => {
-            svg::export(&scene, format == OutputFormat::Html)?
-        }
-        OutputFormat::Pdf => pdf::export(&mut scene)?,
-        OutputFormat::Png => raster::export(&mut scene, options.dpi)?,
+        OutputFormat::Svg | OutputFormat::Html => svg::export(scene, format == OutputFormat::Html)?,
+        OutputFormat::Pdf => pdf::export(scene)?,
+        OutputFormat::Png => raster::export(scene, options.dpi)?,
     };
     Ok(Compiled {
         format,
         sha256: Sha256Digest::of(&bytes),
         bytes,
-        diagnostics: scene.diagnostics,
+        diagnostics: std::mem::take(&mut scene.diagnostics),
     })
 }
 

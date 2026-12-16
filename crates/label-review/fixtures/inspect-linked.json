@@ -1,0 +1,29 @@
+{
+  "source": {
+    "kind": "template",
+    "template": {
+      "schema_version": 2, "name": "Badge",
+      "stock": {"width": 80, "height": 35},
+      "variables": {"guest": {"kind": "text"}},
+      "elements": [{
+        "id": "name", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+        "content": {"kind": "field", "value": {"kind": "field", "value": "guest"}, "style": {"size": 6}}
+      }],
+      "fonts": {
+        "c6d82d2b0d8c6cd9aaca886e2685077202d596557c2d0c17ea6cf3d8ab1b2981": {
+          "identity": {"family": "Sample Face", "weight": 400, "italic": false, "sha256": "c6d82d2b0d8c6cd9aaca886e2685077202d596557c2d0c17ea6cf3d8ab1b2981"},
+          "substitute": false
+        }
+      },
+      "font_uses": [{
+        "object": "Title", "requested": "Sample Face", "weight": 400, "italic": false,
+        "digest": "c6d82d2b0d8c6cd9aaca886e2685077202d596557c2d0c17ea6cf3d8ab1b2981",
+        "specialized": false, "monospace": false
+      }, {
+        "object": "Mark", "requested": "Sample Symbols", "weight": 400, "italic": false,
+        "specialized": true, "symbol_slot": 65, "meaning": "square", "monospace": false
+      }],
+      "operator_form": {"title": "Badge", "fields": [{"variable": "guest", "label": "Guest"}]}
+    }
+  }
+}

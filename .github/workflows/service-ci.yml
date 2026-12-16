@@ -4,7 +4,21 @@ on:
   pull_request: {}
   push:
     branches: [main]
-    paths: ['service/**', 'crates/ir/**', 'crates/expr/**', 'crates/barcode/**', 'crates/formats/**', 'Cargo.toml', 'examples/carton-4x6.vellum', 'examples/carton-data.json', 'qualification/f03/order-lines.*', '.github/workflows/service-ci.yml']
+    paths:
+      - 'service/**'
+      - 'integrations/**'
+      - 'crates/record-input/**'
+      - 'crates/label-review/**'
+      - 'crates/release-policy/**'
+      - 'crates/ir/**'
+      - 'crates/expr/**'
+      - 'crates/barcode/**'
+      - 'crates/formats/**'
+      - 'Cargo.toml'
+      - 'examples/carton-4x6.vellum'
+      - 'examples/carton-data.json'
+      - 'qualification/f03/order-lines.*'
+      - '.github/workflows/service-ci.yml'
 
 permissions:
   contents: read
@@ -26,9 +40,24 @@ jobs:
       - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
       - run: cargo fmt --all --manifest-path service/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path service/Cargo.toml --all-targets -- -D warnings
-      - name: Validate OpenAPI and compare Axum routes and wire samples
+      - name: Validate OpenAPI 3.1.1, Axum routes and Serde wire samples
+        shell: bash
         run: |
           python3 -m venv "$RUNNER_TEMP/openapi"
           "$RUNNER_TEMP/openapi/bin/python" -m pip install jsonschema==4.26.0
-          "$RUNNER_TEMP/openapi/bin/python" service/scripts/check-openapi.py
-      - run: bash service/scripts/test-local.sh
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          "$RUNNER_TEMP/openapi/bin/python" service/scripts/check-openapi.py | tee "$log"
+          grep -q '^OPENAPI_REVIEW_OK ' "$log"
+          grep -q '^OPENAPI_VALIDATION_OK 3\.1\.1:' "$log"
+      - name: Run signed authorization, joined review SDK and full PostgreSQL and Floci suite
+        shell: bash
+        run: |
+          # --review builds the locked SDK example and exercises the real
+          # service inside the standard carton fixture, not a response replay.
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          bash service/scripts/test-local.sh --review | tee "$log"
+          grep -Fxq 'test administration::tests::enterprise_administration_over_http ... ok' "$log"
+          grep -Fxq LABEL_REVIEW_SDK_API_OK "$log"
+          grep -Fxq LABEL_REVIEW_HTTP_OK "$log"

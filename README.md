@@ -221,6 +221,64 @@ vellum print carton.vpack --data examples/carton-data.json --dry-run
 
 In PowerShell, use `vellum.exe` and enter each command on one line.
 
+### Inspect, preview and verify a draft
+
+`vellum label` runs offline. Give each command the same JSON body you would
+POST to the [review API](service/openapi.json), either in a file or on standard
+input (`-`). No account, printer, site or publication is needed. From this
+checkout, with `vellum` on `PATH`:
+
+```sh
+review=crates/label-review/fixtures
+vellum label inspect "$review/inspect-badge.json"
+vellum label preview "$review/preview-badge.json" --png badge.png > preview.json
+vellum label verify "$review/verify-badge.json"
+```
+
+The [badge preview](crates/label-review/fixtures/preview-badge.json) binds `Zoë`
+to `guest`. The default 203 dpi design PNG is 639 × 280 pixels. `--png` checks
+the decoded length and SHA-256 before writing a new file; the JSON still contains
+the image. A blocked preview returns diagnostics instead of image bytes. A ZPL
+target gets its own compiled receipt and emission evidence, not a print stream.
+The PNG shows the design, not how a particular printer interprets the commands.
+
+The [verification suite](crates/label-review/fixtures/verify-badge.json)
+intentionally exits **2**: the Unicode case passes, a missing name and a wrong
+input type fail independently, and the last case still runs and passes. These
+additional examples use `jq` to select one passing case, then show why matching
+text alone is insufficient:
+
+```sh
+jq '.suite.cases |= .[:1]' "$review/verify-badge.json" | vellum label verify -
+vellum label verify integrations/fixtures/label-review/verify-condition-only.json
+```
+
+In the second example, `guest` controls visibility but a literal supplies the
+visible name. Even though both say “Sam”, the emitted-value check fails. Save
+suites separately from designs so you can run the same expectations against a
+correction. `provided` checks original input, `emitted` checks its actual output
+channel, and `absent` requires enough evidence to rule out emission. For table
+inputs, `provided` and `emitted` check each original row. `absent` checks the
+selected scope once.
+
+Exit **0** means ready, rendered or pass. **2** means blocked, fail or
+inconclusive; the full report is still on stdout. **1** means invalid invocation,
+request, capacity or I/O error. Only pass should clear a verification gate.
+Keep the JSON, PNG and digests private. A passing report neither authorizes a
+release nor qualifies a printer.
+
+Use an inline `template`, verified `package`, explicit `thermal` ZPL source or
+`translation`. A pinned `stored_version` requires the authenticated service.
+See the [Rust client and wrapped thermal walkthrough](integrations/README.md#review-a-label-through-the-api)
+for the same requests over HTTP, including a disabled detail that still renders
+but fails both required seat checks.
+
+Use portable designs for `vellum label`. A workstation font link records an
+identity, not the font bytes. It blocks an inline preview (`linked_font`, exit
+2) and makes a submitted package invalid (exit 1). Check local resources with
+`vellum inspect FILE --preflight --json` and render on that workstation with
+`vellum compile`. `vellum inspect FILE --report` shows migration details.
+
 ### Review a portable release
 
 In either Studio, open **Inspector → Operator presentation**. Enter a title,

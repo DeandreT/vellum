@@ -68,6 +68,7 @@ pub enum Auth {
 pub enum Scope {
     Publish,
     Operate,
+    Analyze,
     ManageIdentity,
     ExportAudit,
     Agent,
@@ -78,6 +79,7 @@ impl Scope {
         match self {
             Self::Publish => "Revisions.Publish",
             Self::Operate => "Jobs.Operate",
+            Self::Analyze => "Labels.Analyze",
             Self::ManageIdentity => "Administration.Manage",
             Self::ExportAudit => "Audit.Export",
             Self::Agent => "Jobs.Agent",

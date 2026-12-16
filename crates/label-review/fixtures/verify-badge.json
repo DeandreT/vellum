@@ -1,0 +1,28 @@
+{
+  "source": {
+    "kind": "template",
+    "template": {
+      "schema_version": 1, "name": "Badge",
+      "stock": {"width": 80, "height": 35},
+      "variables": {"guest": {"kind": "text"}},
+      "elements": [{
+        "id": "name", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+        "content": {"kind": "field", "value": {"kind": "field", "value": "guest"}, "style": {"size": 6}}
+      }]
+    }
+  },
+  "suite": {
+    "schema": "vellum.verification.v1",
+    "target": {"format": "png", "dpi": 203},
+    "requirements": [{
+      "id": "badge-name", "check": "emitted", "binding": {"field": "guest"},
+      "channel": "text", "element_id": "name"
+    }],
+    "cases": [
+      {"id": "unicode", "data": {"guest": {"type": "text", "value": "Zoë"}}},
+      {"id": "missing", "data": {}},
+      {"id": "invalid", "data": {"guest": {"type": "text", "value": 42}}},
+      {"id": "after-invalid", "data": {"guest": {"type": "text", "value": "Sam"}}}
+    ]
+  }
+}

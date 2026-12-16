@@ -1,6 +1,8 @@
 """Check the shipped OpenAPI document against the OAI schema, Axum and Serde."""
 
 import argparse
+import base64
+import copy
 import hashlib
 from http import HTTPStatus
 import json
@@ -15,11 +17,26 @@ from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
 
 SERVICE = Path(__file__).resolve().parents[1]
+REVIEW_FIXTURES = SERVICE.parent / "crates/label-review/fixtures"
+# Exact public spellings, independent of Axum and the generated wire samples.
+REVIEW = {
+    "inspectLabel": ("Inspect", "label-inspections", "inspect-badge"),
+    "previewLabel": ("Preview", "label-previews", "preview-badge"),
+    "verifyLabel": ("Verify", "label-verifications", "verify-disabled-seats"),
+}
+REVIEW_ERRORS = {
+    "400": "invalid_request", "401": "unauthenticated", "403": "forbidden", "404": "not_found",
+    "409": "conflict", "413": "invalid_request", "415": "invalid_request", "422": "invalid_request",
+    "429": "review_busy", "503": "unavailable",
+}
 STANDARD = "https://spec.openapis.org/oas/3.1/schema/2025-09-15"
 SHA256 = "d0a3955182364c7b5fdebfd0583ecad259a870b4a2fe86a1b0fe8785f8224fed"
 METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 HANDLERS = {
     "browserIdentity": "browser_identity::attach",
+    "inspectLabel": "analysis::routes::inspect_label",
+    "previewLabel": "analysis::routes::preview_label",
+    "verifyLabel": "analysis::routes::verify_label",
     "health": "|| async { StatusCode::NO_CONTENT }",
     "publishRevision": "publish",
     "submitJob": "submit",
@@ -132,6 +149,9 @@ def routes(sources):
                              text[merge.end():])
             require(child, f"{name}: update discovery for nonstandard merge")
             module = (name.rpartition("/")[0] + "/" if child[1] else "") + child[2]
+            if module == "analysis":
+                require(name == "api" and child[3] == "routes" and on_listener(text, merge.start(), "Api"),
+                        "analysis::routes must be on Surface::Api and Local only")
             if module == "offline":
                 # Both builders live in offline/mod.rs. A swap between the
                 # two rustfmt-delimited branches preserves every path and verb.
@@ -170,7 +190,7 @@ def routes(sources):
             # Keep both the listener-specific router and handler namespace:
             # connected and offline receipts have the same local function name.
             found[item] = (f"{name}::{builder}::{handler}"
-                           if name in {"offline", "administration"} or handler == "receipt" else handler)
+                           if name in {"offline", "administration", "analysis"} or handler == "receipt" else handler)
             if handler == "disposition::record":
                 require(name == "api" and on_listener(text, call.start(), "Api"),
                         "disposition must be on the human listener")
@@ -188,7 +208,48 @@ def routes(sources):
     return found
 
 
+def review_operation(doc, path, method, name, entry, op):
+    kind, suffix, _ = REVIEW[name]
+    require(path == f"/v1/tenants/{{tenant}}/{suffix}" and method == "post",
+            f"{name}: wrong path or method")
+    require("servers" not in entry and "servers" not in op and "parameters" not in entry
+            and op["parameters"] == [{"$ref": "#/components/parameters/Tenant"}],
+            f"{name}: use only the human API and tenant path parameter")
+    body = op["requestBody"]
+    require(body["required"] and set(body["content"]) == {"application/json"},
+            f"{name}: expected a required JSON body")
+    request = body["content"]["application/json"]
+    require(request["schema"] == {"$ref": f"#/components/schemas/{kind}Request"},
+            f"{name}: unexpected request type")
+    responses = op["responses"]
+    require(set(responses) == {"200", *REVIEW_ERRORS}, f"{name}: review response statuses")
+    # These share an error code, not causes or retry semantics. In particular,
+    # the operation must point to the response that declares the review limits.
+    for status, suffix in (("400", "BadInput"), ("413", "TooLarge"), ("415", "MediaType"), ("422", "Invalid")):
+        require(responses[status] == {"$ref": f"#/components/responses/Review{suffix}"},
+                f"{name} {status}: unexpected invalid-request response")
+    for status, ref in responses.items():
+        response = resolve(doc, ref)
+        require(set(response["content"]) == {"application/json"}, f"{name} {status}: JSON only")
+        headers = response["headers"]
+        cache = resolve(doc, headers["Cache-Control"])
+        require(cache["required"] and cache["schema"]["const"] == "no-store",
+                f"{name} {status}: missing no-store")
+        if status in {"401", "429"}:
+            header, expected = ("WWW-Authenticate", "Bearer") if status == "401" else ("Retry-After", 1)
+            require(headers[header]["required"] and headers[header]["schema"]["const"] == expected,
+                    f"{name} {status}: wrong {header}")
+        schema = response["content"]["application/json"]["schema"]
+        if status == "200":
+            require(schema == {"$ref": f"#/components/schemas/{kind}Response"},
+                    f"{name}: unexpected result type")
+        else:
+            require(resolve(doc, schema)["properties"]["error"]["const"] == REVIEW_ERRORS[status],
+                    f"{name} {status}: wrong error code")
+
+
 def operations(doc, actual):
+    require(doc["openapi"] == "3.1.1", "expected the reviewed OpenAPI 3.1.1 dialect")
     declared = {}
     for path, entry in doc["paths"].items():
         for method in METHODS.intersection(entry):
@@ -223,6 +284,10 @@ def operations(doc, actual):
                         and "requestBody" not in op and "servers" not in entry and "servers" not in op,
                         "browser identity must use the human API origin without input")
             require(op["security"] == security, f"{name}: wrong security requirements")
+            if name in REVIEW:
+                review_operation(doc, path, method, name, entry, op)
+    require(declared.keys() == HANDLERS.keys(),
+            f"unexpected operation roster: {declared.keys() ^ HANDLERS.keys()}")
     listed = {(path, method) for path, method, _ in declared.values()}
     require(listed == actual.keys(),
             f"undocumented: {actual.keys() - listed}; not registered: {listed - actual.keys()}")
@@ -268,6 +333,334 @@ def release_wire(doc, ops, sources):
         limit = resolve(doc, ops[name]["responses"]["413"])
         require("32768" in limit["description"] and "text/plain" in limit["content"],
                 f"{name}: expected 32 KiB limit")
+
+
+def review_fixture(name):
+    return json.loads((REVIEW_FIXTURES / (name + ".json")).read_bytes(), object_pairs_hook=unique)
+
+
+def mutate(body, pointer, member, value):
+    parent = body
+    for key in pointer.split("/")[1:]:
+        parent = parent[int(key)] if isinstance(parent, list) else parent[key]
+    parent[member] = value
+
+
+def translation_digests(doc):
+    # The wire probe compares each vector with the typed serializer byte for byte.
+    # Check the published input, UTF-8 string and lowercase hash independently here.
+    schema = doc["components"]["schemas"]["TranslationDocument"]
+    vectors = schema["x-vellum-digest-vectors"]
+    templates = {"template", "linked_template"}
+    require(set(vectors) == templates | {"thermal", "mapped_thermal"}, "missing translation digest vectors")
+    require(vectors["linked_template"]["input"] == review_fixture("inspect-linked")["source"],
+            "linked document fixture drift")
+    check = validator(doc, schema)
+    for name, vector in vectors.items():
+        document = vector["input"]
+        canonical = vector["canonical_utf8"].encode("utf-8")
+        normalized = json.loads(canonical, object_pairs_hook=unique)
+        check.validate(document)
+        check.validate(normalized)
+        require(document["kind"] == normalized["kind"] == ("template" if name in templates else "thermal"),
+                f"{name}: digest example kind")
+        require(hashlib.sha256(canonical).hexdigest() == vector["document_sha256"],
+                f"{name}: incorrect typed document hash")
+        naive = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        require(hashlib.sha256(naive).hexdigest() != vector["document_sha256"],
+                f"{name}: not a control against naive key sorting")
+        order = schema["x-vellum-member-order"]
+        key = "TemplateSource" if name in templates else "ThermalSource"
+        require(list(normalized) == [k for k in order[key] if k in normalized], f"{name}: root order drift")
+        if name in templates:
+            template = normalized["template"]
+            for key, obj in (("LabelTemplate", template), ("LabelStock", template["stock"]),
+                             ("LabelStock.margins", template["stock"]["margins"])):
+                require(list(obj) == [k for k in order[key] if k in obj], f"{key}: member order drift")
+            if name == "linked_template":
+                digest, font = next(iter(template["fonts"].items()))
+                require(list(font) == order["LabelLinkedFont"]
+                        and list(font["identity"]) == order["LabelFontIdentity"]
+                        and font["identity"]["sha256"] == digest, "linked face order or key drift")
+                uses = template["font_uses"]
+                require(all(list(u) == order["LabelFontUse"] for u in uses)
+                        and uses[0]["symbol_slot"] is None and uses[0]["meaning"] is None
+                        and uses[1]["digest"] is None and uses[1]["symbol_slot"] == 65,
+                        "font use order or explicit null drift")
+        else:
+            require(list(normalized["tokens"]) == sorted(document.get("tokens", {})), f"{name}: token order drift")
+
+
+def review_contract(doc, ops, sources):
+    translation_digests(doc)
+    schemas = doc["components"]["schemas"]
+    scheme = doc["components"]["securitySchemes"]["Human"]
+    require(scheme["type"] == "http" and scheme["scheme"] == "bearer", "expected human bearer auth")
+    require(schemas["ReviewStrict"]["default"] is True
+            and schemas["PreviewRequest"]["properties"]["data"]["default"] == {}
+            and schemas["PreviewRequest"]["properties"]["target"]["default"] == {"format": "png", "dpi": 203},
+            "review request defaults changed")
+    require(schemas["ReviewSource"]["x-vellum-access"] == {
+        "inline": {"scope": "Labels.Analyze", "tenantMembership": "analyze"},
+        "stored_version": {"scope": "Releases.Review", "labelGrant": "reviewer", "controlledTenant": True},
+    }, "inline and stored authorization must remain separate")
+    analysis = sources["analysis"]
+    execute = re.sub(r"\s+", "", function(analysis, "execute"))
+    require("ifletSome(pin)=review.source().stored_version(){letsnapshot=Snapshot::pinned(" in execute
+            and "pin.label_id,pin.revision_number,&pin.package_sha256" in execute
+            and "}else{human(app,&headers,tenant,Scope::Analyze).await?;None}" in execute
+            and 'Scope::Analyze => "analyze"' in function(sources["api"], "human")
+            and 'Self::Analyze => "Labels.Analyze"' in sources["auth"]
+            and '("Releases.Review", Role::Reviewer)' in sources["auth"],
+            "review source authorization drift")
+    retained = sources["release/review"]
+    for term in ("if !scopes.contains(&Role::Reviewer)", "rr.role = 'reviewer'", "t.controlled_releases",
+                 "l.candidate_stage = 'in_review'", "l.published_number", "l.retain_history",
+                 "retained_publications", "snapshot.revision.package_sha256 != expected", "ResolvedVersion::reopen("):
+        require(term in retained, f"stored version eligibility or pin drift: {term}")
+    for name, (kind, _, fixture) in REVIEW.items():
+        handler = HANDLERS[name].split("::")[-1]
+        body = function(analysis, handler)
+        require(f'"{name}"' in body and f".map(Review::{kind})" in body
+                and f"{handler}_with(&request," in analysis, f"{name}: wrong typed dispatch")
+        media = ops[name]["requestBody"]["content"]["application/json"]
+        require(media["example"] == review_fixture(fixture), f"{name}: example and shared fixture drift")
+        validator(doc, media["schema"]).validate(media["example"])
+    for schema, kind in (("StoredVersion", "stored"), ("ThermalSource", "thermal"),
+                         ("TranslationSource", "translation")):
+        require(schemas[schema]["examples"] == [review_fixture("inspect-" + kind)["source"]],
+                f"{kind} source example drift")
+    roles = schemas["IdentityChange"]["oneOf"][0]["properties"]["role"]["enum"]
+    require(set(roles) == {"operate", "publish", "analyze"}, "unexpected assignable tenant role")
+    require(review_fixture("verify-disabled-seats")["suite"] == review_fixture("suite-seats"),
+            "the disabled-detail design must run the unchanged portable suite")
+    for schema in schemas.values():
+        for example in schema.get("examples", []):
+            validator(doc, schema).validate(example)
+    for name, field, tags in (
+        ("ReviewSource", "kind", {"template", "package", "thermal", "translation", "stored_version"}),
+        ("TranslationDocument", "kind", {"template", "thermal"}),
+        ("PreviewResponse", "status", {"rendered", "blocked"}),
+    ):
+        schema = schemas[name]
+        mapping = {resolve(doc, branch)["properties"][field]["const"]: branch["$ref"]
+                   for branch in schema["oneOf"]}
+        require(len(schema["oneOf"]) == len(tags) and mapping.keys() == tags
+                and schema["discriminator"] == {"propertyName": field, "mapping": mapping},
+                f"{name}: incomplete or incorrect discriminator mapping")
+        for branch in schema["oneOf"]:
+            variant = resolve(doc, branch)
+            require(field in variant["required"] and variant["additionalProperties"] is False,
+                    f"{name}: expected a closed tagged union")
+    # These document mutations are also rejected by Rust Serde + request validation.
+    for name, pointer, member, value in review_fixture("invalid-contracts"):
+        bad = review_fixture(name)
+        mutate(bad, pointer, member, value)
+        op = ops[name.split("-")[0] + "Label"]
+        schema = op["requestBody"]["content"]["application/json"]["schema"]
+        require(not validator(doc, schema).is_valid(bad), f"accepted {name}: {pointer}/{member}")
+
+
+def projection(actual, expected, path):
+    # Compare only published fields. Never normalize away missing or reordered rows.
+    if isinstance(expected, dict):
+        require(isinstance(actual, dict) and actual.keys() >= expected.keys(), f"missing fields at {path}")
+        for key, subset in expected.items():
+            projection(actual[key], subset, f"{path}/{key}")
+    elif isinstance(expected, list):
+        require(isinstance(actual, list) and len(actual) == len(expected), f"wrong count at {path}")
+        for index, subset in enumerate(expected):
+            projection(actual[index], subset, f"{path}/{index}")
+    else:
+        require(actual == expected, f"unexpected result at {path}")
+
+
+def review_font_wire(doc, samples):
+    schemas = doc["components"]["schemas"]
+    inspect = samples["inspectLabel"]
+    require(inspect["request:linked"] == review_fixture("inspect-linked"), "linked input drift")
+    expected = review_fixture("expected")["inspect-linked.json"]
+    projection(inspect["200:linked"], expected, "linked")
+    vector = schemas["TranslationDocument"]["x-vellum-digest-vectors"]["linked_template"]
+    normalized = json.loads(vector["canonical_utf8"], object_pairs_hook=unique)
+    require(inspect["request:normalized-linked"]["source"] == normalized,
+            "font use omission and null normalization drift")
+    require(inspect["200:translated-linked"]["identity"]["translation"]["document_sha256"]
+            == vector["document_sha256"], "translation font identity drift")
+    for name, pointer in (("linked", "/source/template/fonts"),
+                          ("translated-linked", "/source/translation/document/template/fonts")):
+        for op in REVIEW:
+            report = samples[op]["200:" + name]
+            require(report["identity"]["template_sha256"] == expected["identity"]["template_sha256"],
+                    f"{name}: template identity changed across operations")
+            require(report["diagnostics"] == [{"code": "linked_font", "stage": "source", "severity": "error",
+                                              "pointer": pointer, "location": {}}],
+                    f"{op}: expected a sanitized link diagnostic")
+            if op == "verifyLabel":
+                case = report["cases"][0]
+                require(report["verdict"] == case["verdict"] == "inconclusive"
+                        and case["render_status"] == "blocked" and "output" not in case and not case["evidence"],
+                        f"{name}: link was treated as output evidence")
+            else:
+                require(report["status"] == "blocked" and "preview" not in report and "output" not in report,
+                        f"{op}: accepted a workstation-dependent design")
+    for name, code, status, severity in (
+        ("unresolved", "unresolved_font", "blocked", "error"),
+        ("monospace", "font_substitution", "blocked", "error"),
+        ("exploratory", "font_substitution", "ready", "warning"),
+    ):
+        report = inspect["200:" + name]
+        require(report["status"] == status and report["diagnostics"] == [{
+            "code": code, "stage": "source", "severity": severity,
+            "pointer": "/source/template/font_uses/0", "location": {},
+        }], f"{name}: incorrect font requirement handling")
+    check = validator(doc, schemas["LabelFontUse"])
+    usage = normalized["template"]["font_uses"][0]
+    for field in ("object", "requested", "weight", "italic", "specialized", "monospace"):
+        require(not check.is_valid({k: v for k, v in usage.items() if k != field}),
+                f"missing font use {field} accepted")
+    check.validate({**usage, "weight": 65535, "symbol_slot": 4294967295})
+    uses = schemas["LabelTemplate"]["properties"]["font_uses"]
+    require(uses["maxItems"] == 4096 and uses["default"] == [], "wrong native font use limit or default")
+    link = next(iter(normalized["template"]["fonts"].values()))
+    font = validator(doc, schemas["LabelFont"])
+    font.validate({**link, "substitute": True})
+    require(not font.is_valid({"identity": link["identity"]})
+            and not font.is_valid({**link, "name": "Alias", "data": "YWJj"}),
+            "ambiguous or incomplete font source accepted")
+    require(not validator(doc, schemas["LabelTemplate"]).is_valid({**normalized["template"], "font_uses": [usage] * 4097}),
+            "oversized font use array accepted")
+
+
+def review_wire(doc, ops, samples):
+    review_font_wire(doc, samples)
+    expected = review_fixture("expected")
+    for name, (kind, _, fixture) in REVIEW.items():
+        cases = samples[name]
+        require(cases["request"] == review_fixture(fixture), f"{name}: unexpected wire input")
+        projection(cases["200"], expected[fixture + ".json"], fixture)
+        success = ops[name]["responses"]["200"]["content"]["application/json"]
+        example, key = ("badge", "200") if name == "inspectLabel" else ("unreadable", "200:unreadable")
+        published = success["examples"][example]["value"]
+        if example == "unreadable":
+            examples = doc["components"]["schemas"][kind + "Request"]["examples"]
+            requests = [cases["request:unreadable"]]
+            if name == "verifyLabel":
+                requests.append(cases["request:mixed"])
+            require(examples == requests, f"{name}: example request drift")
+        validator(doc, success["schema"]).validate(published)
+        # Builds may override the package version. Everything else, including the
+        # digests and one-based positions, is checked against the actual engine.
+        identity = published["identity"] | {"engine_version": cases[key]["identity"]["engine_version"]}
+        require(cases[key] == published | {"identity": identity}, f"{name}: 200 example drift")
+        for status, code in REVIEW_ERRORS.items():
+            response = resolve(doc, ops[name]["responses"][status])
+            media = response["content"]["application/json"]
+            check = validator(doc, media["schema"])
+            require(cases[status] == {"error": code} and media.get("example", cases[status]) == cases[status],
+                    f"{name}: wrong {status} body")
+            for bad in ({}, {"error": "other"}, {"error": code, "details": "unexpected"}):
+                require(not check.is_valid(bad), f"{name}: {status} accepted a different error shape")
+        check = validator(doc, doc["components"]["schemas"][kind + "Response"])
+        for bad in ({**cases["200"], "data": {}}, {**cases["200"], "identity": None},
+                    {**cases["200"], "diagnostics": [{"code": "unknown"}]}):
+            require(not check.is_valid(bad), f"{name}: invalid report accepted")
+    inspect = samples["inspectLabel"]
+    for name in ("thermal", "translation"):
+        projection(inspect[f"200:{name}"], expected[f"inspect-{name}.json"], name)
+    require({case["identity"]["source_kind"] for key, case in inspect.items() if key.startswith("200")}
+            == {"template", "package", "thermal", "translation", "stored_version"}, "inspection source coverage")
+    preview = samples["previewLabel"]
+    for name in ("200", "200:zpl"):
+        image = preview[name]["preview"]
+        png = base64.b64decode(image["bytes_base64"], validate=True)
+        require(len(png) == image["content_length"] and hashlib.sha256(png).hexdigest() == image["content_sha256"],
+                f"{name}: PNG digest or length drift")
+        require(int.from_bytes(png[16:20], "big") == image["width_px"]
+                and int.from_bytes(png[20:24], "big") == image["height_px"], "PNG dimensions")
+    verify = samples["verifyLabel"]
+    projection(verify["200:mixed"], expected["verify-badge.json"], "mixed")
+    projection(verify["200:inactive"]["cases"][0]["checks"][0],
+               doc["components"]["schemas"]["CheckResult"]["examples"][0], "inactive fragment")
+    require(verify["200:unsupported"]["verdict"] == "inconclusive" and verify["200:pass"]["verdict"] == "pass",
+            "unavailable evidence or successful verification drift")
+    require([item["code"] for item in verify["200:selectors"]["cases"][0]["checks"]] == ["provided", "absent"],
+            "positive selector coverage drift")
+    require(samples["changeIdentity"]["request:analyze"]["role"] == "analyze", "missing analyze assignment sample")
+    # Validate the actual operation, not just an isolated case data component.
+    schemas = doc["components"]["schemas"]
+    mixed = verify["request:mixed"]
+    require(mixed == review_fixture("verify-badge"), "mixed verification request drift")
+    envelope = validator(doc, ops["verifyLabel"]["requestBody"]["content"]["application/json"]["schema"])
+    authoring = validator(doc, schemas["VerifyAuthoringRequest"])
+    record = validator(doc, schemas["ReviewRecord"])
+    strict_preview = validator(doc, ops["previewLabel"]["requestBody"]["content"]["application/json"]["schema"])
+    seats = verify["request"]
+    for ordinary in (seats, verify["request:pass"]):
+        authoring.validate(ordinary)
+    invalid = mixed["suite"]["cases"][2]["data"]
+    require(invalid == {"guest": {"type": "text", "value": 42}}, "wrong scalar control drift")
+    for data in (invalid, None, [], "not a record", False, 1, {"guest": {"type": "unknown"}}):
+        sample = copy.deepcopy(mixed)
+        sample["suite"]["cases"][2]["data"] = data
+        envelope.validate(sample)
+        require(not authoring.is_valid(sample) and not record.is_valid(data)
+                and not strict_preview.is_valid({"source": mixed["source"], "data": data}),
+                "malformed verification sample accepted as a typed record")
+    cases = verify["200:mixed"]["cases"]
+    require(cases[2]["render_status"] == "failed" and "output" not in cases[2]
+            and any(d["code"] == "invalid_input" and d["pointer"] == "/suite/cases/2/data"
+                    and d["location"].get("case_id") == "invalid" for d in cases[2]["diagnostics"])
+            and all(cases[i]["render_status"] == "rendered" for i in (0, 3)),
+            "malformed record isolation drift")
+    table = copy.deepcopy(seats["suite"]["cases"][0]["data"]["tickets"])
+    rows = table["value"]["rows"]
+    for index in range(2, 257):
+        rows.append({"id": {"type": "text", "value": str(index + 1)}, "seat": rows[0]["seat"]})
+    over = copy.deepcopy(seats)
+    over["suite"]["cases"][0]["data"] = {"tickets": table}
+    require(not record.is_valid({"tickets": table}) and not envelope.is_valid(over),
+            "review accepted 257 rows")
+    rows.pop()
+    require(record.is_valid({"tickets": table}) and envelope.is_valid(over), "review rejected 256 rows")
+    for suffix, element_id, pointer, member, value in review_fixture("invalid-source-names"):
+        bad = copy.deepcopy(inspect[f"request:inline:{suffix}"])
+        element = next(e for e in bad["source"]["template"]["elements"] if e["id"] == element_id)
+        mutate(element["content"], pointer, member, value)
+        require(not validator(doc, schemas["InspectRequest"]).is_valid(bad),
+                f"accepted invalid binding {suffix}: {pointer}/{member}")
+    missing = preview["200:missing-column"]
+    require(missing["status"] == "blocked" and any(d["code"] == "invalid_column" for d in missing["diagnostics"]),
+            "well-formed lookup with unavailable column should block the preview")
+    # Identical mutations must also fail typed deserialization in the Rust probe.
+    for operation, sample, pointer, member, value in review_fixture("invalid-reports"):
+        bad = copy.deepcopy(samples[operation][sample])
+        mutate(bad, pointer, member, value)
+        schema = ops[operation]["responses"]["200"]["content"]["application/json"]["schema"]
+        require(not validator(doc, schema).is_valid(bad), f"accepted {operation} {sample}: {pointer}/{member}")
+    # Semantics enforced by the engine, beyond simple DTO deserialization.
+    negative = [
+        ("PreviewResponse", {**preview["200:blocked"], "preview": preview["200"]["preview"]}),
+        ("PreviewResponse", {**preview["200"], "output": preview["200:zpl"]["output"]}),
+        ("PreviewImage", {**preview["200"]["preview"], "content_length": 2097153}),
+        ("VerifyResponse", {**verify["200"], "verdict": "pass"}),
+        ("VerifyResponse", {**verify["200:unsupported"], "verdict": "pass"}),
+        ("VerifyResponse", {**verify["200:pass"], "target": {"format": "zpl", "dpi": 203}}),
+        ("CaseResult", {**verify["200:pass"]["cases"][0], "render_status": "failed"}),
+        ("ReviewLocation", {"source_row": 0}),
+        ("VerificationSuite", {**seats["suite"], "cases": seats["suite"]["cases"] * 17}),
+        ("VerificationSuite", {**seats["suite"], "requirements": seats["suite"]["requirements"] * 65}),
+        ("ReviewRequirement", {k: v for k, v in seats["suite"]["requirements"][0].items() if k != "channel"}),
+        ("TranslationDocument", inspect["request:package"]["source"]),
+        ("TranslationDocument", inspect["request:stored"]["source"]),
+    ]
+    for suffix, version in (("rows_form", 2), ("rich_form", 3)):
+        template = inspect[f"request:inline:{suffix}"]["source"]["template"]
+        negative.append(("LabelTemplate", {**template, "schema_version": version}))
+    for name, bad in negative:
+        require(not validator(doc, doc["components"]["schemas"][name]).is_valid(bad),
+                f"{name}: invalid review control accepted")
+    print("OPENAPI_REVIEW_OK three typed operations, five sources, paired fixtures and error bodies")
 
 
 def wire(doc, ops, samples):
@@ -321,6 +714,43 @@ def wire(doc, ops, samples):
             "payload must be raw bytes")
 
 
+def review_controls(doc, sources):
+    api = sources["api"]
+    wrong_listener = (api.replace(".merge(analysis::routes())", "")
+                      .replace(".merge(offline::agent_routes())",
+                               ".merge(offline::agent_routes()).merge(analysis::routes())"))
+    try:
+        routes(sources | {"api": wrong_listener})
+    except ValueError:
+        pass
+    else:
+        raise ValueError("label review on agent listener went undetected")
+    actual = routes(sources)
+    for name, (_, suffix, _) in REVIEW.items():
+        path = "/v1/tenants/{tenant}/" + suffix
+        entry = doc["paths"][path]
+        for field, value in (
+            ("security", []), ("security", [{"Agent": [], "AgentCertificate": []}]),
+            ("servers", doc["paths"]["/v1/agent/claims"]["servers"]),
+            ("operationId", name + "Changed"),
+            ("responses", {s: r for s, r in entry["post"]["responses"].items() if s != "429"}),
+        ):
+            bad = {"post": entry["post"] | {field: value}}
+            try:
+                operations(doc | {"paths": doc["paths"] | {path: bad}}, actual)
+            except ValueError:
+                continue
+            raise ValueError(f"{name}: undetected {field} drift")
+    bad = copy.deepcopy(doc)
+    bad["components"]["schemas"]["ReviewSource"]["x-vellum-access"]["stored_version"]["scope"] = "Labels.Analyze"
+    try:
+        review_contract(bad, operations(bad, actual), sources)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("review authorization alternatives collapsed")
+
+
 def controls(doc, sources, ops, samples):
     api = sources["api"]
     agent = sources["agent"]
@@ -371,6 +801,8 @@ def controls(doc, sources, ops, samples):
         raise ValueError(f"unexpected context expression accepted: {replacement}")
     moved = '.route("/v1/agent/claims", post(claim))'
     mutations = {
+        "wrong review handler": {"analysis": sources["analysis"].replace("post(inspect_label)", "post(preview_label)")},
+        "wrong review verb": {"analysis": sources["analysis"].replace("post(verify_label)", "get(verify_label)")},
         "wrong disposition handler": {"api": api.replace("post(disposition::record)", "post(submit)")},
         "wrong download handler": {"release/routes": release.replace("get(package::download)", "get(snapshot)")},
         "missing agent router": {"api": api.replace(".merge(offline::agent_routes())", "")},
@@ -532,6 +964,8 @@ def main():
     actual = routes(sources)
     ops = operations(doc, actual)
     release_wire(doc, ops, sources)
+    review_contract(doc, ops, sources)
+    review_controls(doc, sources)
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "wire.json"
         subprocess.run(["cargo", "test", "--locked", "--lib", "api::openapi::wire_samples"],
@@ -539,6 +973,7 @@ def main():
         samples = json.loads(path.read_bytes())
         print(f"OPENAPI_SERDE_OK api::openapi::wire_samples ({len(samples)} operations)")
     wire(doc, ops, samples)
+    review_wire(doc, ops, samples)
     controls(doc, sources, ops, samples)
     print(f"OPENAPI_VALIDATION_OK {doc['openapi']}: {len(actual)} operations; OAI schema, wire samples, "
           "fleet SQL, nested and split routers, listener swaps, agent servers, method layers, "

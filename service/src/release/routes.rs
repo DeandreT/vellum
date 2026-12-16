@@ -305,6 +305,25 @@ async fn stored_roles(
         .collect()
 }
 
+// This establishes the delegated identity and lock only. The caller must still
+// intersect scopes with grants and check the tenant's release policy.
+pub(super) async fn locked_identity(
+    app: &App,
+    headers: &HeaderMap,
+    tx: &mut PgConnection,
+    tenant: Uuid,
+    label: Uuid,
+    for_change: bool,
+) -> Result<(Uuid, Vec<Role>), ApiError> {
+    let identity = app
+        .auth
+        .release_identity(headers)
+        .await
+        .ok_or(ApiError::Unauthorized)?;
+    publication_lock(tx, tenant, label, for_change).await?;
+    Ok(identity)
+}
+
 async fn actor(
     app: &App,
     headers: &HeaderMap,
@@ -313,12 +332,7 @@ async fn actor(
     label: Uuid,
     for_change: bool,
 ) -> Result<(Uuid, Vec<Role>), ApiError> {
-    let (subject, scopes) = app
-        .auth
-        .release_identity(headers)
-        .await
-        .ok_or(ApiError::Unauthorized)?;
-    publication_lock(tx, tenant, label, for_change).await?;
+    let (subject, scopes) = locked_identity(app, headers, tx, tenant, label, for_change).await?;
     let roles = scoped_roles(stored_roles(tx, tenant, label, subject).await?, &scopes);
     if roles.is_empty() || !controlled(tx, tenant).await? {
         return Err(ApiError::Forbidden);

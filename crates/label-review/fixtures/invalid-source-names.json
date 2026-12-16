@@ -1,0 +1,9 @@
+[
+  ["table", "destination", "/value/value", "table", "  "],
+  ["table", "destination", "/value/value", "column", ""],
+  ["table", "destination", "/value/value", "column", "bad\nname"],
+  ["rows_form", "detail", "/layout", "table", ""],
+  ["rows_form", "detail", "/layout/show_when/value", "column", "  "],
+  ["rows_form", "detail", "/layout/columns/0/value/value", "column", ""],
+  ["rows_form", "detail", "/layout/columns/0/value/value", "column", "bad\u007fname"]
+]

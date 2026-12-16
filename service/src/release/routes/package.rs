@@ -4,18 +4,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ir::RevisionPackage;
-use release_policy::Role;
 use uuid::Uuid;
 
 use crate::{
     api::{ApiError, App},
-    release::revision,
-    storage::Storage,
+    release::review::Snapshot,
 };
 
 #[test]
 fn reviewer_grant_and_delegated_review_scope_are_both_required() {
     use super::scoped_roles;
+    use release_policy::Role;
     let grants = vec![Role::Reviewer, Role::Author];
     assert_eq!(
         scoped_roles(grants.clone(), &[Role::Author]),
@@ -31,38 +30,12 @@ pub(super) async fn download(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let mut tx = app.db.begin().await?;
-    let (_, roles) = super::actor(&app, &headers, &mut tx, tenant, label, false).await?;
-    if !roles.contains(&Role::Reviewer) {
-        return Err(ApiError::Forbidden);
-    }
-
-    // Retention permits inspection independently of permission to reprint.
-    let row = sqlx::query_as(
-        "SELECT v.revision_id, r.sha256, v.number
-         FROM release_versions v
-         JOIN release_labels l ON (l.tenant_id,l.id) = (v.tenant_id,v.label_id)
-         JOIN revisions r ON (r.tenant_id,r.id) = (v.tenant_id,v.revision_id)
-         WHERE v.tenant_id = $1 AND v.label_id = $2 AND v.number = $3
-           AND ((l.candidate_stage = 'in_review' AND l.candidate_number = v.number)
-             OR l.published_number = v.number
-             OR (l.retain_history AND EXISTS (
-                 SELECT 1 FROM retained_publications p
-                 WHERE (p.tenant_id,p.label_id,p.number) = (v.tenant_id,v.label_id,v.number))))",
-    )
-    .bind(tenant)
-    .bind(label)
-    .bind(number)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
-    let version = revision(row)?;
+    let snapshot = Snapshot::authorized(&app, &headers, &mut tx, tenant, label, number).await?;
+    let package = snapshot.read(&app.storage).await?;
+    let label = package.snapshot.label;
+    let version = package.snapshot.revision;
     let digest = &version.package_sha256;
-    let name = Storage::object_name(tenant, "revision", digest);
-    let bytes = app
-        .storage
-        .read(&name, digest)
-        .await
-        .map_err(|_| ApiError::Unavailable)?;
+    let bytes = package.bytes;
     RevisionPackage::reopen(&bytes, digest).map_err(|_| ApiError::Unavailable)?;
     tx.commit().await?;
 

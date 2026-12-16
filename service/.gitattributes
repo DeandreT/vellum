@@ -1,0 +1,2 @@
+# SQLx checksums depend on the exact bytes embedded by every build host.
+migrations/*.sql text eol=lf

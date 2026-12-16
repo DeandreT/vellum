@@ -1,0 +1,15 @@
+{
+  "source": {
+    "kind": "template",
+    "template": {
+      "schema_version": 1, "name": "Badge",
+      "stock": {"width": 80, "height": 35},
+      "variables": {"guest": {"kind": "text"}},
+      "elements": [{
+        "id": "name", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+        "content": {"kind": "field", "value": {"kind": "field", "value": "guest"}, "style": {"size": 6}}
+      }]
+    }
+  },
+  "data": {"guest": {"type": "text", "value": "Zoë"}}
+}

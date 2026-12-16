@@ -19,13 +19,22 @@ env:
 jobs:
   checks:
     name: Rust and workflows
-    runs-on: ubuntu-24.04
+    # Routing only. Enable after independent admission and isolation are in place.
+    runs-on: &linux-runner >-
+      ${{ vars.ATLAS_ENABLED == 'true' && github.event_name == 'push' &&
+          github.repository == 'DeandreT/vellum' && github.repository_id == '1491738435' &&
+          toJSON(github.event.repository.fork) == 'false' &&
+          github.ref == 'refs/heads/main' && !github.event.deleted && github.event.after == github.sha &&
+          github.actor == 'DeandreT' && github.triggering_actor == 'DeandreT' &&
+          fromJSON(format('["self-hosted","linux","x64","atlas","atlas-{0}-{1}"]', github.run_id, github.run_attempt)) ||
+          'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-linux
+        if: runner.environment == 'github-hosted'
       - name: Check workflows
         run: |
           bash scripts/ci-tool.sh actionlint "$RUNNER_TEMP/vellum-bin"
@@ -76,15 +85,25 @@ jobs:
 
   packages:
     name: Package and smoke test
-    runs-on: ubuntu-24.04
+    runs-on: *linux-runner
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-linux
+        if: runner.environment == 'github-hosted'
         with:
           web: 'true'
+      - name: Prepare pinned web tools on the preprovisioned image
+        if: runner.environment == 'self-hosted'
+        run: |
+          node --version
+          npm --version
+          rustup target list --installed --toolchain "$RUSTUP_TOOLCHAIN" | grep -Fx wasm32-unknown-unknown
+          bash scripts/ci-tool.sh trunk "$RUNNER_TEMP/vellum-bin"
+          bash scripts/ci-tool.sh cargo-about "$RUNNER_TEMP/vellum-bin"
+          echo "$RUNNER_TEMP/vellum-bin" >> "$GITHUB_PATH"
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
       - run: bash scripts/smoke-release.sh "$RUNNER_TEMP/vellum-dist"
 

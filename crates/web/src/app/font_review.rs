@@ -123,6 +123,12 @@ impl Panel {
                         }>{label}</button>
                     }
                 }).collect_view()}
+                {(!request.fingerprints.is_empty()).then(||view!{
+                    <details>
+                        <summary>"Compare font fingerprints"</summary>
+                        {request.fingerprints.into_iter().map(|text|view!{<p>{text}</p>}).collect_view()}
+                    </details>
+                })}
             </section>
         }
     }

@@ -28,6 +28,7 @@ pub struct Request {
     pub key: String,
     pub description: String,
     pub details: Vec<String>,
+    pub fingerprints: Vec<String>,
     pub choices: Vec<Choice>,
     pub selectable: bool,
 }
@@ -154,6 +155,12 @@ impl Review {
                 };
                 let label = match code {
                     "migration_dynamic_layout" => "Layout changes with the data",
+                    "migration_required_font" if reason.contains("--font-map") => {
+                        let object = reason.split_once(": ").map_or(reason, |(name, _)| name);
+                        return format!(
+                            "{object}: Link the original font or approve a replacement."
+                        );
+                    }
                     "migration_required_font" => "Font needed",
                     "migration_required_artwork" => "Artwork needed",
                     "migration_required_symbol" => "Symbol needs reviewed artwork",
@@ -191,6 +198,12 @@ impl Review {
             let details = resources
                 .iter()
                 .map(|r| {
+                    if r.status == "missing" && r.symbol_slot.is_none() {
+                        return match &r.resolved {
+                            Some(id) => format!("{} · Saved link unavailable: {}. Select the original file to restore it.",r.object,face(id)),
+                            None => format!("{} · Font needed",r.object),
+                        };
+                    }
                     let source = match r.source.as_str() {
                         "builtin" => "Bundled",
                         "workstation" => "Local link",
@@ -199,6 +212,9 @@ impl Review {
                         _ => "Not linked",
                     };
                     let identity = r.resolved.as_ref().map(face).unwrap_or_default();
+                    if r.source == "embedded" && r.resolved.is_some() && r.symbol_slot.is_none() {
+                        return format!("{} · Embedded {identity} · {}",r.object,r.status);
+                    }
                     format!(
                         "{} · {source} {identity} · {}. {}",
                         r.object, r.status, r.message
@@ -231,10 +247,34 @@ impl Review {
                     });
                 }
             }
+            let fingerprints = resources
+                .iter()
+                .filter_map(|r| r.resolved.as_ref())
+                .chain(choices.iter().filter_map(|choice| match &choice.target {
+                    FontTarget::Linked(id) | FontTarget::Substitute(id) => Some(id),
+                    _ => None,
+                }))
+                .map(|id| {
+                    format!(
+                        "{} · {} · SHA-256: {}",
+                        id.family,
+                        style(id.weight, id.italic),
+                        id.sha256.as_str()
+                    )
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let mut description =
+                format!("Requested: {} · {}", r.family, style(r.weight, r.italic));
+            if key != r.family {
+                description.push_str(&format!(" · Mapping key: {key}"));
+            }
             requests.push(Request {
                 key: key.to_owned(),
-                description: format!("Requested: {key} · {}", style(r.weight, r.italic)),
+                description,
                 details,
+                fingerprints,
                 choices,
                 selectable,
             });

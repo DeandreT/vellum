@@ -13,6 +13,7 @@ pub(crate) struct Panel {
     installed: Vec<FontIdentity>,
     message: String,
     license: bool,
+    fingerprints: Option<usize>,
     mapping_failed: bool,
 }
 
@@ -45,6 +46,7 @@ impl Desktop {
             installed: vec![],
             message: String::new(),
             license: false,
+            fingerprints: None,
             mapping_failed: false,
         });
         self.busy = true;
@@ -200,6 +202,27 @@ pub(super) fn render(panel: &Panel, cx: &Context<Desktop>) -> Div {
                     },
                 )),
             );
+        }
+        if !request.fingerprints.is_empty() {
+            let shown = panel.fingerprints == Some(index);
+            let label = if shown {
+                "Hide font fingerprints"
+            } else {
+                "Compare font fingerprints"
+            };
+            card = card.child(action(("fingerprints", index), label).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    if let Some(panel) = &mut v.font_review {
+                        panel.fingerprints = (!shown).then_some(index);
+                        cx.notify();
+                    }
+                },
+            )));
+            if shown {
+                for fingerprint in request.fingerprints {
+                    card = card.child(hint(fingerprint));
+                }
+            }
         }
         body = body.child(card);
     }

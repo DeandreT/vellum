@@ -16,6 +16,7 @@ mod svg;
 mod thermal;
 mod typography;
 mod vendor;
+pub mod workstation;
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -26,6 +27,7 @@ use thiserror::Error;
 pub use batch::{BatchPages, compile_batch_pdf};
 pub use migration::{
     FontMap, FontTarget, ImportMappings, MigrationOrigin, MigrationReport, StockMapping,
+    SymbolMapping,
 };
 pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{

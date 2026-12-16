@@ -7,6 +7,10 @@ license.workspace = true
 
 [features]
 serial-job = ["dep:serde_json"]
+workstation = ["dep:fontdb"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fontdb = { version = "0.23", optional = true }
 
 [dependencies]
 base64 = "0.22"

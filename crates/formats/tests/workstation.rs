@@ -134,7 +134,7 @@ fn installed_faces_are_exact_and_selected_files_last_only_for_the_session() {
     };
     let file = std::path::PathBuf::from(root).join("Fonts/chosen.ttf");
     let id = identify(LATIN).unwrap();
-    assert_eq!(discover().unwrap(), [id.clone()]);
+    assert_eq!(discover().unwrap(), std::slice::from_ref(&id));
     assert_eq!(resolve(&id).unwrap(), LATIN);
     assert!(resolve(&carlito(700).unwrap()).is_err());
     let mut wrong = id.clone();

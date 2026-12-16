@@ -115,6 +115,10 @@ def package(output, report, required):
     shutil.copytree(docs / "licenses", rust / "licenses")
     shutil.copyfile(docs / "COPYRIGHT-library.html", rust / "COPYRIGHT-library.html")
     shutil.copy("scripts/release-notices/trunk-LICENSE-MIT", output)
+    carlito = Path("crates/formats/assets/carlito/OFL.txt")
+    if not carlito.stat().st_size:
+        raise ValueError("Empty Carlito copyright and license")
+    shutil.copyfile(carlito, output / "Carlito-OFL.txt")
 
 
 if __name__ == "__main__":

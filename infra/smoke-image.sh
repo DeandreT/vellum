@@ -82,6 +82,8 @@ for asset in browser.mjs session.mjs redirect.html vendor/msal-browser/index.mjs
   esac
 done
 curl -fsS --max-time 5 "$base/THIRD-PARTY-NOTICES/msal.json" | jq -e . >/dev/null
+curl -fsS --max-time 5 "$base/THIRD-PARTY-NOTICES/Carlito-OFL.txt" |
+  cmp - "$(dirname "$0")/../crates/formats/assets/carlito/OFL.txt"
 mapfile -t modules < <(grep -oE '"[a-zA-Z0-9_./-]+\.wasm"' "$temp/index.html" | tr -d '"' | sort -u)
 [[ ${#modules[@]} == 1 ]]
 curl -fsS --max-time 5 -D "$temp/headers" "$base/${modules[0]}" -o "$temp/studio.wasm"

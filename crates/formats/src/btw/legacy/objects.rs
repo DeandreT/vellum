@@ -164,7 +164,8 @@ fn text(
     } else {
         None
     };
-    let target = fonts.get(family).filter(|target| match target {
+    let key = super::super::face_key(fonts, family, !symbol && weight == 700);
+    let target = fonts.get(key).filter(|target| match target {
         FontTarget::Embedded(font) if symbol => {
             charset == 2
                 && weight == 400
@@ -190,7 +191,7 @@ fn text(
     } else {
         match target {
             Some(FontTarget::Embedded(_)) => {
-                let font = super::super::embedded_font(b, fonts, family)?;
+                let font = super::super::embedded_font(b, fonts, key)?;
                 Content::ShapedText {
                     value,
                     style: ir::TypographyStyle {

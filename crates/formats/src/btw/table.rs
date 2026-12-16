@@ -123,8 +123,9 @@ impl Cell {
         overflow: TextOverflow,
     ) -> Result<TypographyStyle> {
         let family = &self.face.family;
+        let key = super::face_key(fonts, family, self.face.style.bold);
         let target = fonts
-            .get(family)
+            .get(key)
             .filter(|f| matches!(f, crate::FontTarget::Embedded(_)));
         b.font_use(
             &self.pos.name,
@@ -135,7 +136,7 @@ impl Cell {
             false,
         );
         let font = if target.is_some() {
-            embedded_font(b, fonts, family)?
+            embedded_font(b, fonts, key)?
         } else {
             b.migration_blocker(
                 crate::migration::REQUIRED_FONT,

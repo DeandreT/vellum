@@ -46,6 +46,10 @@ fn container(body: &[u8]) -> Vec<u8> {
 }
 
 fn design() -> Vec<u8> {
+    design_with_regular(false)
+}
+
+fn design_with_regular(mixed: bool) -> Vec<u8> {
     let mut d = vec![];
     wide(&mut d, "BarTender");
     wide(&mut d, "idbtlf");
@@ -66,8 +70,10 @@ fn design() -> Vec<u8> {
     wide(&mut d, "Demo");
     d.extend(1u32.to_le_bytes());
     wide(&mut d, "");
-    d.extend([0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 0]);
+    let count = if mixed { 2 } else { 1 };
+    d.extend([0, 0, 0, 0, 1, 2, 0, 0, 0, count, 0]);
     class(&mut d, "TextData");
+    let object = d.len();
     d.extend([250, 125, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes));
     wide(&mut d, "");
     wide(&mut d, "");
@@ -116,7 +122,19 @@ fn design() -> Vec<u8> {
     d.extend("Test Face".encode_utf16().flat_map(u16::to_le_bytes));
     d.resize(start + 528, 0);
     wide(&mut d, "<ErrorHandling></ErrorHandling>\n");
-    d.extend([255, 255, 1, 0, 14, 0]);
+    d.extend([255, 255]);
+    if mixed {
+        let mut second = d[object..].to_vec();
+        second[4..8].copy_from_slice(&500u32.to_le_bytes());
+        let weight = start - object + 106;
+        second[weight..weight + 4].copy_from_slice(&400u32.to_le_bytes());
+        d.extend(0x800du16.to_le_bytes());
+        d.extend(second);
+    }
+    d.extend([count, 0, 14, 0]);
+    if mixed {
+        d.extend([15, 0]);
+    }
     d.extend([255; 6]);
     d.extend([0; 26]);
     let tail = d.len();
@@ -127,6 +145,41 @@ fn design() -> Vec<u8> {
     wide(&mut d, "");
     d.extend([255, 255, 1]);
     d
+}
+
+#[test]
+#[cfg(feature = "workstation")]
+fn mixed_family_needs_both_weights_and_preserves_mapping_keys() {
+    use crate::{ImportMappings, preflight_btw, workstation};
+    let source = container(&design_with_regular(true));
+    let mut maps = ImportMappings::default();
+    let initial = preflight_btw(&source, &maps);
+    assert!(initial.blocked);
+    assert_eq!(initial.resources.len(), 2);
+    assert_eq!(initial.resources[0].family, "Test Face");
+    assert_eq!(initial.resources[0].requested, "Test Face Bold");
+    assert_eq!(initial.resources[1].requested, "Test Face");
+    let regular = FontTarget::Substitute(workstation::carlito(400).unwrap());
+    maps.fonts.insert("Test Face".into(), regular.clone());
+    assert!(preflight_btw(&source, &maps).blocked);
+    maps.fonts.insert("Test Face Bold".into(), regular);
+    assert!(preflight_btw(&source, &maps).blocked);
+    maps.fonts.insert(
+        "Test Face Bold".into(),
+        FontTarget::Substitute(workstation::carlito(700).unwrap()),
+    );
+    let result = maps
+        .import(InputFormat::Btw, &source, &Default::default(), None)
+        .unwrap();
+    result.require_resolved().unwrap();
+    let saved = ir::Template::from_json(&result.template.canonical_json().unwrap()).unwrap();
+    assert_eq!(crate::relink(&saved, &maps.fonts).unwrap(), saved);
+    let report = crate::preflight(&saved);
+    assert!(!report.blocked);
+    for (original, row) in initial.resources.iter().zip(report.resources) {
+        assert_eq!(original.requested, row.requested);
+        assert_eq!(original.weight, row.resolved.unwrap().weight);
+    }
 }
 
 #[test]

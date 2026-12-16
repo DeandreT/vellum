@@ -439,7 +439,8 @@ fn design(
         require(size > 0. && pos.x >= 0. && pos.x < width)?;
         style_data.expect(&[0; 12])?;
         let mut style = text_style(size)?;
-        style.bold = match style_data.dword()? {
+        let weight = style_data.dword()?;
+        style.bold = match weight {
             400 => false,
             700 | 900 => true,
             _ => return Err(invalid()),
@@ -453,19 +454,20 @@ fn design(
             .unwrap_or(32);
         let family = super::utf16(&face[..end * 2])?;
         require(printable(&family))?;
+        let key = super::face_key(fonts, &family, weight == 700);
         b.font_use(
             &pos.name,
             &family,
-            if style.bold { 700 } else { 400 },
+            weight as u16,
             false,
-            fonts.get(&family),
+            fonts.get(key),
             false,
         );
-        let content = if matches!(fonts.get(&family), Some(crate::FontTarget::Embedded(_))) {
+        let content = if matches!(fonts.get(key), Some(crate::FontTarget::Embedded(_))) {
             Content::ShapedText {
                 value,
                 style: ir::TypographyStyle {
-                    font: super::embedded_font(b, fonts, &family)?,
+                    font: super::embedded_font(b, fonts, key)?,
                     fallback: vec![],
                     size: style.size,
                     align: style.align,
@@ -474,7 +476,7 @@ fn design(
                 },
             }
         } else {
-            if !matches!(fonts.get(&family), Some(crate::FontTarget::Monospace)) {
+            if !matches!(fonts.get(key), Some(crate::FontTarget::Monospace)) {
                 b.migration_blocker(
                     REQUIRED_FONT,
                     &pos.name,

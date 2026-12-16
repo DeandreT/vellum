@@ -101,6 +101,13 @@ fn decode_jpeg(
     Ok((width as u32, height as u32, samples))
 }
 
+fn face_key<'a>(fonts: &'a FontMap, family: &'a str, bold: bool) -> &'a str {
+    if bold && let Some((key, _)) = fonts.get_key_value(&format!("{family} Bold")) {
+        return key;
+    }
+    family
+}
+
 fn embedded_font(builder: &mut Builder, fonts: &FontMap, family: &str) -> Result<ir::Sha256Digest> {
     let Some(crate::FontTarget::Embedded(font)) = fonts.get(family) else {
         return Err(FormatError::Migration {

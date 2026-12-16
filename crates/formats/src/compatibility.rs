@@ -1,5 +1,5 @@
 //! Source decisions are document-local. Only the workstation module sees local files.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ir::{Content, EmbeddedFont, FontIdentity, FontUse, Sha256Digest, Template};
 use serde::Serialize;
@@ -19,7 +19,9 @@ pub struct Preflight {
 #[derive(Clone, Debug, Serialize)]
 pub struct FontResource {
     pub object: String,
+    /// Mapping key; mixed-weight families have a separate bold choice.
     pub requested: String,
+    pub family: String,
     pub weight: u16,
     pub italic: bool,
     pub resolved: Option<FontIdentity>,
@@ -38,7 +40,26 @@ fn exact(requested: &str, weight: u16, italic: bool, id: &FontIdentity) -> bool 
 
 impl FontResource {
     pub fn matches(&self, identity: &FontIdentity) -> bool {
-        exact(&self.requested, self.weight, self.italic, identity)
+        exact(&self.family, self.weight, self.italic, identity)
+    }
+}
+
+// Preserve the original family in the revision. A single-style family keeps
+// its existing mapping key, as do old family-wide embedded/monospace maps.
+fn regular_families(template: &Template) -> BTreeSet<&str> {
+    template
+        .font_uses
+        .iter()
+        .filter(|u| !u.specialized && u.weight == 400)
+        .map(|u| u.requested.as_str())
+        .collect()
+}
+
+fn mapping_key(item: &FontUse, regular: &BTreeSet<&str>) -> String {
+    if !item.specialized && item.weight == 700 && regular.contains(item.requested.as_str()) {
+        format!("{} Bold", item.requested)
+    } else {
+        item.requested.clone()
     }
 }
 
@@ -211,11 +232,17 @@ fn builtin(id: &FontIdentity) -> bool {
 
 pub fn preflight(template: &Template) -> Preflight {
     let mut report = Preflight::default();
+    let regular = regular_families(template);
     let mut checked = BTreeMap::new();
     for item in &template.font_uses {
         let mut row = FontResource {
             object: item.object.clone(),
-            requested: item.requested.clone(),
+            requested: mapping_key(item, &regular),
+            family: if item.specialized && item.requested == "Calibri Bold" {
+                "Calibri".into()
+            } else {
+                item.requested.clone()
+            },
             weight: item.weight,
             italic: item.italic,
             symbol_slot: item.symbol_slot,
@@ -322,6 +349,7 @@ pub fn preflight_btw(bytes: &[u8], maps: &ImportMappings) -> Preflight {
 /// A specialized adapter must requalify changed bytes against the original layout.
 pub fn relink(template: &Template, map: &FontMap) -> Result<Template, FormatError> {
     let mut next = template.clone();
+    let regular = regular_families(template);
     for (key, target) in map {
         let FontTarget::Embedded(mut replacement) = prepare(key, target)? else {
             return Err(error(
@@ -335,7 +363,7 @@ pub fn relink(template: &Template, map: &FontMap) -> Result<Template, FormatErro
         let old = next
             .font_uses
             .iter()
-            .find(|u| &u.requested == key)
+            .find(|u| mapping_key(u, &regular) == *key)
             .and_then(|u| u.digest.clone())
             .ok_or_else(|| error(key, "Unknown linked source face."))?;
         let prior = next
@@ -356,7 +384,7 @@ pub fn relink(template: &Template, map: &FontMap) -> Result<Template, FormatErro
             .filter(|u| u.digest.as_ref() == Some(&old))
         {
             if !valid(item, id, replacement.is_substitute())
-                || (item.specialized || &item.requested != key)
+                || (item.specialized || mapping_key(item, &regular) != *key)
                     && (old != new || prior.is_substitute() != replacement.is_substitute())
             {
                 return Err(error(

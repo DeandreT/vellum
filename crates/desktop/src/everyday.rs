@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+pub(crate) mod font_review;
 pub(crate) mod list;
 pub(crate) mod numbering;
 mod preview;
@@ -948,6 +949,9 @@ pub fn render(v: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) -> Div
             .items_center()
             .justify_center()
             .child(title("Waiting for the file chooser…", 22.));
+    }
+    if let Some(panel) = &v.font_review {
+        return font_review::render(panel, cx);
     }
     if v.list.is_some() {
         return list::render(v, w, cx);

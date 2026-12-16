@@ -340,6 +340,59 @@ fn pixel_rect(rect: Rect) -> Option<PixelRect> {
     PixelRect::from_xywh(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32)
 }
 
+/// Only glyphs derived from local bytes are painted into the transparent mask.
+/// Grid lines, underline rules and embedded faces remain vector paths.
+pub(crate) fn linked_mask(
+    outline: &crate::typography::Outline,
+    w: f64,
+    h: f64,
+    remaining: &mut usize,
+) -> Result<Option<Pixmap>, FormatError> {
+    if !outline.iter().any(|g| g.linked) {
+        return Ok(None);
+    }
+    let (width, height) = dimensions(w, h, Dpi::try_from(600)?)?;
+    *remaining = remaining
+        .checked_sub(width as usize * height as usize)
+        .ok_or_else(|| FormatError::render("text", "600 dpi glyph mask limit exceeded"))?;
+    let mut mask = Pixmap::new(width, height)
+        .ok_or_else(|| FormatError::render("text", "glyph mask allocation failed"))?;
+    let mut pen = Pen {
+        canvas: &mut mask,
+        shade: 0,
+        transform: Transform::from_scale(
+            (f64::from(width) / w) as f32,
+            (f64::from(height) / h) as f32,
+        ),
+    };
+    for glyph in outline.iter().filter(|g| g.linked) {
+        paint_glyph(&mut pen, &glyph.curves);
+    }
+    Ok(Some(mask))
+}
+
+fn paint_glyph(pen: &mut Pen<'_>, curves: &[Curve]) {
+    let mut path = PathBuilder::new();
+    for curve in curves {
+        match *curve {
+            Curve::Move(x, y) => path.move_to(x as f32, y as f32),
+            Curve::Line(x, y) => path.line_to(x as f32, y as f32),
+            Curve::Cubic(points) => {
+                let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
+                path.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            Curve::Close => path.close(),
+        }
+    }
+    pen.path(
+        path.finish(),
+        ShapeStyle {
+            fill: true,
+            stroke: ir::Length::ZERO,
+        },
+    );
+}
+
 fn draw(
     canvas: &mut Pixmap,
     item: &Item<'_>,
@@ -380,25 +433,7 @@ fn draw(
         }
         Resolved::ShapedText(outline) => {
             for glyph in outline {
-                let mut path = PathBuilder::new();
-                for curve in glyph {
-                    match *curve {
-                        Curve::Move(x, y) => path.move_to(x as f32, y as f32),
-                        Curve::Line(x, y) => path.line_to(x as f32, y as f32),
-                        Curve::Cubic(points) => {
-                            let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
-                            path.cubic_to(x1, y1, x2, y2, x, y);
-                        }
-                        Curve::Close => path.close(),
-                    }
-                }
-                pen.path(
-                    path.finish(),
-                    ShapeStyle {
-                        fill: true,
-                        stroke: ir::Length::ZERO,
-                    },
-                );
+                paint_glyph(&mut pen, &glyph.curves);
             }
         }
         Resolved::Barcode { .. } => {

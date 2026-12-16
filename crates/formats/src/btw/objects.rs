@@ -224,6 +224,14 @@ fn text(
     } = face(r, Some(&value))?;
     let size = style.size.mm();
     let mut text = value.replace("\r\n", "\n").replace('\r', "\n");
+    b.font_use(
+        &pos.name,
+        &family,
+        if style.bold { 700 } else { 400 },
+        false,
+        fonts.get(&family),
+        false,
+    );
     if matches!(fonts.get(&family), Some(crate::FontTarget::Embedded(_))) {
         let font = embedded_font(b, fonts, &family)?;
         let height = text.split('\n').count() as f64 * size * 1.2;

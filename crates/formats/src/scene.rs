@@ -90,6 +90,7 @@ impl<'a> Scene<'a> {
         if format.is_thermal() {
             crate::thermal::require_monochrome(template)?;
         }
+        let assets = crate::compatibility::resolve(template)?;
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
@@ -174,7 +175,7 @@ impl<'a> Scene<'a> {
                     &element.id,
                     element.bounds,
                     style,
-                    &template.fonts,
+                    &assets,
                     &mut scene.diagnostics,
                     &charge,
                 )?),
@@ -184,7 +185,7 @@ impl<'a> Scene<'a> {
                         &element.id,
                         bounds,
                         style,
-                        &template.fonts,
+                        &assets,
                         &mut scene.diagnostics,
                         &charge,
                     )?;
@@ -199,7 +200,7 @@ impl<'a> Scene<'a> {
                 Content::RepeatRows { layout } => Resolved::ShapedText(rows::layout(
                     element,
                     layout,
-                    template,
+                    &assets,
                     &bindings,
                     &mut scene.diagnostics,
                     &charge,

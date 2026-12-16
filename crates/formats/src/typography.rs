@@ -17,7 +17,12 @@ use crate::{Diagnostic, FormatError, scene::Rect};
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_OUTLINE_OPS: usize = 200_000;
 
-pub(crate) type Outline = Vec<Vec<Curve>>;
+pub(crate) type Outline = Vec<Contour>;
+
+pub(crate) struct Contour {
+    pub curves: Vec<Curve>,
+    pub linked: bool,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Curve {
@@ -368,13 +373,16 @@ fn layout_text(
                 w: right - x,
                 h: bottom - y,
             });
-            outline.push(vec![
-                Curve::Move(x, y),
-                Curve::Line(right, y),
-                Curve::Line(right, bottom),
-                Curve::Line(x, bottom),
-                Curve::Close,
-            ]);
+            outline.push(Contour {
+                linked: false,
+                curves: vec![
+                    Curve::Move(x, y),
+                    Curve::Line(right, y),
+                    Curve::Line(right, bottom),
+                    Curve::Line(x, bottom),
+                    Curve::Close,
+                ],
+            });
             operations += 5;
         }
         for glyph in &line.glyphs {
@@ -405,8 +413,11 @@ fn layout_text(
                 ));
             }
             // Charge retained glyph paths before storing them in the scene.
-            charge(path.capacity() * size_of::<Curve>() + 2 * size_of::<Vec<Curve>>())?;
-            outline.push(path);
+            charge(path.capacity() * size_of::<Curve>() + 2 * size_of::<Contour>())?;
+            outline.push(Contour {
+                linked: glyph.font.asset.linked_identity().is_some(),
+                curves: path,
+            });
         }
         top += line_height(line) * size;
     }

@@ -39,6 +39,7 @@ pub(crate) fn export(scene: &Scene<'_>, html: bool) -> Result<Vec<u8>, FormatErr
         },
         "fill=\"white\"",
     );
+    let mut remaining = ir::MAX_PIXELS;
     for item in &scene.items {
         let el = item.element;
         let w = el.bounds.width.mm();
@@ -70,9 +71,29 @@ pub(crate) fn export(scene: &Scene<'_>, html: bool) -> Result<Vec<u8>, FormatErr
                 }
             }
             Resolved::ShapedText(outline) => {
-                for glyph in outline {
+                if let Some(mask) = crate::raster::linked_mask(outline, w, h, &mut remaining)? {
+                    let gray = if fill == "white" { 255 } else { 0 };
+                    let samples: Vec<_> = mask
+                        .pixels()
+                        .iter()
+                        .flat_map(|p| [gray, p.alpha()])
+                        .collect();
+                    let data = png_bytes(
+                        mask.width(),
+                        mask.height(),
+                        &samples,
+                        png::ColorType::GrayscaleAlpha,
+                        Some(ir::Dpi::try_from(600)?),
+                    )?;
+                    let _ = write!(
+                        output,
+                        "<image width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/>",
+                        STANDARD.encode(data)
+                    );
+                }
+                for glyph in outline.iter().filter(|g| !g.linked) {
                     output.push_str("<path d=\"");
-                    for curve in glyph {
+                    for curve in &glyph.curves {
                         match *curve {
                             Curve::Move(x, y) => {
                                 let _ = write!(output, "M{x} {y}");

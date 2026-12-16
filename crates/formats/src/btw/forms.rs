@@ -453,26 +453,46 @@ fn design(
             .unwrap_or(32);
         let family = super::utf16(&face[..end * 2])?;
         require(printable(&family))?;
-        if !matches!(fonts.get(&family), Some(crate::FontTarget::Monospace)) {
-            b.migration_blocker(
-                REQUIRED_FONT,
-                &pos.name,
-                format!("Map font {family:?} to \"monospace\" before import."),
-            );
+        b.font_use(
+            &pos.name,
+            &family,
+            if style.bold { 700 } else { 400 },
+            false,
+            fonts.get(&family),
+            false,
+        );
+        let content = if matches!(fonts.get(&family), Some(crate::FontTarget::Embedded(_))) {
+            Content::ShapedText {
+                value,
+                style: ir::TypographyStyle {
+                    font: super::embedded_font(b, fonts, &family)?,
+                    fallback: vec![],
+                    size: style.size,
+                    align: style.align,
+                    direction: ir::TextDirection::Auto,
+                    overflow: ir::TextOverflow::Error,
+                },
+            }
         } else {
-            b.warn(
-                "migration_font_mapped",
-                &pos.name,
-                format!("Mapped {family:?} to monospace. Review text fit with local rows."),
-            );
-        }
+            if !matches!(fonts.get(&family), Some(crate::FontTarget::Monospace)) {
+                b.migration_blocker(
+                    REQUIRED_FONT,
+                    &pos.name,
+                    format!("Map font {family:?} to \"monospace\" before import."),
+                );
+            } else {
+                b.warn(
+                    "migration_font_mapped",
+                    &pos.name,
+                    format!("Mapped {family:?} to monospace. Review text fit with local rows."),
+                );
+            }
+            Content::Field { value, style }
+        };
         // Single-line field widths depend on the supplied row. Bound them by
         // the sheet rather than measuring the cached preview as label content.
-        b.push(
-            bounds(pos.x, pos.y, width - pos.x, size * 1.2)?,
-            Content::Field { value, style },
-        )
-        .name = pos.name;
+        b.push(bounds(pos.x, pos.y, width - pos.x, size * 1.2)?, content)
+            .name = pos.name;
         let errors = r.string()?;
         require(errors.starts_with("<ErrorHandling>") && errors.ends_with("</ErrorHandling>\n"))?;
         r.expect(&[255; 2])?;

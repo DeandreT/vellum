@@ -2,7 +2,9 @@
 
 mod batch;
 mod btw;
+mod compatibility;
 pub use btw::BtwFormSources;
+pub use compatibility::{FontResource, Preflight, preflight, preflight_btw, relink};
 mod ingest;
 mod migration;
 mod pdf;
@@ -291,7 +293,7 @@ pub fn import_with_font_map(
         | InputFormat::Brother
         | InputFormat::Glabels
         | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
-        InputFormat::Btw => btw::import(bytes, fonts)?,
+        InputFormat::Btw => compatibility::import(bytes, fonts)?,
     };
     imported.template.validate()?;
     Ok(imported)

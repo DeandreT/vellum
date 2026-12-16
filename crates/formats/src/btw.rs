@@ -125,11 +125,16 @@ fn embedded_font(builder: &mut Builder, fonts: &FontMap, family: &str) -> Result
             .template
             .schema_version
             .max(ir::TYPOGRAPHY_SCHEMA_VERSION);
-        builder.warn(
-            "btw_font_embedded",
-            family,
-            "Embedded the selected outline font. Check the glyphs and spacing.",
-        );
+        if font.linked_identity().is_some() {
+            builder.warn("btw_font_linked", family,
+                "Linked local face. SVG, HTML and PDF use 600 dpi glyph images. Check glyphs and spacing.");
+        } else {
+            builder.warn(
+                "btw_font_embedded",
+                family,
+                "Embedded the selected outline font. Check the glyphs and spacing.",
+            );
+        }
     }
     Ok(digest)
 }
@@ -285,6 +290,16 @@ fn unpack(bytes: &[u8]) -> Result<(u32, Vec<u8>)> {
 
 pub(super) fn import(bytes: &[u8], fonts: &FontMap) -> Result<Imported> {
     let (version, body) = unpack(bytes)?;
+    if version != 88734
+        && fonts
+            .values()
+            .any(|f| matches!(f, crate::FontTarget::Symbols(_)))
+    {
+        return Err(FormatError::Migration {
+            location: "font map".into(),
+            message: "No matching symbol objects in this layout.".into(),
+        });
+    }
     let mut r = Reader(&body);
     require(r.string()? == "BarTender" && r.string()? == "idbtlf")?;
     if version == 88634 {

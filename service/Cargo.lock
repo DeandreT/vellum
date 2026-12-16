@@ -1315,6 +1315,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "label-review"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "expr",
+ "formats",
+ "ir",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3075,6 +3089,7 @@ dependencies = [
  "hex",
  "ir",
  "jsonwebtoken",
+ "label-review",
  "release-policy",
  "reqwest",
  "ring",

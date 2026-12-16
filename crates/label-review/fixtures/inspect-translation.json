@@ -1,0 +1,19 @@
+{
+  "source": {
+    "kind": "translation",
+    "translation": {
+      "schema": "vellum.translation.v1",
+      "translator": {"name": "example-envelope", "version": "1"},
+      "original_sha256": "d26d329aee9da24591d1db6b6c65546b1c8038a3fca49b549a877d0d6e586f9b",
+      "mapping_sha256": "446f8d8accbf6a4ec7fa53796bbef2b516ee443d9b41b968d1345e31fc8247db",
+      "document_sha256": "9c83ca87359f5ce4de259620aa9749101b0f4463052c38414e1a0fd85469f4b7",
+      "document": {
+        "kind": "thermal", "format": "zpl", "source_dpi": 203,
+        "bytes_base64": "XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tndWVzdF1dXkZTXlha",
+        "tokens": {"[[guest]]": "guest"}
+      },
+      "metadata": {"stream_sha256": "0a347eb38f96bb7c6197d59174df31f46fcb2a712567ca323f2367d901e76453"},
+      "fragments": [{"id": "stream", "state": "active", "span": {"start": 7, "end": 58}}]
+    }
+  }
+}

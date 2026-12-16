@@ -1,6 +1,6 @@
-# Release qualification audit · revision 1
+# Release qualification audit · revision 2
 
-Procedure established 2026-12-11. Use with the [qualification matrix](../QUALIFICATION.md)
+Procedure updated 2026-12-15. Use with the [qualification matrix](../QUALIFICATION.md)
 and [fixture definitions](FIXTURES.md).
 
 ## Before the run
@@ -64,17 +64,133 @@ qualification. For older file compatibility, run the
 against genuine artifacts and fixture files for the named versions.
 
 For connected work, run local fault cases before disposable Azure, staged
-recovery and an approved site/hardware pilot. Once the service lane exists,
-every service PR must pass `13-LOCAL` against disposable, digest-pinned Floci
-and real PostgreSQL through the actual SDK and HTTP role paths. Use
-`service/scripts/test-local.sh` once it lands. Record a failed or unavailable
-dependency as missing/partial, never as a pass. A completion receipt needs
-both success and denial/fault outcomes where named: authorization, repeated
-submission, rollback and restore, and operator reconciliation of ambiguous
-handoffs. Store sensitive staging/hardware evidence in the approved private
-evidence location; publish only sanitized inputs, precise profile boundaries
-and evidence references. Nothing in this procedure authorizes expense,
-deployment, site enrollment or physical device use.
+recovery and an approved site/hardware pilot. Every service PR must pass
+`13-LOCAL` against disposable, digest-pinned Floci and real PostgreSQL through
+the actual SDK and HTTP role paths. Use the [combined local gate](#label-review).
+Record a failed or unavailable dependency as missing/partial, never as a pass.
+A completion receipt needs both success and denial/fault outcomes where named:
+authorization, repeated submission, rollback and restore, and operator
+reconciliation of ambiguous handoffs. Store sensitive staging/hardware evidence
+in the approved private evidence location; publish only sanitized inputs,
+precise profile boundaries and evidence references. Nothing in this procedure
+authorizes expense, deployment, site enrollment or physical device use.
+
+## Label review
+
+**Protocol v1, not a receipt.** For the existing matrix profiles below, freeze
+the [engine inputs and projections](../crates/label-review/fixtures/),
+[adapter inputs and suite](../integrations/fixtures/label-review/), F03 font,
+OpenAPI document, engine build, target format and DPI. Include their hashes in
+the private input manifest. Record `vellum.verification.v1` and
+`vellum.translation.v1` independently of template and package versions. Keep
+reports, images, evidence and digests private; publish sanitized outcomes only.
+A completed HTTP request, a passing suite and release approval are different
+results. A review grants no publication, job or print rights.
+
+### Reproduce the software checks
+
+- [CI](../.github/workflows/ci.yml) runs the locked workspace tests (engine,
+  renderer and CLI), checks the contract-only SDK, and runs the separate
+  `integrations` test targets `label_review` and `wrapped_thermal`. Build the
+  `review_sdk` and `wrapped_thermal` examples as in CI. From the repository
+  root, use Python 3.12+ with the service pin `jsonschema==4.26.0`:
+
+  ```bash
+  python3 -B qualification/check-label-review.py target/debug/vellum \
+    integrations/target/debug/examples/review_sdk \
+    integrations/target/debug/examples/wrapped_thermal
+  ```
+
+  The [example check](check-label-review.py) replays CLI reports to the SDK
+  over loopback. It compares the complete normalized requests and reports for
+  both translated layouts and validates the actual bodies against each POST's
+  request and `200` schemas in [OpenAPI](../service/openapi.json). It uses the
+  service checker's validator without fetching the OAI schema or starting the
+  service. Require `LABEL_REVIEW_EXAMPLES_OK` and exit zero.
+- [Service CI](../.github/workflows/service-ci.yml) runs
+  `python3 service/scripts/check-openapi.py` with the pinned OAI schema and
+  `jsonschema` version. Require `OPENAPI_REVIEW_OK` and
+  `OPENAPI_VALIDATION_OK 3.1.1` with the Axum listener, scope, wire and negative
+  controls. On Linux x64 with Docker, run
+  `bash service/scripts/test-local.sh --review` from the root. Require
+  `administration::tests::enterprise_administration_over_http` to pass, exactly
+  one `LABEL_REVIEW_HTTP_OK`, **and** success of the full standard service run.
+  This pairs ephemeral signed tokens and a real PostgreSQL upgrade with a
+  separate clean PostgreSQL/Floci installation and the real service executable.
+  A filtered, empty or unavailable run is not evidence.
+- Compare native and WASM **executions** of the same core on the frozen inputs.
+  Record the actual runtime and compare input identity, ordered diagnostics,
+  checks, row evidence, PNG bytes and target receipts. The CI check for
+  `wasm32-unknown-unknown` is compile-only. Separately run all three SDK calls
+  against the authorized API and compare with direct HTTP and local results
+  for identical inline requests. Neither cross-runtime parity nor this joined
+  SDK/API run follows from a loopback replay or a successful build.
+
+### Required observations by fixture
+
+- **F01 / `11-WCLI`, `11-LB`, `13-LOCAL`:** Preserve the [544-byte carton
+  and exact SHA-256](FIXTURES.md#f01--exact-reference-carton-and-prior-artifacts),
+  bad-data refusal, same-key replay and lost-acknowledgement cases. Independently
+  decode sample symbols; encoder input, preview appearance and thermal output
+  bytes are not scan or physical visibility evidence.
+- **F04 / `12-DATA`, `15-INPUT`:** Inspect the badge, validate the Unicode PNG
+  and verify the mixed suite: pass, missing, invalid, pass; aggregate fail.
+  Include long and mixed records, zero, false, defaults, condition-only and
+  wrong-row negatives. Check exit 0 for success, 2 for blocked/fail/inconclusive,
+  1 for invocation errors. Unsupported evidence cannot pass.
+- **F05 / `12-MIG`:** Keep original, mapping, thermal stream, normalized design
+  and target hashes distinct. Exercise strict import, stock conflicts, opaque
+  artwork, clipping and raster fallback. With the same `ticket.suite.json`,
+  both translated layouts render. Disabled details fail both rows despite
+  literal “Seat B7”; enabled details pass on their own source and output rows.
+  Reject a changed document with its old digest. Replay preview for each case.
+- **F06 / `13-LOCAL`, `13-JOB`:** Test malformed JSON, media type, size, unknown
+  references and aggregate limits without partial results. Race access changes
+  and saturation; check `429` with `Retry-After`, cancellation and deadline
+  `503`. Compare jobs, attempts, lookups, counters, audit, blobs and outbox
+  before and after review. Require no writes or dispatch, `no-store` and logs
+  free of records, images and tokens. Retest normal publishing and replay.
+- **F09 / `16-IDENTITY`, `16-LIFECYCLE`:** Require human `Labels.Analyze` plus
+  tenant `analyze` for inline data; for stored versions require `Releases.Review`
+  plus the controlled label's reviewer grant. Check fresh authorization after
+  revocation, cross-tenant and wrong-role denial, app-only and agent refusal,
+  and no review routes on the agent listener. Bind in-review, published or
+  history-enabled retained versions to their immutable revision and whole
+  package digest. Deny ineligible versions; an authorized stale pin is `409`,
+  never a switch to the latest publication.
+
+### F09 rollout and recovery evidence
+
+Follow [service maintenance](../service/README.md#service-processes) and the
+[protected rollout procedure](../infra/README.md#signed-rollout-and-rollback)
+for `16-FLEET` and `16-RESTORE`. Record approvals, signed service and operations
+digests, source, target, revision names and epoch. Do not open client traffic
+until all serving revisions support the contract and grant revocation.
+
+1. **History change:** Close claims, pause work and reconcile journals, attempts
+   and outbox. Drain and isolate all previous API, agent and worker writers,
+   including restart and storage access; prove no sessions remain. Zero traffic
+   or a closed print fence alone is insufficient. On the app-free target verify
+   exact successful SQLx versions and checksums (LF), then migrate through 0011.
+   Compare memberships before and after: no automatic `analyze` grants.
+2. **Admission:** Reapply and verify the matching database and print-fence
+   grants. Require a fresh successful `vellum-service check-compatibility` for
+   each API, agent and worker role against that target and signed image. Retain
+   the `vellum.db-compat.v1` history hash per execution. Missing, dirty or
+   mismatched history in either direction blocks admission. Keep claims closed
+   on a fresh epoch and verify allow, deny, revocation and replay results.
+3. **Rollback:** Overlap only on identical history. Recheck incumbent and
+   proposed roles before and after the mandatory migration. Canary and route
+   back only with verified same-schema images and a recorded, previously
+   promoted stable revision. A traffic switch cannot roll back workers or
+   agents. Fence and drain those separately with a new epoch. Never remove
+   0011 or restart a 0010 writer; stay isolated and repair forward if no
+   compatible fallback exists. Printing requires separate approval and journal
+   reconciliation under the matching epoch.
+
+Local results cannot qualify live Entra, managed Azure, restore, hardware or
+site operation. Require separate approved F09 cloud and F08 device evidence;
+leave unavailable profiles unqualified.
 
 ## Candidate and stable
 

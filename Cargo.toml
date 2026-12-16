@@ -17,6 +17,7 @@ ir = { path = "crates/ir" }
 expr = { path = "crates/expr" }
 barcode = { path = "crates/barcode" }
 formats = { path = "crates/formats" }
+label-review = { path = "crates/label-review" }
 editor = { path = "crates/editor" }
 spooler = { path = "crates/spooler" }
 

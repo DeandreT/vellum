@@ -1,6 +1,7 @@
 //! Canonical physical label documents and content-addressed revision packages.
 
 mod decisions;
+mod dependencies;
 mod package;
 mod rows;
 mod sheet;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use decisions::{DecimalCase, DecimalOp, Position, decimal_digits};
+pub use dependencies::{BindingChannel, BindingDependency, BindingPath, BindingRole};
 pub use package::{
     FormField, OperatorForm, RevisionPackage, Sha256Digest, TemplatePackageManifest,
 };

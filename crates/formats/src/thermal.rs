@@ -19,7 +19,7 @@ use crate::{
     scene::dot_scale,
 };
 
-pub(crate) use export::compile;
+pub(crate) use export::{compile, zpl_cell_width};
 pub use media::{ZplFinishing, ZplMedia, ZplMediaMode, ZplSensor};
 pub use profile::{
     LineResident, Provisioning, ResidentDialect, ResidentFont, ResidentInventory, ThermalOutput,
@@ -31,6 +31,47 @@ pub(crate) fn import(
     bytes: &[u8],
     options: &ImportOptions,
 ) -> Result<Imported, FormatError> {
+    Ok(read_thermal(format, bytes, options, None, false)?.imported)
+}
+
+/// `imported.template.stock` is the effective stock. Absent declarations
+/// remain distinguishable from explicit dimensions equal to the legacy defaults.
+pub struct ZplImport {
+    pub imported: Imported,
+    pub declared_width: Option<ir::Length>,
+    pub declared_height: Option<ir::Length>,
+    /// A supplied dimension differs from a declared one at source-dot precision.
+    pub stock_conflict: bool,
+}
+
+/// Seed omitted stock dimensions before sizing dynamic barcode objects. Source
+/// dimensions take precedence, but conflicting declarations are never hidden.
+/// Bare `^PW` / `^LL` are not declarations: missing stock remains unknown
+/// unless the caller supplied it. Check the declared fields, not legacy defaults.
+/// Unlike the legacy `import` API, command count, token count and expanded
+/// binding limits return `FormatError::InputTooLarge`. Graphics limits return
+/// `FormatError::Invalid(ir::Invalid::RasterBudget)`. Malformed input stays a
+/// parse error. No error message inspection is required.
+pub fn import_zpl_with_stock(
+    bytes: &[u8],
+    options: &ImportOptions,
+    supplied: Option<(ir::Length, ir::Length)>,
+) -> Result<ZplImport, FormatError> {
+    if bytes.len() > crate::MAX_INPUT_BYTES || options.tokens.len() > 256 {
+        return Err(FormatError::InputTooLarge);
+    }
+    let result = read_thermal(InputFormat::Zpl, bytes, options, supplied, true)?;
+    result.imported.template.validate()?;
+    Ok(result)
+}
+
+fn read_thermal(
+    format: InputFormat,
+    bytes: &[u8],
+    options: &ImportOptions,
+    supplied: Option<(ir::Length, ir::Length)>,
+    review: bool,
+) -> Result<ZplImport, FormatError> {
     if options.tokens.len() > 256
         || options
             .tokens
@@ -43,29 +84,43 @@ pub(crate) fn import(
             "up to 256 non-empty tokens and variable names are supported",
         ));
     }
+    let (width, height) = match supplied {
+        Some((w, h)) if w.dots(options.dpi) > 0 && h.dots(options.dpi) > 0 => (w.mm(), h.mm()),
+        Some(_) => return Err(ir::Invalid::Stock.into()),
+        None => (101.6, 152.4),
+    };
     let mut reader = DeviceReader {
-        builder: Builder::new(format, "Imported thermal label", 101.6, 152.4)?,
+        builder: Builder::new(format, "Imported thermal label", width, height)?,
         dpi: options.dpi,
         tokens: &options.tokens,
+        token_budget: review.then_some(32 * 1024 * 1024),
         used: BTreeSet::new(),
         has_width: false,
         has_height: false,
     };
     match format {
-        InputFormat::Zpl | InputFormat::Prn => zpl::read(&mut reader, bytes)?,
+        InputFormat::Zpl | InputFormat::Prn => zpl::read(&mut reader, bytes, review)?,
         InputFormat::Epl | InputFormat::Tspl | InputFormat::Cpcl => {
             lines::read(&mut reader, bytes)?
         }
         _ => return Err(reader.builder.error("input", "not a thermal format")),
     }
-    if !reader.has_width {
+    let stock = reader.builder.template.stock;
+    let declared_width = reader.has_width.then_some(stock.width);
+    let declared_height = reader.has_height.then_some(stock.height);
+    let stock_conflict = supplied.is_some_and(|(w, h)| {
+        let dots = |v: ir::Length| v.dots(options.dpi);
+        declared_width.is_some_and(|declared| dots(declared) != dots(w))
+            || declared_height.is_some_and(|declared| dots(declared) != dots(h))
+    });
+    if supplied.is_none() && !reader.has_width {
         reader.builder.warn(
             "default_stock",
             "stock",
             "No explicit width; assumed 4 inches.",
         );
     }
-    if !reader.has_height {
+    if supplied.is_none() && !reader.has_height {
         reader.builder.warn(
             "default_stock",
             "stock",
@@ -81,13 +136,21 @@ pub(crate) fn import(
             );
         }
     }
-    Ok(reader.builder.finish())
+    Ok(ZplImport {
+        imported: reader.builder.finish(),
+        declared_width,
+        declared_height,
+        stock_conflict,
+    })
 }
 
 struct DeviceReader<'a> {
     builder: Builder,
     dpi: Dpi,
     tokens: &'a BTreeMap<String, String>,
+    // Short placeholders can expand into many copies of a long binding name.
+    // Review limits the expanded representation across the entire import.
+    token_budget: Option<usize>,
     used: BTreeSet<String>,
     has_width: bool,
     has_height: bool,
@@ -216,7 +279,7 @@ impl DeviceReader<'_> {
         top_left: bool,
         number: Option<&str>,
     ) -> Result<(), FormatError> {
-        let value = self.expression(data, number);
+        let value = self.expression(data, number)?;
         let style = TextStyle {
             size: mm(self.physical(size))?,
             align,
@@ -256,7 +319,7 @@ impl DeviceReader<'_> {
         number: Option<&str>,
         location: &str,
     ) -> Result<(), FormatError> {
-        let value = self.expression(data, number);
+        let value = self.expression(data, number)?;
         let matrix = matches!(style.symbology, Symbology::Qr | Symbology::DataMatrix);
         let hri = if style.caption {
             3.25 * dot_scale(self.dpi)
@@ -346,7 +409,7 @@ impl DeviceReader<'_> {
         Ok(())
     }
 
-    fn expression(&mut self, data: &str, number: Option<&str>) -> Expr {
+    fn expression(&mut self, data: &str, number: Option<&str>) -> Result<Expr, FormatError> {
         if let Some(number) = number {
             let name = format!("field_{number}");
             let variable = self
@@ -361,18 +424,30 @@ impl DeviceReader<'_> {
             if !data.is_empty() && variable.default.is_none() {
                 variable.default = Some(Value::Text(data.to_owned()));
             }
-            return Expr::Field(name);
+            return Ok(Expr::Field(name));
         }
         let mut parts = Vec::new();
-        let mut remaining = data;
-        while let Some((index, token, name)) = self
+        let mut start = 0;
+        // Cache each token's next match. Re-scanning the full suffix for absent
+        // or distant tokens at every substitution can be quadratic.
+        let mut matches: Vec<_> = self
             .tokens
             .iter()
-            .filter_map(|(token, name)| remaining.find(token).map(|index| (index, token, name)))
+            .filter_map(|(token, name)| data.find(token).map(|at| (at, token, name)))
+            .collect();
+        while let Some(&(index, token, name)) = matches
+            .iter()
             .min_by_key(|(index, token, _)| (*index, std::cmp::Reverse(token.len())))
         {
-            if index > 0 {
-                parts.push(Expr::Literal(remaining[..index].to_owned()));
+            if let Some(remaining) = &mut self.token_budget {
+                // Fixed allowance for one field and an optional literal, plus
+                // the copied name. Keep the same limit on native and WASM.
+                *remaining = remaining
+                    .checked_sub(256 + name.len())
+                    .ok_or(FormatError::InputTooLarge)?;
+            }
+            if index > start {
+                parts.push(Expr::Literal(data[start..index].to_owned()));
             }
             self.used.insert(token.clone());
             self.builder
@@ -384,20 +459,30 @@ impl DeviceReader<'_> {
                     default: None,
                 });
             parts.push(Expr::Field(name.clone()));
-            remaining = &remaining[index + token.len()..];
+            start = index + token.len();
+            matches.retain_mut(|(at, token, _)| {
+                if *at >= start {
+                    return true;
+                }
+                let Some(next) = data[start..].find(token.as_str()) else {
+                    return false;
+                };
+                *at = start + next;
+                true
+            });
         }
         if parts.is_empty() {
-            return Expr::Literal(remaining.to_owned());
+            return Ok(Expr::Literal(data.to_owned()));
         }
-        if !remaining.is_empty() {
-            parts.push(Expr::Literal(remaining.to_owned()));
+        if start < data.len() {
+            parts.push(Expr::Literal(data[start..].to_owned()));
         }
         if parts.len() == 1
             && let Some(expr) = parts.pop()
         {
-            return expr;
+            return Ok(expr);
         }
-        Expr::Concat(parts)
+        Ok(Expr::Concat(parts))
     }
 }
 

@@ -1,0 +1,23 @@
+[package]
+name = "label-review"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["engine"]
+engine = ["dep:formats", "dep:expr"]
+
+[dependencies]
+base64 = "0.22"
+expr = { workspace = true, optional = true }
+formats = { workspace = true, optional = true }
+ir.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+uuid = { version = "1", features = ["serde"] }
+
+[lints]
+workspace = true

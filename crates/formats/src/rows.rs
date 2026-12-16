@@ -1,8 +1,9 @@
-use expr::Bindings;
-use ir::{Bounds, Element, Length, RowsLayout, Template, Value};
+use expr::{BindingTrace, Bindings};
+use ir::{BindingRole, Bounds, Element, Length, RowsLayout, Template, Value};
 
 use crate::{
     Diagnostic, FormatError,
+    evidence::{CellOutput, Trace},
     typography::{self, Curve, MAX_OUTLINE_OPS, Outline},
 };
 
@@ -16,6 +17,7 @@ pub(crate) fn layout(
     bindings: &Bindings<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     charge: impl Fn(usize) -> Result<(), FormatError>,
+    mut trace: Option<&mut Trace<'_>>,
 ) -> Result<Outline, FormatError> {
     let id = &element.id;
     let table = bindings
@@ -54,15 +56,31 @@ pub(crate) fn layout(
                 ));
             }
         };
+        let review = trace.is_some();
         let describe_row = || {
+            if review {
+                return format!("source row {row_number}");
+            }
             let short_key: String = key.chars().take(64).collect();
             format!("source row {row_number} ({short_key:?})")
         };
         let row = bindings.in_row(row);
+        let scope = Some((layout.table.as_str(), row_number));
         if let Some(condition) = &layout.show_when {
-            let visible = row.evaluate_boolean(condition).map_err(|source| {
-                FormatError::render(id, format!("{} visibility: {source}", describe_row()))
-            })?;
+            let mut reads = trace.as_ref().map(|_| BindingTrace::new(scope));
+            let visible = row
+                .evaluate_boolean_with_trace(condition, reads.as_mut())
+                .map_err(|source| {
+                    FormatError::contextual_binding(id, source, review, || {
+                        format!("{} visibility", describe_row())
+                    })
+                })?;
+            if let (Some(trace), Some(reads)) = (&mut trace, reads) {
+                trace.row_condition(id, row_number, visible.then_some(kept + 1), reads)?;
+                if !visible {
+                    trace.filtered(id, layout, row_number, bindings)?;
+                }
+            }
             if !visible {
                 hidden += 1;
                 if first_hidden.is_none() {
@@ -83,15 +101,19 @@ pub(crate) fn layout(
             ));
         }
         for column in &layout.columns {
-            let text = row.evaluate(&column.value).map_err(|source| {
-                FormatError::render(id, format!("{}: {source}", describe_row()))
-            })?;
+            let mut reads = trace.as_ref().map(|_| BindingTrace::new(scope));
+            let text = row
+                .evaluate_with_trace(&column.value, BindingRole::Value, reads.as_mut())
+                .map_err(|source| {
+                    FormatError::contextual_binding(id, source, review, describe_row)
+                })?;
             let bounds = Bounds {
                 x: Length::ZERO,
                 y: Length::ZERO,
                 width: column.width,
                 height: layout.row_height,
             };
+            let first_diagnostic = diagnostics.len();
             let mut cell = typography::layout(
                 &text,
                 id,
@@ -112,6 +134,21 @@ pub(crate) fn layout(
                 for curve in glyph {
                     curve.translate(column.x.mm(), y);
                 }
+            }
+            if let (Some(trace), Some(reads)) = (&mut trace, reads) {
+                trace.cell(
+                    element,
+                    reads,
+                    CellOutput {
+                        original: row_number,
+                        shown: kept,
+                        text: &text,
+                        placed: template.placed_bounds(element.bounds)?,
+                        first_glyph: outline.len(),
+                        glyphs: &cell,
+                        diagnostics: first_diagnostic..diagnostics.len(),
+                    },
+                )?;
             }
             outline.extend(cell);
         }

@@ -34,6 +34,198 @@
         "responses": {"204": {"description": "Process responding; no dependency probe."}}
       }
     },
+    "/v1/tenants/{tenant}/label-inspections": {
+      "post": {
+        "operationId": "inspectLabel",
+        "summary": "Inspect a label's inputs, layers, bindings and conversion blockers",
+        "description": "No record, upload, printer or idempotency key required. Inline: delegated Labels.Analyze and tenant analyze membership. Stored version instead: delegated Releases.Review and the controlled label's reviewer grant. Local fixtures use a human bearer and the same grants. A blocked inspection can still describe recoverable structure. References and inactive fragments do not establish output coverage.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/InspectRequest"},
+            "example": {"source": {"kind": "template", "template": {
+              "schema_version": 1, "name": "Badge", "stock": {"width": 80, "height": 35},
+              "variables": {"guest": {"kind": "text"}},
+              "elements": [{"id": "name", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+                "content": {"kind": "field", "value": {"kind": "field", "value": "guest"}, "style": {"size": 6}}}]
+            }}}
+          }}
+        },
+        "responses": {
+          "200": {
+            "description": "A private inspection report, including any import losses and blockers. No saved state or print authority.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/InspectResponse"},
+              "examples": {"badge": {
+                "summary": "The inline badge has one field but no default value.",
+                "value": {
+                  "status": "ready",
+                  "identity": {
+                    "contract_version": "vellum.review.v1", "engine_version": "1.0.0", "source_kind": "template", "strict": true,
+                    "input_sha256": "08f9f42bd97902ea615110c884cbeed3d6e3286d88270ec9e2818be95c60f5a7",
+                    "template_sha256": "4adaed5e03ba23f7acb418de77800c9fc5989c16f5a2ce9d8ec48ea443225f2e",
+                    "stock": {"effective_mm": {"width": 80, "height": 35}}
+                  },
+                  "stock_mm": {"width": 80, "height": 35},
+                  "variables": {"guest": {"kind": "text", "has_default": false}},
+                  "layers": [{
+                    "element_id": "name", "kind": "field", "bounds_mm": {"x": 4, "y": 4, "width": 72, "height": 12},
+                    "rotation": "none", "conditional": false, "positioned": false,
+                    "bindings": [{"binding": {"field": "guest"}, "role": "value", "channel": "text", "is_row_field": false}]
+                  }],
+                  "fragments": [], "diagnostics": []
+                }
+              }}
+            }}
+          },
+          "400": {"$ref": "#/components/responses/ReviewBadInput"},
+          "401": {"$ref": "#/components/responses/ReviewUnauthorized"},
+          "403": {"$ref": "#/components/responses/ReviewForbidden"},
+          "404": {"$ref": "#/components/responses/ReviewNotFound"},
+          "409": {"$ref": "#/components/responses/ReviewConflict"},
+          "413": {"$ref": "#/components/responses/ReviewTooLarge"},
+          "415": {"$ref": "#/components/responses/ReviewMediaType"},
+          "422": {"$ref": "#/components/responses/ReviewInvalid"},
+          "429": {"$ref": "#/components/responses/ReviewBusy"},
+          "503": {"$ref": "#/components/responses/ReviewUnavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/label-previews": {
+      "post": {
+        "operationId": "previewLabel",
+        "summary": "Render one design PNG and fingerprint the requested target",
+        "description": "One request, without preflight, upload or publication. Inline: delegated Labels.Analyze and tenant analyze membership. Stored version instead: delegated Releases.Review and the controlled label's reviewer grant. Local fixtures use a human bearer and the same grants. A PNG is a design rendering, not a printer emulation. ZPL is compiled separately at the same target DPI; only its receipt is returned. No dispatch or persisted snapshot. Replay identical input with bounded backoff only on transport failures, 429 or 503.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/PreviewRequest"},
+            "example": {
+              "source": {"kind": "template", "template": {
+                "schema_version": 1, "name": "Badge", "stock": {"width": 80, "height": 35},
+                "variables": {"guest": {"kind": "text"}},
+                "elements": [{"id": "name", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+                  "content": {"kind": "field", "value": {"kind": "field", "value": "guest"}, "style": {"size": 6}}}]
+              }},
+              "data": {"guest": {"type": "text", "value": "Zoë"}}
+            }
+          }}
+        },
+        "responses": {
+          "200": {
+            "description": "Rendered with evidence and receipts, or blocked with diagnostics and no partial image. The example renders a 639 × 280 px PNG at 203 dpi.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/PreviewResponse"},
+              "examples": {"unreadable": {
+                "summary": "An unsupported thermal stream produces diagnostics instead of a partial PNG.",
+                "description": "This is the thermal example under PreviewRequest. The inline badge request above renders successfully.",
+                "value": {
+                  "status": "blocked",
+                  "identity": {
+                    "contract_version": "vellum.review.v1", "engine_version": "1.0.0", "source_kind": "thermal", "strict": true,
+                    "input_sha256": "8c749775d0ec8efb333ad4c390c2f0cd06e560298983bbea783f032103057454",
+                    "thermal_sha256": "a03b221c6c6eae7122ca51695d456d5222e524889136394944b2f9763b483615",
+                    "stock": {"source_dpi": 203}
+                  },
+                  "target": {"format": "png", "dpi": 203},
+                  "diagnostics": [{"code": "unsupported_source", "severity": "error", "stage": "import", "pointer": "/source/bytes_base64", "location": {}}]
+                }
+              }}
+            }}
+          },
+          "400": {"$ref": "#/components/responses/ReviewBadInput"},
+          "401": {"$ref": "#/components/responses/ReviewUnauthorized"},
+          "403": {"$ref": "#/components/responses/ReviewForbidden"},
+          "404": {"$ref": "#/components/responses/ReviewNotFound"},
+          "409": {"$ref": "#/components/responses/ReviewConflict"},
+          "413": {"$ref": "#/components/responses/ReviewTooLarge"},
+          "415": {"$ref": "#/components/responses/ReviewMediaType"},
+          "422": {"$ref": "#/components/responses/ReviewInvalid"},
+          "429": {"$ref": "#/components/responses/ReviewBusy"},
+          "503": {"$ref": "#/components/responses/ReviewUnavailable"}
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/label-verifications": {
+      "post": {
+        "operationId": "verifyLabel",
+        "summary": "Check independent named cases against required label output",
+        "description": "Inline: delegated Labels.Analyze and tenant analyze membership. Stored version instead: delegated Releases.Review and the controlled label's reviewer grant. Local fixtures use a human bearer and the same grants. Always strict. A completed evaluation returns 200 even when a case has invalid data, a required layer is absent or evidence is inconclusive. Only pass establishes the tested requirements; no physical, publication or print authority. In this example the heading is not evidence for either seat. Enable the detail region and bind each row's seat to resolve both failures.",
+        "security": [{"Human": []}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/VerifyRequest"},
+            "example": {
+              "source": {"kind": "template", "template": {
+                "schema_version": 3, "name": "Tickets without detail", "stock": {"width": 80, "height": 55},
+                "variables": {"tickets": {"kind": "lookup_table"}},
+                "elements": [{"id": "heading", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+                  "content": {"kind": "text", "text": "Seat B7", "style": {"size": 6}}}]
+              }},
+              "suite": {
+                "schema": "vellum.verification.v1", "target": {"format": "zpl", "dpi": 203},
+                "requirements": [{"id": "seat-line", "check": "emitted", "binding": {"table": "tickets", "column": "seat"}, "channel": "text", "element_id": "details"}],
+                "cases": [{"id": "two-seats", "data": {"tickets": {"type": "lookup_table", "value": {
+                  "key": "id", "columns": {"id": "text", "seat": "text"},
+                  "rows": [
+                    {"id": {"type": "text", "value": "01"}, "seat": {"type": "text", "value": "B7"}},
+                    {"id": {"type": "text", "value": "02"}, "seat": {"type": "text", "value": "B8"}}
+                  ]
+                }}}}]
+              }
+            }
+          }}
+        },
+        "responses": {
+          "200": {
+            "description": "Ordered case results and aggregate verdict. No image or printer bytes. Replay one case through previewLabel to investigate.",
+            "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+            "content": {"application/json": {
+              "schema": {"$ref": "#/components/schemas/VerifyResponse"},
+              "examples": {"unreadable": {
+                "summary": "An uninterpretable layout cannot prove output or absence.",
+                "description": "This is the thermal example under VerifyRequest, not the missing seats above. A blocked case has no output receipt.",
+                "value": {
+                  "identity": {
+                    "contract_version": "vellum.review.v1", "engine_version": "1.0.0", "source_kind": "thermal", "strict": true,
+                    "input_sha256": "bdf35bff703ee4c3569d1f16d6e48b564bc951c082c522ad085c67b435a1032f",
+                    "thermal_sha256": "a03b221c6c6eae7122ca51695d456d5222e524889136394944b2f9763b483615",
+                    "stock": {"source_dpi": 203}
+                  },
+                  "target": {"format": "png", "dpi": 203}, "verdict": "inconclusive",
+                  "cases": [{
+                    "id": "unicode", "render_status": "blocked", "verdict": "inconclusive", "excluded": [], "evidence": [],
+                    "checks": [{"requirement_id": "badge-name", "verdict": "inconclusive", "code": "evidence_unavailable", "reason": "source_blocked",
+                      "location": {"field": "guest", "channel": "text", "element_id": "name"}}],
+                    "diagnostics": [{"code": "evidence_unavailable", "severity": "warning", "stage": "verification", "pointer": "/suite/requirements/0",
+                      "location": {"case_id": "unicode", "requirement_id": "badge-name", "field": "guest", "channel": "text", "element_id": "name"}}]
+                  }],
+                  "diagnostics": [{"code": "unsupported_source", "severity": "error", "stage": "import", "pointer": "/source/bytes_base64", "location": {}}]
+                }
+              }}
+            }}
+          },
+          "400": {"$ref": "#/components/responses/ReviewBadInput"},
+          "401": {"$ref": "#/components/responses/ReviewUnauthorized"},
+          "403": {"$ref": "#/components/responses/ReviewForbidden"},
+          "404": {"$ref": "#/components/responses/ReviewNotFound"},
+          "409": {"$ref": "#/components/responses/ReviewConflict"},
+          "413": {"$ref": "#/components/responses/ReviewTooLarge"},
+          "415": {"$ref": "#/components/responses/ReviewMediaType"},
+          "422": {"$ref": "#/components/responses/ReviewInvalid"},
+          "429": {"$ref": "#/components/responses/ReviewBusy"},
+          "503": {"$ref": "#/components/responses/ReviewUnavailable"}
+        }
+      }
+    },
     "/v1/tenants/{tenant}/revisions": {
       "post": {
         "operationId": "publishRevision",
@@ -441,7 +633,7 @@
       "post": {
         "operationId": "changeIdentity",
         "summary": "Change one work assignment, agent or certificate",
-        "description": "Requires Administration.Manage and identity_admin. Maximum 4096 bytes. Use Entra object IDs. Self-grants are forbidden. Assign operate before a site; removing operate also removes site grants. revoke_human removes work roles and site access, not privileged or release roles. Disabling an agent removes its pins. Enrollment requires an enabled agent, leaf DER SHA-256 and future expiry. A conflicting binding or missing prerequisite returns 409. Changes commit with audit history. No idempotency key.",
+        "description": "Requires Administration.Manage and identity_admin. Maximum 4096 bytes. Use Entra object IDs. Self-grants are forbidden. The analyze role grants tenant membership for inline label review; Entra callers also need delegated Labels.Analyze. Stored versions require separate release reviewer access. Assign operate before a site; removing operate also removes site grants. revoke_human removes work roles and site access, not privileged or release roles. Disabling an agent removes its pins. Enrollment requires an enabled agent, leaf DER SHA-256 and future expiry. A conflicting binding or missing prerequisite returns 409. Changes commit with audit history. No idempotency key.",
         "security": [{"Human": []}],
         "parameters": [{"$ref": "#/components/parameters/Tenant"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IdentityChange"}}}},
@@ -745,6 +937,57 @@
       }
     },
     "responses": {
+      "ReviewBadInput": {
+        "description": "Malformed tenant UUID, unreadable body or invalid JSON syntax. Review endpoints return only a sanitized JSON error, never parser text.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}
+      },
+      "ReviewUnauthorized": {
+        "description": "A valid human identity and the applicable delegated scope are required. No app-only or agent credentials.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}, "WWW-Authenticate": {"required": true, "schema": {"type": "string", "const": "Bearer"}}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unauthorized"}}}
+      },
+      "ReviewForbidden": {
+        "description": "Required tenant membership or controlled-label reviewer authorization not granted.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Forbidden"}}}
+      },
+      "ReviewNotFound": {
+        "description": "The named stored version is absent or unavailable for review.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NotFound"}}}
+      },
+      "ReviewConflict": {
+        "description": "Authorized stored version does not match the requested whole-package pin. Reconcile the version and digest before resubmitting.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Conflict"}}}
+      },
+      "ReviewTooLarge": {
+        "description": "The complete JSON body exceeds 2097152 bytes, including base64 and JSON escaping.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}
+      },
+      "ReviewMediaType": {
+        "description": "Use Content-Type: application/json.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}}}
+      },
+      "ReviewInvalid": {
+        "description": "Invalid request shape, suite reference, translation digest, package or deterministic capacity violation. No partial report. Change the request before retrying. Limits: 2 MiB compact typed request, 16 cases, 64 requirements, 256 input rows across all cases before exclusions or filtering, 16 million pixels per canvas and 32 million across actual raster passes (including preview, masks and fallback; shared output counts once), 2 MiB per artifact, 8 MiB encoded report. Parser and geometry limits still apply.",
+        "x-vellum-limits": {"request_bytes": 2097152, "cases": 16, "requirements": 64, "input_rows": 256, "canvas_pixels": 16000000, "raster_pixels": 32000000, "artifact_bytes": 2097152, "response_bytes": 8388608},
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InvalidRequest"}, "example": {"error": "invalid_request"}}}
+      },
+      "ReviewBusy": {
+        "description": "Concurrent review capacity reached (one per tenant, two per process). Respect Retry-After in seconds and use bounded backoff.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}, "Retry-After": {"required": true, "schema": {"type": "integer", "const": 1}}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReviewBusy"}, "example": {"error": "review_busy"}}}
+      },
+      "ReviewUnavailable": {
+        "description": "Transient dependency failure, stored snapshot unavailable or unverifiable, or the five-second execution deadline was reached. Retry identical input with bounded backoff.",
+        "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unavailable"}}}
+      },
       "DecisionTooLarge": {"description": "JSON body exceeds 32768 bytes.", "content": {"text/plain": {"schema": {"type": "string"}}}},
       "DecisionConflict": {
         "description": "A stage conflict, stale expected state or required signed approval evidence missing or unverifiable.",
@@ -771,6 +1014,787 @@
       "Unavailable": {"description": "Dependency or admission temporarily unavailable. Preserve replay identity.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Unavailable"}}}}
     },
     "schemas": {
+      "InspectRequest": {
+        "type": "object", "additionalProperties": false, "required": ["source"],
+        "properties": {
+          "source": {"$ref": "#/components/schemas/ReviewSource"},
+          "strict": {"$ref": "#/components/schemas/ReviewStrict"}
+        }
+      },
+      "PreviewRequest": {
+        "type": "object", "additionalProperties": false, "required": ["source"],
+        "properties": {
+          "source": {"$ref": "#/components/schemas/ReviewSource"},
+          "data": {"$ref": "#/components/schemas/ReviewRecord", "default": {}},
+          "target": {"$ref": "#/components/schemas/ReviewTarget", "default": {"format": "png", "dpi": 203}},
+          "strict": {"$ref": "#/components/schemas/ReviewStrict"}
+        },
+        "examples": [{"source": {"kind": "thermal", "format": "zpl", "source_dpi": 203, "bytes_base64": "Pz8/"}}]
+      },
+      "VerifyRequest": {
+        "type": "object", "additionalProperties": false, "required": ["source", "suite"],
+        "description": "HTTP envelope. For client-side validation of ordinary typed records use VerifyAuthoringRequest. In the second example the HTTP status is 200 and the aggregate verdict is fail: unicode and after-invalid pass, missing fails for lack of input, and invalid fails with invalid_input at /suite/cases/2/data because 42 is not text. No case is skipped.",
+        "properties": {
+          "source": {"$ref": "#/components/schemas/ReviewSource"},
+          "suite": {"$ref": "#/components/schemas/VerificationSuite"}
+        },
+        "examples": [{
+          "source": {"kind": "thermal", "format": "zpl", "source_dpi": 203, "bytes_base64": "Pz8/"},
+          "suite": {
+            "schema": "vellum.verification.v1", "target": {"format": "png", "dpi": 203},
+            "requirements": [{"id": "badge-name", "check": "emitted", "binding": {"field": "guest"}, "channel": "text", "element_id": "name"}],
+            "cases": [{"id": "unicode", "data": {"guest": {"type": "text", "value": "Zoë"}}}]
+          }
+        }, {
+          "source": {"kind": "template", "template": {
+            "schema_version": 1, "name": "Badge", "stock": {"width": 80, "height": 35},
+            "variables": {"guest": {"kind": "text"}},
+            "elements": [{"id": "name", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+              "content": {"kind": "field", "value": {"kind": "field", "value": "guest"}, "style": {"size": 6}}}]
+          }},
+          "suite": {
+            "schema": "vellum.verification.v1", "target": {"format": "png", "dpi": 203},
+            "requirements": [{"id": "badge-name", "check": "emitted", "binding": {"field": "guest"}, "channel": "text", "element_id": "name"}],
+            "cases": [
+              {"id": "unicode", "data": {"guest": {"type": "text", "value": "Zoë"}}},
+              {"id": "missing", "data": {}},
+              {"id": "invalid", "data": {"guest": {"type": "text", "value": 42}}},
+              {"id": "after-invalid", "data": {"guest": {"type": "text", "value": "Sam"}}}
+            ]
+          }
+        }]
+      },
+      "VerifyAuthoringRequest": {
+        "description": "Strict authoring profile for the same envelope. Use ReviewRecord for every case, as for preview. The service still checks the data against the design and evaluates the requirements.",
+        "allOf": [
+          {"$ref": "#/components/schemas/VerifyRequest"},
+          {"properties": {"suite": {"properties": {"cases": {"items": {"properties": {"data": {"$ref": "#/components/schemas/ReviewRecord"}}}}}}}}
+        ]
+      },
+      "ReviewStrict": {
+        "type": "boolean", "default": true,
+        "description": "False allows exploration of approximations, never unresolved migration blockers. Verification is always strict."
+      },
+      "ReviewTarget": {
+        "type": "object", "additionalProperties": false, "required": ["format", "dpi"],
+        "properties": {"format": {"type": "string", "enum": ["png", "zpl"]}, "dpi": {"type": "integer", "enum": [203, 300, 600]}},
+        "description": "Output resolution, independent of thermal source dots. Oriented design stock applies."
+      },
+      "ReviewName": {
+        "type": "string", "minLength": 1, "maxLength": 256,
+        "allOf": [{"pattern": "\\S"}, {"not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"}}]
+      },
+      "ReviewNames": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/components/schemas/ReviewName"}},
+      "ReviewRecord": {
+        "type": "object", "additionalProperties": {
+          "$ref": "#/components/schemas/Value",
+          "if": {"properties": {"type": {"const": "lookup_table"}}},
+          "then": {"properties": {"value": {"properties": {"rows": {"maxItems": 256}}}}}
+        },
+        "description": "Unique field names and typed values. No coercion; preserve leading zeros, false and zero. At most 256 original table rows combined over the request before filtering or exclusions."
+      },
+      "ReviewSource": {
+        "description": "Exactly one source, no lookup by path or URL. Inline kinds use Labels.Analyze and tenant analyze membership, while stored_version requires Releases.Review and a stored reviewer grant instead. The same grants apply to local human fixture bearers. No app-only or agent access.",
+        "oneOf": [
+          {"$ref": "#/components/schemas/TemplateSource"},
+          {"$ref": "#/components/schemas/PackageSource"},
+          {"$ref": "#/components/schemas/ThermalSource"},
+          {"$ref": "#/components/schemas/TranslationSource"},
+          {"$ref": "#/components/schemas/StoredVersion"}
+        ],
+        "discriminator": {"propertyName": "kind", "mapping": {
+          "template": "#/components/schemas/TemplateSource", "package": "#/components/schemas/PackageSource",
+          "thermal": "#/components/schemas/ThermalSource", "translation": "#/components/schemas/TranslationSource",
+          "stored_version": "#/components/schemas/StoredVersion"
+        }},
+        "x-vellum-access": {
+          "inline": {"scope": "Labels.Analyze", "tenantMembership": "analyze"},
+          "stored_version": {"scope": "Releases.Review", "labelGrant": "reviewer", "controlledTenant": true}
+        }
+      },
+      "TemplateSource": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "template"],
+        "properties": {"kind": {"const": "template"}, "template": {"$ref": "#/components/schemas/LabelTemplate"}}
+      },
+      "PackageSource": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "package"],
+        "properties": {"kind": {"const": "package"}, "package": {"$ref": "#/components/schemas/RevisionPackage"}}
+      },
+      "ThermalSource": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "format", "source_dpi", "bytes_base64"],
+        "description": "One complete layout. source_dpi interprets dots. stock_mm fills missing source dimensions only; supplied and declared dimensions must agree to the nearest source dot. Missing or conflicting stock blocks preview. Missing stock prevents a conclusive verification; conflicts and unused token mappings fail it. Tokens map exact, case-sensitive capture text to input names, not executable substitutions.",
+        "properties": {
+          "kind": {"const": "thermal"}, "format": {"const": "zpl"}, "source_dpi": {"$ref": "#/components/schemas/SourceDpi"},
+          "bytes_base64": {"$ref": "#/components/schemas/ReviewBase64", "maxLength": 2097152},
+          "tokens": {"type": "object", "maxProperties": 256, "propertyNames": {"minLength": 1}, "additionalProperties": {"$ref": "#/components/schemas/ReviewName"}, "default": {}},
+          "stock_mm": {"$ref": "#/components/schemas/StockMm"}
+        },
+        "examples": [{
+          "kind": "thermal", "format": "zpl", "source_dpi": 203,
+          "bytes_base64": "XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tndWVzdF1dXkZTXlha",
+          "tokens": {"[[guest]]": "guest"}
+        }]
+      },
+      "SourceDpi": {"type": "integer", "minimum": 1, "maximum": 4800},
+      "ReviewBase64": {
+        "type": "string", "contentEncoding": "base64", "minLength": 4,
+        "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$",
+        "not": {"pattern": "[^A-Za-z0-9+/=]"},
+        "description": "Standard padded base64 with zero pad bits, without whitespace or a data URI."
+      },
+      "StoredVersion": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "label_id", "revision_number", "package_sha256"],
+        "description": "A controlled tenant's in-review candidate, current publication or retained publication with history enabled. Use the SHA-256 of the entire compact verified package, not the inner template digest. Authorization and eligibility are checked against the exact pin on every call.",
+        "properties": {
+          "kind": {"const": "stored_version"},
+          "label_id": {"$ref": "#/components/schemas/Id", "not": {"const": "00000000-0000-0000-0000-000000000000"}},
+          "revision_number": {"$ref": "#/components/schemas/Positive"}, "package_sha256": {"$ref": "#/components/schemas/Digest"}
+        },
+        "examples": [{"kind": "stored_version", "label_id": "11cdd70b-32c5-4c69-806b-ecffb872175a", "revision_number": 3, "package_sha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}]
+      },
+      "TranslationSource": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "translation"],
+        "properties": {"kind": {"const": "translation"}, "translation": {"$ref": "#/components/schemas/TranslationV1"}},
+        "examples": [{
+          "kind": "translation",
+          "translation": {
+            "schema": "vellum.translation.v1", "translator": {"name": "example-envelope", "version": "1"},
+            "original_sha256": "d26d329aee9da24591d1db6b6c65546b1c8038a3fca49b549a877d0d6e586f9b",
+            "mapping_sha256": "446f8d8accbf6a4ec7fa53796bbef2b516ee443d9b41b968d1345e31fc8247db",
+            "document_sha256": "9c83ca87359f5ce4de259620aa9749101b0f4463052c38414e1a0fd85469f4b7",
+            "document": {
+              "kind": "thermal", "format": "zpl", "source_dpi": 203,
+              "bytes_base64": "XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tndWVzdF1dXkZTXlha",
+              "tokens": {"[[guest]]": "guest"}
+            },
+            "metadata": {"stream_sha256": "0a347eb38f96bb7c6197d59174df31f46fcb2a712567ca323f2367d901e76453"},
+            "fragments": [{"id": "stream", "state": "active", "span": {"start": 7, "end": 58}}]
+          }
+        }]
+      },
+      "TranslationV1": {
+        "type": "object", "additionalProperties": false,
+        "required": ["schema", "translator", "original_sha256", "mapping_sha256", "document_sha256", "document"],
+        "description": "Normalize wrappers locally. Retain known conditions and typed row expressions in a template, not a script. Unsupported active behavior prevents proof. Original and mapping digests are adapter-reported. The service recomputes document_sha256 over compact typed document JSON including defaults and sorted token keys.",
+        "properties": {
+          "schema": {"const": "vellum.translation.v1"}, "translator": {"$ref": "#/components/schemas/Translator"},
+          "original_sha256": {"$ref": "#/components/schemas/Digest"}, "mapping_sha256": {"$ref": "#/components/schemas/Digest"},
+          "document_sha256": {
+            "$ref": "#/components/schemas/Digest",
+            "description": "Lowercase SHA-256 of the canonical UTF-8 TranslationDocument, including kind. See TranslationDocument for the v1 algorithm, member order and exact hash vectors. Hashing the raw input or recursively sorting every object is incorrect. A mismatch returns 422."
+          },
+          "document": {"$ref": "#/components/schemas/TranslationDocument"},
+          "metadata": {"$ref": "#/components/schemas/TranslationMetadata", "default": {}},
+          "fragments": {"type": "array", "items": {"$ref": "#/components/schemas/SourceFragment"}, "default": []},
+          "diagnostics": {"$ref": "#/components/schemas/TranslationIssues", "default": []}
+        }
+      },
+      "Translator": {
+        "type": "object", "additionalProperties": false, "required": ["name", "version"],
+        "properties": {"name": {"$ref": "#/components/schemas/ReviewName"}, "version": {"$ref": "#/components/schemas/ReviewName"}}
+      },
+      "TranslationDocument": {
+        "description": "**vellum.translation.v1 document_sha256** — Normalize only the tagged document, not the surrounding source, translator, metadata or fragments. Hash the resulting compact JSON as UTF-8 without BOM, spaces between tokens or final newline. Encode the SHA-256 as 64 lowercase hex digits. In `x-vellum-digest-vectors`, hash the UTF-8 bytes of the decoded `canonical_utf8` string itself, without its surrounding JSON quotes.\n\n**Order.** Use the arrays in `x-vellum-member-order` recursively, keeping only members for the selected variant. The root is `kind,template` or `kind,format,source_dpi,bytes_base64,tokens,stock_mm`. Sort only map keys (tokens, variables, fonts, groups) and set elements (group members and locked_layers) in ascending unsigned UTF-8 byte order before escaping. Preserve other array order. Use field names and enum spellings exactly as shown, including lowercase tags and uppercase date masks. Do not lowercase user text or decode bytes_base64 for this hash.\n\n**Defaults.** Thermal documents always emit tokens; templates always emit variables (each defaults to `{}`). Omit absent stock_mm. Stock always includes orientation (portrait), margins (top,right,bottom,left all 0.0) and gap (0.0). If present, stock_profile includes feed (unspecified), irregular and preprinted (false), origin and offset (x,y both 0.0). Always emit text align (left) and bold (false), barcode human_readable (false) and span underline (false). Omit null native options, empty fonts/groups/locked_layers, and these element defaults: empty name, rotation none, ink black, reverse false. Keep required empty arrays such as elements.\n\n**Strings.** Preserve Unicode without normalization. Escape double quote and backslash, use `\\b`, `\\t`, `\\n`, `\\f`, `\\r` for those controls and lowercase `\\u00xx` for other U+0000–001F. Leave slash and non-ASCII text unescaped.\n\n**Numbers.** Write integers as base-10 integers without leading zeros. Convert each length in mm to binary64, multiply by 1000000, round to integer nanometres (ties away from zero), then divide by 1000000 in binary64. Zero length becomes 0.0. Lengths and decimal scalar defaults use the shortest round-trip binary64 digits, fixed notation for decimal exponents -5 through 15 inclusive (retain .0 on whole numbers), otherwise one leading digit and lowercase e with an explicit sign and unpadded exponent, e.g. 1e-6. Preserve decimal strings as strings. Reference encoding: compact serde_json 1.0.157, not JSON Canonicalization Scheme.",
+        "x-vellum-member-order": {
+          "TemplateSource": ["kind", "template"],
+          "ThermalSource": ["kind", "format", "source_dpi", "bytes_base64", "tokens", "stock_mm"],
+          "StockMm": ["width", "height"],
+          "LabelTemplate": ["schema_version", "name", "stock", "variables", "elements", "sheet", "fonts", "operator_form", "groups", "locked_layers", "stock_profile"],
+          "LabelStock": ["width", "height", "orientation", "margins", "gap"],
+          "LabelStock.margins": ["top", "right", "bottom", "left"],
+          "LabelStockProfile": ["feed", "irregular", "preprinted", "origin", "offset"],
+          "LabelPoint": ["x", "y"], "LabelBounds": ["x", "y", "width", "height"],
+          "LabelSheet": ["width", "height", "origin", "rows", "columns", "row_pitch", "column_pitch"],
+          "LabelVariable": ["kind", "default"], "ScalarValue": ["type", "value"],
+          "LabelFont": ["name", "data"], "LabelForm": ["title", "fields"], "LabelForm.fields[]": ["variable", "label"],
+          "LabelElement": ["id", "name", "bounds", "rotation", "ink", "reverse", "show_when", "position", "content"],
+          "LabelPosition": ["x", "y"],
+          "LabelContent": ["kind", "text", "value", "spans", "layout", "end", "stroke", "width", "height", "grayscale", "rgb", "path", "style"],
+          "LabelRows": ["table", "row_height", "grid_inset", "show_when", "columns"],
+          "LabelRows.columns[]": ["x", "width", "value", "style"],
+          "LabelTextStyle": ["size", "align", "bold"], "LabelTypography": ["size", "align", "direction", "overflow", "font", "fallback"],
+          "LabelSpan": ["text", "font", "underline"], "LabelBarcodeStyle": ["symbology", "module", "human_readable"],
+          "LabelShapeStyle": ["fill", "stroke"], "LabelPathOp": ["op", "control1", "control2", "to"],
+          "LabelExpression": ["kind", "value"],
+          "text_equals.value": ["field", "value"], "decimal_cases.value": ["field", "cases", "fallback"],
+          "decimal_cases.value.cases[]": ["op", "threshold", "value"], "row_field.value": ["column", "column_type"],
+          "format.value": ["input", "filters"], "gs1.value[]": ["ai", "input"],
+          "lookup.value": ["table", "key", "column", "column_type"], "arithmetic.value": ["op", "left", "right"],
+          "LabelFilter": ["kind", "width", "places", "min", "max", "mask", "years"]
+        },
+        "x-vellum-digest-vectors": {
+          "template": {
+            "input": {"kind": "template", "template": {"schema_version": 1, "name": "Zoë", "stock": {"width": 80, "height": 35.1250004}, "elements": []}},
+            "canonical_utf8": "{\"kind\":\"template\",\"template\":{\"schema_version\":1,\"name\":\"Zoë\",\"stock\":{\"width\":80.0,\"height\":35.125,\"orientation\":\"portrait\",\"margins\":{\"top\":0.0,\"right\":0.0,\"bottom\":0.0,\"left\":0.0},\"gap\":0.0},\"variables\":{},\"elements\":[]}}",
+            "document_sha256": "fcb9cc4104804292f8ebba3f2af5fa01c77a25237c5afa7fc1716a24fa3467ca"
+          },
+          "thermal": {
+            "input": {"kind": "thermal", "format": "zpl", "source_dpi": 203, "bytes_base64": "XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tndWVzdF1dXkZTXlha"},
+            "canonical_utf8": "{\"kind\":\"thermal\",\"format\":\"zpl\",\"source_dpi\":203,\"bytes_base64\":\"XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tndWVzdF1dXkZTXlha\",\"tokens\":{}}",
+            "document_sha256": "a980ec36f3ed00c06e33120407dbd10f134819473ff1cd024375955c61c1796e"
+          },
+          "mapped_thermal": {
+            "input": {
+              "kind": "thermal", "format": "zpl", "source_dpi": 203,
+              "bytes_base64": "XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tuYW1lXV1eRlNeRk8zMiw4NF5BME4sMzIsMjBeRkRbW2FyZWFdXV5GU15YWg==",
+              "tokens": {"[[name]]": "guest", "[[area]]": "zone"}, "stock_mm": {"height": 50.8, "width": 101.6}
+            },
+            "canonical_utf8": "{\"kind\":\"thermal\",\"format\":\"zpl\",\"source_dpi\":203,\"bytes_base64\":\"XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tuYW1lXV1eRlNeRk8zMiw4NF5BME4sMzIsMjBeRkRbW2FyZWFdXV5GU15YWg==\",\"tokens\":{\"[[area]]\":\"zone\",\"[[name]]\":\"guest\"},\"stock_mm\":{\"width\":101.6,\"height\":50.8}}",
+            "document_sha256": "841843d5327e4bba58b1faa8a7a6fc17a7d05ab2ceedb83385c829ffb6882630"
+          }
+        },
+        "oneOf": [{"$ref": "#/components/schemas/TemplateSource"}, {"$ref": "#/components/schemas/ThermalSource"}],
+        "discriminator": {"propertyName": "kind", "mapping": {"template": "#/components/schemas/TemplateSource", "thermal": "#/components/schemas/ThermalSource"}}
+      },
+      "TranslationMetadata": {
+        "type": "object", "additionalProperties": false, "description": "Adapter-reported context only; never drives rendering.",
+        "properties": {
+          "name": {"type": "string"}, "language": {"type": "string"},
+          "stream_sha256": {"$ref": "#/components/schemas/Digest"}, "stock": {"$ref": "#/components/schemas/StockProvenance"}
+        }
+      },
+      "StockProvenance": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "source_dpi": {"$ref": "#/components/schemas/SourceDpi"},
+          "declared_width_mm": {"$ref": "#/components/schemas/Millimetres"}, "declared_height_mm": {"$ref": "#/components/schemas/Millimetres"},
+          "supplied_mm": {"$ref": "#/components/schemas/StockMm"}, "effective_mm": {"$ref": "#/components/schemas/StockMm"}
+        }
+      },
+      "SourceSpan": {
+        "type": "object", "additionalProperties": false, "required": ["start", "end"],
+        "description": "Zero-based half-open byte range in the original source, with end greater than start.",
+        "properties": {"start": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}, "end": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615}}
+      },
+      "SourceFragment": {
+        "type": "object", "additionalProperties": false, "required": ["id", "span", "state"],
+        "description": "IDs are unique within the translation. Active element references must resolve. Inactive fragments can explain a missing output but cannot prove emission.",
+        "properties": {
+          "id": {"$ref": "#/components/schemas/ReviewName"}, "span": {"$ref": "#/components/schemas/SourceSpan"},
+          "state": {"enum": ["active", "inactive", "unsupported"]},
+          "bindings": {"type": "array", "items": {"$ref": "#/components/schemas/BindingUse"}, "default": []},
+          "element_ids": {"$ref": "#/components/schemas/ReviewNames", "default": []},
+          "diagnostics": {"$ref": "#/components/schemas/TranslationIssues", "default": []}
+        }
+      },
+      "TranslationIssues": {"type": "array", "items": {"enum": ["unsupported_construct", "missing_stock", "stock_conflict", "unused_token", "unresolved_binding", "approximation"]}},
+      "ReviewBinding": {
+        "oneOf": [
+          {"type": "object", "additionalProperties": false, "required": ["field"], "properties": {"field": {"$ref": "#/components/schemas/ReviewName"}}},
+          {"type": "object", "additionalProperties": false, "required": ["table", "column"], "properties": {"table": {"$ref": "#/components/schemas/ReviewName"}, "column": {"$ref": "#/components/schemas/ReviewName"}}}
+        ]
+      },
+      "ReviewRole": {"type": "string", "enum": ["value", "selector", "condition", "position"]},
+      "ReviewChannel": {"type": "string", "enum": ["text", "barcode", "caption"]},
+      "BindingUse": {
+        "type": "object", "additionalProperties": false, "required": ["binding", "role"],
+        "description": "Potential dependency only. A lookup selector is distinct from its returned cell. is_row_field marks direct reads from the current repeated row.",
+        "properties": {
+          "binding": {"$ref": "#/components/schemas/ReviewBinding"}, "role": {"$ref": "#/components/schemas/ReviewRole"},
+          "channel": {"$ref": "#/components/schemas/ReviewChannel"}, "column_type": {"$ref": "#/components/schemas/LabelValueType"},
+          "is_row_field": {"type": "boolean", "default": false}
+        }
+      },
+      "VerificationSuite": {
+        "type": "object", "additionalProperties": false, "required": ["schema", "target", "requirements", "cases"],
+        "description": "Keep the suite independent of the design. Unique case IDs and unique requirement IDs, every case covered. Only case_ids and expected keys refer to suite IDs; an unresolvable design selector is evaluated, not rejected as a bad suite reference.",
+        "properties": {
+          "schema": {"const": "vellum.verification.v1"}, "target": {"$ref": "#/components/schemas/ReviewTarget"},
+          "requirements": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/components/schemas/ReviewRequirement"}},
+          "cases": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/components/schemas/VerificationCase"}}
+        }
+      },
+      "ReviewRequirement": {
+        "type": "object", "additionalProperties": false, "required": ["id", "check", "binding"],
+        "description": "provided requires valid supplied input. emitted also requires nonblank output on the chosen channel with provenance and exact value. Defaults satisfy neither. Table positives check each original row; empty input fails and filtered rows cannot satisfy emitted. absent checks the selected scope once, not per row: any matching emission including a default fails regardless of value. A successful, instrumented render is required to prove absence.",
+        "properties": {
+          "id": {"$ref": "#/components/schemas/ReviewName"}, "check": {"enum": ["provided", "emitted", "absent"]},
+          "binding": {"$ref": "#/components/schemas/ReviewBinding"}, "channel": {"$ref": "#/components/schemas/ReviewChannel"},
+          "element_id": {"$ref": "#/components/schemas/ReviewName"},
+          "region_mm": {"$ref": "#/components/schemas/LabelBounds", "properties": {"x": {"minimum": 0}, "y": {"minimum": 0}}, "description": "From the oriented top left."},
+          "case_ids": {"$ref": "#/components/schemas/ReviewNames", "minItems": 1, "maxItems": 16, "description": "Omit for every case. Otherwise use known case IDs."}
+        },
+        "allOf": [
+          {"if": {"properties": {"check": {"const": "emitted"}}}, "then": {"required": ["channel"]}},
+          {"if": {"properties": {"check": {"const": "provided"}}}, "then": {"not": {"anyOf": [{"required": ["channel"]}, {"required": ["element_id"]}, {"required": ["region_mm"]}]}}}
+        ]
+      },
+      "VerificationCaseData": {
+        "description": "Author a ReviewRecord. Only this required verification member can also carry a malformed sample, including null or a non-object. If the value cannot decode as a record (including duplicate field names), that case has render_status failed, verdict fail and an invalid_input diagnostic. Other cases still run (HTTP 200). Invalid JSON syntax is a 400; a missing data member, invalid suite or exceeded row budget is a 422. Even malformed records count toward the combined 256-row limit. Preview accepts only ReviewRecord.",
+        "oneOf": [
+          {"$ref": "#/components/schemas/ReviewRecord"},
+          {
+            "title": "Malformed record", "type": "object", "not": {"$ref": "#/components/schemas/ReviewRecord"},
+            "additionalProperties": {"properties": {"value": {"properties": {"rows": {"maxItems": 256}}}}}
+          },
+          {"title": "Non-record sample", "type": ["null", "boolean", "number", "string", "array"]}
+        ]
+      },
+      "VerificationCase": {
+        "type": "object", "additionalProperties": false, "required": ["id", "data"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/ReviewName"},
+          "data": {"$ref": "#/components/schemas/VerificationCaseData"},
+          "expected": {
+            "type": "object", "default": {}, "propertyNames": {"$ref": "#/components/schemas/ReviewName"},
+            "additionalProperties": {"type": "array", "items": {"type": "string"}},
+            "description": "Keys must reference applicable emitted requirements. Use one exact whole-channel display string per original row of a valid table, one for a scalar. A count mismatch is a 422 before stored-version lookup. Missing or malformed tables do not establish a row count; they fail locally. Omit for direct reproduction."
+          },
+          "exclude_from_binding": {"$ref": "#/components/schemas/ReviewNames", "default": [], "description": "Explicit extra input projection only, after validation. Cannot discard declared fields or erase failed checks."}
+        }
+      },
+      "Millimetres": {"type": "number", "minimum": -100000, "maximum": 100000, "description": "Physical mm, rounded to a nanometre."},
+      "PositiveMm": {"$ref": "#/components/schemas/Millimetres", "exclusiveMinimum": 0},
+      "StockMm": {
+        "type": "object", "additionalProperties": false, "required": ["width", "height"],
+        "properties": {"width": {"$ref": "#/components/schemas/PositiveMm"}, "height": {"$ref": "#/components/schemas/PositiveMm"}}
+      },
+      "LabelPoint": {
+        "type": "object", "additionalProperties": false, "required": ["x", "y"],
+        "properties": {"x": {"$ref": "#/components/schemas/Millimetres"}, "y": {"$ref": "#/components/schemas/Millimetres"}}
+      },
+      "LabelBounds": {
+        "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+        "properties": {
+          "x": {"$ref": "#/components/schemas/Millimetres"}, "y": {"$ref": "#/components/schemas/Millimetres"},
+          "width": {"$ref": "#/components/schemas/PositiveMm"}, "height": {"$ref": "#/components/schemas/PositiveMm"}
+        }
+      },
+      "LabelStock": {
+        "type": "object", "additionalProperties": false, "required": ["width", "height"],
+        "properties": {
+          "width": {"$ref": "#/components/schemas/PositiveMm"}, "height": {"$ref": "#/components/schemas/PositiveMm"},
+          "orientation": {"enum": ["portrait", "landscape"], "default": "portrait"},
+          "gap": {"$ref": "#/components/schemas/Millimetres", "minimum": 0, "default": 0},
+          "margins": {
+            "type": "object", "additionalProperties": false, "required": ["top", "right", "bottom", "left"],
+            "properties": {
+              "top": {"$ref": "#/components/schemas/Millimetres", "minimum": 0}, "right": {"$ref": "#/components/schemas/Millimetres", "minimum": 0},
+              "bottom": {"$ref": "#/components/schemas/Millimetres", "minimum": 0}, "left": {"$ref": "#/components/schemas/Millimetres", "minimum": 0}
+            }
+          }
+        }
+      },
+      "LabelStockProfile": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "feed": {"enum": ["unspecified", "gap_roll", "continuous_roll", "black_mark_roll", "fanfold"], "default": "unspecified"},
+          "irregular": {"type": "boolean", "default": false}, "preprinted": {"type": "boolean", "default": false},
+          "origin": {"$ref": "#/components/schemas/LabelPoint", "properties": {"x": {"minimum": 0}, "y": {"minimum": 0}}},
+          "offset": {"$ref": "#/components/schemas/LabelPoint"}
+        }
+      },
+      "LabelSheet": {
+        "type": "object", "additionalProperties": false, "required": ["width", "height", "origin", "rows", "columns", "row_pitch", "column_pitch"],
+        "description": "Up to 4096 cells. The grid and all labels must fit on the sheet.",
+        "properties": {
+          "width": {"$ref": "#/components/schemas/PositiveMm"}, "height": {"$ref": "#/components/schemas/PositiveMm"},
+          "origin": {"$ref": "#/components/schemas/LabelPoint", "properties": {"x": {"minimum": 0}, "y": {"minimum": 0}}},
+          "rows": {"type": "integer", "minimum": 1, "maximum": 4096}, "columns": {"type": "integer", "minimum": 1, "maximum": 4096},
+          "row_pitch": {"$ref": "#/components/schemas/PositiveMm"}, "column_pitch": {"$ref": "#/components/schemas/PositiveMm"}
+        }
+      },
+      "LabelValueType": {"type": "string", "enum": ["text", "integer", "decimal", "boolean", "date", "lookup_table"]},
+      "LabelVariable": {
+        "type": "object", "additionalProperties": false, "required": ["kind"],
+        "properties": {
+          "kind": {"$ref": "#/components/schemas/LabelValueType"},
+          "default": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/ScalarValue"}], "description": "If present, the scalar type must match kind. Tables cannot have defaults."}
+        },
+        "allOf": [
+          {"if": {"properties": {"kind": {"const": "lookup_table"}}}, "then": {"properties": {"default": {"type": "null"}}}},
+          {"if": {"properties": {"kind": {"const": "text"}}}, "then": {"properties": {"default": {"properties": {"type": {"const": "text"}}}}}},
+          {"if": {"properties": {"kind": {"const": "integer"}}}, "then": {"properties": {"default": {"properties": {"type": {"const": "integer"}}}}}},
+          {"if": {"properties": {"kind": {"const": "decimal"}}}, "then": {"properties": {"default": {"properties": {"type": {"const": "decimal"}}}}}},
+          {"if": {"properties": {"kind": {"const": "boolean"}}}, "then": {"properties": {"default": {"properties": {"type": {"const": "boolean"}}}}}},
+          {"if": {"properties": {"kind": {"const": "date"}}}, "then": {"properties": {"default": {"properties": {"type": {"const": "date"}}}}}}
+        ]
+      },
+      "LabelForm": {
+        "type": "object", "additionalProperties": false, "required": ["title", "fields"],
+        "description": "Ordered presentation only. Each variable must be declared and occur once. Names, labels and title are limited to 256 UTF-8 bytes.",
+        "properties": {
+          "title": {"$ref": "#/components/schemas/ReviewName"},
+          "fields": {"type": "array", "minItems": 1, "maxItems": 128, "items": {
+            "type": "object", "additionalProperties": false, "required": ["variable", "label"],
+            "properties": {"variable": {"$ref": "#/components/schemas/ReviewName"}, "label": {"$ref": "#/components/schemas/ReviewName"}}
+          }}
+        }
+      },
+      "LabelTemplate": {
+        "type": "object", "additionalProperties": false, "required": ["schema_version", "name", "stock", "elements"],
+        "description": "Native Vellum IR. Paint elements in order. The engine also checks unique IDs, variable references, expression types, font integrity, geometry and stock-relative limits. Only native optional IR members explicitly allowing null may be null; omit unused review options. Schema 2 adds embedded fonts and shaped text, 3 adds repeat_rows, 4 adds rich_text. Table variables alone do not require version 3.",
+        "properties": {
+          "schema_version": {"type": "integer", "enum": [1, 2, 3, 4]}, "name": {"type": "string"},
+          "stock": {"$ref": "#/components/schemas/LabelStock"},
+          "variables": {"type": "object", "propertyNames": {"$ref": "#/components/schemas/ReviewName"}, "additionalProperties": {"$ref": "#/components/schemas/LabelVariable"}, "default": {}},
+          "elements": {"type": "array", "items": {"$ref": "#/components/schemas/LabelElement"}},
+          "sheet": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelSheet"}]},
+          "fonts": {"type": "object", "propertyNames": {"$ref": "#/components/schemas/Digest"}, "additionalProperties": {"$ref": "#/components/schemas/LabelFont"}},
+          "operator_form": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelForm"}]},
+          "groups": {"type": "object", "propertyNames": {"pattern": "\\S"}, "additionalProperties": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}}},
+          "locked_layers": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}},
+          "stock_profile": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelStockProfile"}]}
+        },
+        "allOf": [
+          {"if": {"properties": {"schema_version": {"const": 1}}}, "then": {"properties": {
+            "fonts": {"maxProperties": 0}, "elements": {"items": {"properties": {"content": {"properties": {"kind": {"not": {"const": "shaped_text"}}}}}}}
+          }}},
+          {"if": {"properties": {"schema_version": {"maximum": 2}}}, "then": {"properties": {
+            "elements": {"items": {"properties": {"content": {"properties": {"kind": {"not": {"const": "repeat_rows"}}}}}}}
+          }}},
+          {"if": {"properties": {"schema_version": {"maximum": 3}}}, "then": {"properties": {
+            "elements": {"items": {"properties": {"content": {"properties": {"kind": {"not": {"const": "rich_text"}}}}}}}
+          }}}
+        ]
+      },
+      "LabelFont": {
+        "type": "object", "additionalProperties": false, "required": ["name", "data"],
+        "properties": {"name": {"$ref": "#/components/schemas/ReviewName", "maxLength": 255}, "data": {"$ref": "#/components/schemas/ReviewBase64"}},
+        "description": "Embedded font bytes. The map key must equal the decoded SHA-256. The 2 MiB whole-request limit applies including base64."
+      },
+      "LabelRotation": {"enum": ["none", "degree90", "degree180", "degree270"]},
+      "LabelElement": {
+        "type": "object", "additionalProperties": false, "required": ["id", "bounds", "content"],
+        "properties": {
+          "id": {"type": "string", "pattern": "\\S"}, "name": {"type": "string"}, "bounds": {"$ref": "#/components/schemas/LabelBounds"},
+          "rotation": {"$ref": "#/components/schemas/LabelRotation", "default": "none"}, "ink": {"enum": ["black", "white"], "default": "black"},
+          "reverse": {"type": "boolean", "default": false},
+          "show_when": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelExpression", "properties": {"kind": {"enum": ["field", "present", "text_equals", "lookup", "decimal_cases"]}}}]},
+          "position": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelPosition"}]},
+          "content": {"$ref": "#/components/schemas/LabelContent"}
+        },
+        "if": {"properties": {"content": {"properties": {"kind": {"const": "repeat_rows"}}}}},
+        "then": {"properties": {"show_when": {"type": "null"}, "position": {"type": "null"}}}
+      },
+      "LabelPosition": {
+        "type": "object", "additionalProperties": false,
+        "description": "Select absolute millimetre coordinates with decimal_cases; omit at most one axis.",
+        "properties": {"x": {"$ref": "#/components/schemas/LabelAxis"}, "y": {"$ref": "#/components/schemas/LabelAxis"}},
+        "anyOf": [{"required": ["x"], "properties": {"x": {"type": "object"}}}, {"required": ["y"], "properties": {"y": {"type": "object"}}}]
+      },
+      "LabelAxis": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelExpression", "properties": {"kind": {"const": "decimal_cases"}}}]},
+      "LabelAlign": {"enum": ["left", "center", "right"]},
+      "LabelTextStyle": {
+        "type": "object", "additionalProperties": false, "required": ["size"],
+        "properties": {"size": {"$ref": "#/components/schemas/PositiveMm"}, "align": {"$ref": "#/components/schemas/LabelAlign", "default": "left"}, "bold": {"type": "boolean", "default": false}}
+      },
+      "LabelTypography": {
+        "type": "object", "additionalProperties": false, "required": ["size", "align", "direction", "overflow", "font", "fallback"],
+        "properties": {
+          "size": {"$ref": "#/components/schemas/PositiveMm"}, "align": {"$ref": "#/components/schemas/LabelAlign"},
+          "direction": {"enum": ["auto", "ltr", "rtl"]}, "overflow": {"enum": ["error", "shrink"]}, "font": {"$ref": "#/components/schemas/Digest"},
+          "fallback": {"type": "array", "uniqueItems": true, "maxItems": 7, "items": {"$ref": "#/components/schemas/Digest"}}
+        }
+      },
+      "LabelSpan": {
+        "type": "object", "additionalProperties": false, "required": ["text"],
+        "properties": {
+          "text": {"type": "string", "minLength": 1, "maxLength": 16384, "not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"}},
+          "font": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Digest"}]}, "underline": {"type": "boolean", "default": false}
+        }
+      },
+      "LabelRows": {
+        "type": "object", "additionalProperties": false, "required": ["table", "row_height", "columns"],
+        "description": "A declared table in source order. At most 256 visible rows must fit. Columns must fit without overlap in left-to-right order. Row conditions belong here rather than on the layer.",
+        "properties": {
+          "table": {"$ref": "#/components/schemas/ReviewName"}, "row_height": {"$ref": "#/components/schemas/PositiveMm"},
+          "grid_inset": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/PositiveMm"}]},
+          "show_when": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/LabelExpression"}]},
+          "columns": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+            "type": "object", "additionalProperties": false, "required": ["x", "width", "value", "style"],
+            "properties": {
+              "x": {"$ref": "#/components/schemas/Millimetres", "minimum": 0}, "width": {"$ref": "#/components/schemas/PositiveMm"},
+              "value": {"$ref": "#/components/schemas/LabelExpression"}, "style": {"$ref": "#/components/schemas/LabelTypography"}
+            }
+          }}
+        }
+      },
+      "LabelSymbology": {
+        "oneOf": [
+          {"enum": ["code128", "gs1128", "code39", "itf14", "ean13", "ean8", "upca", "qr", "gs1_digital_link_qr", "data_matrix", "gs1_data_matrix", "pdf417", "gs1_data_bar_omnidirectional", "gs1_data_bar_limited", "gs1_data_bar_expanded", "gs1_data_bar_omni_composite_a", "usps_intelligent_mail"]},
+          {"type": "object", "additionalProperties": false, "required": ["data_matrix_square"], "properties": {"data_matrix_square": {"$ref": "#/components/schemas/LabelSquareGrid"}}},
+          {"type": "object", "additionalProperties": false, "required": ["gs1_data_matrix_square"], "properties": {"gs1_data_matrix_square": {"$ref": "#/components/schemas/LabelSquareGrid"}}}
+        ]
+      },
+      "LabelSquareGrid": {"type": "integer", "enum": [10, 12, 14, 16, 18, 20, 22, 24, 26, 32, 36, 40, 44, 48, 52, 64, 72, 80, 88, 96, 104, 120, 132, 144]},
+      "LabelBarcodeStyle": {
+        "type": "object", "additionalProperties": false, "required": ["symbology", "module"],
+        "properties": {"symbology": {"$ref": "#/components/schemas/LabelSymbology"}, "module": {"$ref": "#/components/schemas/PositiveMm"}, "human_readable": {"type": "boolean", "default": false}}
+      },
+      "LabelShapeStyle": {
+        "type": "object", "additionalProperties": false, "required": ["fill", "stroke"],
+        "properties": {"fill": {"type": "boolean"}, "stroke": {"$ref": "#/components/schemas/Millimetres", "minimum": 0}},
+        "if": {"properties": {"fill": {"const": false}}}, "then": {"properties": {"stroke": {"exclusiveMinimum": 0}}}
+      },
+      "LabelPathOp": {
+        "oneOf": [
+          {"type": "object", "additionalProperties": false, "required": ["op", "to"], "properties": {"op": {"enum": ["move", "line"]}, "to": {"$ref": "#/components/schemas/LabelPoint"}}},
+          {"type": "object", "additionalProperties": false, "required": ["op", "control1", "control2", "to"], "properties": {
+            "op": {"const": "cubic"}, "control1": {"$ref": "#/components/schemas/LabelPoint"}, "control2": {"$ref": "#/components/schemas/LabelPoint"}, "to": {"$ref": "#/components/schemas/LabelPoint"}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["op"], "properties": {"op": {"const": "close"}}}
+        ]
+      },
+      "LabelContent": {
+        "description": "Closed native content variants. Retained artwork is bounded to 16 million pixels in total. RGB8 bytes are base64; grayscale is an array of octets.",
+        "oneOf": [
+          {"type": "object", "additionalProperties": false, "required": ["kind", "text", "style"], "properties": {"kind": {"const": "text"}, "text": {"type": "string"}, "style": {"$ref": "#/components/schemas/LabelTextStyle"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "value", "style"], "properties": {"kind": {"const": "field"}, "value": {"$ref": "#/components/schemas/LabelExpression"}, "style": {"$ref": "#/components/schemas/LabelTextStyle"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "value", "style"], "properties": {"kind": {"const": "shaped_text"}, "value": {"$ref": "#/components/schemas/LabelExpression"}, "style": {"$ref": "#/components/schemas/LabelTypography"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "spans", "style"], "properties": {
+            "kind": {"const": "rich_text"}, "spans": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/components/schemas/LabelSpan"}}, "style": {"$ref": "#/components/schemas/LabelTypography"}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "layout"], "properties": {"kind": {"const": "repeat_rows"}, "layout": {"$ref": "#/components/schemas/LabelRows"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "value", "style"], "properties": {"kind": {"const": "barcode"}, "value": {"$ref": "#/components/schemas/LabelExpression"}, "style": {"$ref": "#/components/schemas/LabelBarcodeStyle"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "style"], "properties": {"kind": {"enum": ["rectangle", "ellipse"]}, "style": {"$ref": "#/components/schemas/LabelShapeStyle"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "end", "stroke"], "properties": {
+            "kind": {"const": "line"}, "stroke": {"$ref": "#/components/schemas/PositiveMm"},
+            "end": {"$ref": "#/components/schemas/LabelPoint", "not": {"const": {"x": 0, "y": 0}}, "description": "Must differ from the local origin after rounding to nanometres. Horizontal and vertical lines are valid."}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "width", "height", "grayscale"], "properties": {
+            "kind": {"const": "raster"}, "width": {"type": "integer", "minimum": 1, "maximum": 16000000}, "height": {"type": "integer", "minimum": 1, "maximum": 16000000},
+            "grayscale": {"type": "array", "minItems": 1, "maxItems": 16000000, "items": {"type": "integer", "minimum": 0, "maximum": 255}}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "width", "height", "rgb"], "properties": {
+            "kind": {"const": "rgb_raster"}, "width": {"type": "integer", "minimum": 1, "maximum": 8192}, "height": {"type": "integer", "minimum": 1, "maximum": 8192}, "rgb": {"$ref": "#/components/schemas/ReviewBase64"}
+          }},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "path", "style"], "properties": {
+            "kind": {"const": "vector"}, "path": {"type": "array", "minItems": 2, "prefixItems": [{"properties": {"op": {"const": "move"}}, "$ref": "#/components/schemas/LabelPathOp"}], "items": {"$ref": "#/components/schemas/LabelPathOp"}},
+            "style": {"$ref": "#/components/schemas/LabelShapeStyle"}
+          }}
+        ]
+      },
+      "LabelInteger": {"type": "integer", "format": "int64", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+      "LabelExpression": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "value"],
+        "description": "A row_field reads the current repeated row. A lookup selects a row by its text key. Blank binding names invalidate the source (422); a valid column name not found in the supplied table is a binding failure in a completed preview or verification (200).",
+        "properties": {"kind": {"type": "string"}, "value": {}},
+        "oneOf": [
+          {"properties": {"kind": {"const": "literal"}, "value": {"type": "string"}}},
+          {"properties": {"kind": {"enum": ["field", "present"]}, "value": {"$ref": "#/components/schemas/ReviewName"}}},
+          {"properties": {"kind": {"const": "integer"}, "value": {"$ref": "#/components/schemas/LabelInteger"}}},
+          {"properties": {"kind": {"const": "text_equals"}, "value": {
+            "type": "object", "additionalProperties": false, "required": ["field", "value"], "properties": {"field": {"$ref": "#/components/schemas/ReviewName"}, "value": {"enum": ["0", "1"]}}
+          }}},
+          {"properties": {"kind": {"const": "decimal_cases"}, "value": {
+            "type": "object", "additionalProperties": false, "required": ["field", "cases", "fallback"],
+            "properties": {
+              "field": {"$ref": "#/components/schemas/ReviewName"}, "fallback": {"type": "string", "maxLength": 16384},
+              "cases": {"type": "array", "minItems": 1, "maxItems": 128, "items": {
+                "type": "object", "additionalProperties": false, "required": ["op", "threshold", "value"],
+                "properties": {"op": {"enum": ["lt", "le", "gt", "ge"]}, "threshold": {"type": "string", "pattern": "^[+-]?[0-9]+([.,][0-9]+)?$", "maxLength": 128}, "value": {"type": "string", "maxLength": 16384}}
+              }}
+            }
+          }}},
+          {"properties": {"kind": {"const": "row_field"}, "value": {
+            "type": "object", "additionalProperties": false, "required": ["column", "column_type"],
+            "properties": {"column": {"$ref": "#/components/schemas/ReviewName"}, "column_type": {"$ref": "#/components/schemas/LabelValueType"}}
+          }}},
+          {"properties": {"kind": {"const": "concat"}, "value": {"type": "array", "items": {"$ref": "#/components/schemas/LabelExpression"}}}},
+          {"properties": {"kind": {"const": "format"}, "value": {
+            "type": "object", "additionalProperties": false, "required": ["input", "filters"],
+            "properties": {"input": {"$ref": "#/components/schemas/LabelExpression"}, "filters": {"type": "array", "items": {"$ref": "#/components/schemas/LabelFilter"}}}
+          }}},
+          {"properties": {"kind": {"const": "gs1"}, "value": {"type": "array", "items": {
+            "type": "object", "additionalProperties": false, "required": ["ai", "input"],
+            "properties": {"ai": {"type": "string"}, "input": {"$ref": "#/components/schemas/LabelExpression"}}
+          }}}},
+          {"properties": {"kind": {"const": "lookup"}, "value": {
+            "type": "object", "additionalProperties": false, "required": ["table", "key", "column", "column_type"],
+            "properties": {
+              "table": {"$ref": "#/components/schemas/ReviewName"}, "key": {"$ref": "#/components/schemas/LabelExpression"},
+              "column": {"$ref": "#/components/schemas/ReviewName"}, "column_type": {"$ref": "#/components/schemas/LabelValueType"}
+            }
+          }}},
+          {"properties": {"kind": {"const": "arithmetic"}, "value": {
+            "type": "object", "additionalProperties": false, "required": ["left", "op", "right"],
+            "properties": {"left": {"$ref": "#/components/schemas/LabelExpression"}, "op": {"enum": ["add", "subtract", "multiply"]}, "right": {"$ref": "#/components/schemas/LabelExpression"}}
+          }}}
+        ]
+      },
+      "LabelFilter": {
+        "oneOf": [
+          {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"enum": ["trim", "upper", "lower", "date_yy_mm_dd", "gs1_check_digit", "mod43_check_digit"]}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "width"], "properties": {"kind": {"const": "zero_pad"}, "width": {"type": "integer", "minimum": 0, "maximum": 65535}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "places"], "properties": {"kind": {"enum": ["decimal", "dutch_fixed"]}, "places": {"type": "integer", "minimum": 0, "maximum": 255}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "min", "max"], "properties": {"kind": {"const": "integer_range"}, "min": {"$ref": "#/components/schemas/LabelInteger"}, "max": {"$ref": "#/components/schemas/LabelInteger"}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "mask"], "properties": {"kind": {"const": "date_mask"}, "mask": {"enum": ["YYYY-MM-DD", "YYYY-DD-MM", "YYYYMMDD", "DD/MM/YYYY", "YYMMDD"]}}},
+          {"type": "object", "additionalProperties": false, "required": ["kind", "years"], "properties": {"kind": {"const": "add_years"}, "years": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}}}
+        ]
+      },
+      "ReviewIdentity": {
+        "type": "object", "additionalProperties": false, "required": ["contract_version", "engine_version", "source_kind", "strict", "input_sha256"],
+        "description": "Compare like targets and engine versions. input_sha256 covers compact typed request JSON in declaration order with effective defaults, sorted map keys and preserved arrays. An undecodable case record is retained verbatim in this digest. All SHA-256 digests are lowercase hexadecimal and remain private.",
+        "properties": {
+          "contract_version": {"const": "vellum.review.v1"}, "engine_version": {"type": "string", "minLength": 1},
+          "source_kind": {"enum": ["template", "package", "thermal", "translation", "stored_version"]}, "strict": {"type": "boolean"},
+          "input_sha256": {"$ref": "#/components/schemas/Digest"},
+          "template_sha256": {"$ref": "#/components/schemas/Digest", "description": "Canonical normalized template, if available."},
+          "package_sha256": {"$ref": "#/components/schemas/Digest", "description": "Whole verified compact revision package, not its manifest hash."},
+          "thermal_sha256": {"$ref": "#/components/schemas/Digest", "description": "Decoded thermal source bytes before conversion."},
+          "translation": {"$ref": "#/components/schemas/TranslationIdentity"}, "stock": {"$ref": "#/components/schemas/StockProvenance"}
+        },
+        "allOf": [
+          {"if": {"properties": {"source_kind": {"enum": ["package", "stored_version"]}}}, "then": {"required": ["package_sha256"]}, "else": {"not": {"required": ["package_sha256"]}}},
+          {"if": {"properties": {"source_kind": {"const": "translation"}}}, "then": {"required": ["translation"]}, "else": {"not": {"required": ["translation"]}}},
+          {"if": {"properties": {"source_kind": {"const": "thermal"}}}, "then": {"required": ["thermal_sha256"]}},
+          {"if": {"properties": {"source_kind": {"enum": ["template", "package", "stored_version"]}}},
+           "then": {"required": ["template_sha256"], "not": {"required": ["thermal_sha256"]}}}
+        ]
+      },
+      "TranslationIdentity": {
+        "type": "object", "additionalProperties": false,
+        "required": ["translator", "original_sha256", "mapping_sha256", "document_sha256", "adapter_reported"],
+        "properties": {
+          "translator": {"$ref": "#/components/schemas/Translator"}, "original_sha256": {"$ref": "#/components/schemas/Digest"},
+          "mapping_sha256": {"$ref": "#/components/schemas/Digest"}, "document_sha256": {"$ref": "#/components/schemas/Digest"},
+          "adapter_reported": {"const": true}, "stream_sha256": {"$ref": "#/components/schemas/Digest"}, "stock": {"$ref": "#/components/schemas/StockProvenance"}
+        }
+      },
+      "ReviewLocation": {
+        "type": "object", "additionalProperties": false, "description": "Only applicable coordinates. Source and output rows are one-based, never row keys.",
+        "properties": {
+          "case_id": {"$ref": "#/components/schemas/ReviewName"}, "requirement_id": {"$ref": "#/components/schemas/ReviewName"},
+          "element_id": {"type": "string"}, "field": {"type": "string"}, "table": {"type": "string"}, "column": {"type": "string"},
+          "source_row": {"$ref": "#/components/schemas/Positive"}, "output_row": {"$ref": "#/components/schemas/Positive"},
+          "channel": {"$ref": "#/components/schemas/ReviewChannel"}, "fragment_id": {"$ref": "#/components/schemas/ReviewName"},
+          "span": {"$ref": "#/components/schemas/SourceSpan"}
+        }
+      },
+      "ReviewCode": {
+        "type": "string", "pattern": "^[a-z][a-z0-9_]*$",
+        "description": "Stable machine code, not parser text. New diagnostic codes may be added; decide by severity and verdict.",
+        "examples": ["required_output_missing", "inactive_source", "stock_conflict", "unused_token", "missing_stock", "unsupported_construct"]
+      },
+      "ReviewDiagnostic": {
+        "type": "object", "additionalProperties": false, "required": ["code", "severity", "stage", "pointer", "location"],
+        "properties": {
+          "code": {"$ref": "#/components/schemas/ReviewCode"}, "severity": {"enum": ["info", "warning", "error"]},
+          "stage": {"enum": ["source", "import", "translation", "validation", "binding", "layout", "render", "export", "verification"]},
+          "pointer": {"type": "string", "format": "json-pointer", "pattern": "^(?:/(?:[^~/]|~[01])*)*$", "description": "JSON Pointer into the submitted request."},
+          "location": {"$ref": "#/components/schemas/ReviewLocation"}
+        }
+      },
+      "ReviewDiagnostics": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewDiagnostic"}},
+      "ReviewEvidence": {
+        "type": "object", "additionalProperties": false, "required": ["role", "source", "outcome", "element_id", "diagnostic_indices"],
+        "description": "Per-element target evidence, not a second copy of the input. An encoder's data is not an independent decode or a physical scan. Distinguish evaluated controls and defaults from supplied output values.",
+        "properties": {
+          "binding": {"$ref": "#/components/schemas/ReviewBinding"}, "role": {"$ref": "#/components/schemas/ReviewRole"},
+          "source": {"enum": ["sample", "default", "literal"]}, "outcome": {"enum": ["emitted", "hidden", "filtered", "omitted", "unknown"]},
+          "element_id": {"type": "string"}, "channel": {"$ref": "#/components/schemas/ReviewChannel"},
+          "source_row": {"$ref": "#/components/schemas/Positive"}, "output_row": {"$ref": "#/components/schemas/Positive"},
+          "bounds_mm": {"$ref": "#/components/schemas/LabelBounds"},
+          "diagnostic_indices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Zero-based indices into diagnostics of the enclosing case or preview."}
+        }
+      },
+      "InspectResponse": {
+        "type": "object", "additionalProperties": false, "required": ["status", "identity", "variables", "layers", "fragments", "diagnostics"],
+        "properties": {
+          "status": {"enum": ["ready", "blocked"]}, "identity": {"$ref": "#/components/schemas/ReviewIdentity"},
+          "stock_mm": {"$ref": "#/components/schemas/StockMm"},
+          "variables": {"type": "object", "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["kind", "has_default"],
+            "properties": {"kind": {"$ref": "#/components/schemas/LabelValueType"}, "has_default": {"type": "boolean"}}
+          }},
+          "layers": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewLayer"}, "description": "Back to front in paint order, without literal text."},
+          "fragments": {"type": "array", "items": {"$ref": "#/components/schemas/SourceFragment"}}, "diagnostics": {"$ref": "#/components/schemas/ReviewDiagnostics"}
+        }
+      },
+      "ReviewLayer": {
+        "type": "object", "additionalProperties": false, "required": ["element_id", "kind", "bounds_mm", "rotation", "conditional", "positioned", "bindings"],
+        "properties": {
+          "element_id": {"type": "string"}, "kind": {"enum": ["text", "field", "shaped_text", "rich_text", "repeat_rows", "barcode", "rectangle", "line", "ellipse", "raster", "rgb_raster", "vector"]},
+          "bounds_mm": {"$ref": "#/components/schemas/LabelBounds"}, "rotation": {"$ref": "#/components/schemas/LabelRotation"},
+          "conditional": {"type": "boolean"}, "positioned": {"type": "boolean"}, "symbology": {"$ref": "#/components/schemas/LabelSymbology"},
+          "bindings": {"type": "array", "items": {"$ref": "#/components/schemas/BindingUse"}}
+        },
+        "if": {"properties": {"kind": {"const": "barcode"}}}, "then": {"required": ["symbology"]}, "else": {"not": {"required": ["symbology"]}}
+      },
+      "PreviewResponse": {
+        "oneOf": [{"$ref": "#/components/schemas/RenderedPreview"}, {"$ref": "#/components/schemas/BlockedPreview"}],
+        "discriminator": {"propertyName": "status", "mapping": {"rendered": "#/components/schemas/RenderedPreview", "blocked": "#/components/schemas/BlockedPreview"}}
+      },
+      "RenderedPreview": {
+        "type": "object", "additionalProperties": false, "required": ["status", "identity", "target", "preview", "output", "evidence", "diagnostics"],
+        "properties": {
+          "status": {"const": "rendered"}, "identity": {"$ref": "#/components/schemas/ReviewIdentity"}, "target": {"$ref": "#/components/schemas/ReviewTarget"},
+          "preview": {"$ref": "#/components/schemas/PreviewImage"}, "output": {"$ref": "#/components/schemas/OutputReceipt"},
+          "evidence": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEvidence"}}, "diagnostics": {"$ref": "#/components/schemas/ReviewDiagnostics"}
+        },
+        "if": {"properties": {"target": {"properties": {"format": {"const": "png"}}}}},
+        "then": {"properties": {"output": {"properties": {"mode": {"const": "png"}}}}},
+        "else": {"properties": {"output": {"properties": {"mode": {"enum": ["native", "raster"]}}}}}
+      },
+      "BlockedPreview": {
+        "type": "object", "additionalProperties": false, "required": ["status", "identity", "target", "diagnostics"],
+        "properties": {
+          "status": {"const": "blocked"}, "identity": {"$ref": "#/components/schemas/ReviewIdentity"},
+          "target": {"$ref": "#/components/schemas/ReviewTarget"}, "diagnostics": {"$ref": "#/components/schemas/ReviewDiagnostics", "minItems": 1}
+        }
+      },
+      "PreviewImage": {
+        "type": "object", "additionalProperties": false, "required": ["media_type", "width_px", "height_px", "content_length", "content_sha256", "bytes_base64"],
+        "description": "Verify content_length and content_sha256 over decoded PNG bytes. For PNG targets the output receipt fingerprints these same bytes.",
+        "properties": {
+          "media_type": {"const": "image/png"}, "width_px": {"type": "integer", "minimum": 1, "maximum": 16000000}, "height_px": {"type": "integer", "minimum": 1, "maximum": 16000000},
+          "content_length": {"$ref": "#/components/schemas/Length"}, "content_sha256": {"$ref": "#/components/schemas/Digest"},
+          "bytes_base64": {"$ref": "#/components/schemas/ReviewBase64", "contentMediaType": "image/png", "maxLength": 2796204}
+        }
+      },
+      "OutputReceipt": {
+        "type": "object", "additionalProperties": false, "required": ["mode", "content_length", "content_sha256"],
+        "description": "Exact compiled target byte count and digest. For ZPL, native or raster describes the selected exporter mode. No dispatchable content.",
+        "properties": {"mode": {"enum": ["png", "native", "raster"]}, "content_length": {"$ref": "#/components/schemas/Length"}, "content_sha256": {"$ref": "#/components/schemas/Digest"}}
+      },
+      "ReviewVerdict": {"type": "string", "enum": ["pass", "inconclusive", "fail"], "description": "Any known failure wins, then insufficient evidence, then pass. Only pass clears the stated checks."},
+      "VerifyResponse": {
+        "type": "object", "additionalProperties": false, "required": ["identity", "target", "verdict", "cases", "diagnostics"],
+        "properties": {
+          "identity": {"$ref": "#/components/schemas/ReviewIdentity", "properties": {"strict": {"const": true}}}, "target": {"$ref": "#/components/schemas/ReviewTarget"},
+          "verdict": {"$ref": "#/components/schemas/ReviewVerdict"},
+          "cases": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/components/schemas/CaseResult"}},
+          "diagnostics": {"$ref": "#/components/schemas/ReviewDiagnostics"}
+        },
+        "allOf": [
+          {"if": {"properties": {"verdict": {"const": "fail"}}},
+           "then": {"properties": {"cases": {"contains": {"properties": {"verdict": {"const": "fail"}}}}}},
+           "else": {"properties": {"cases": {"items": {"properties": {"verdict": {"not": {"const": "fail"}}}}}}}},
+          {"if": {"properties": {"verdict": {"const": "inconclusive"}}},
+           "then": {"properties": {"cases": {"contains": {"properties": {"verdict": {"const": "inconclusive"}}}}}}},
+          {"if": {"properties": {"verdict": {"const": "pass"}}},
+           "then": {"properties": {"cases": {"items": {"properties": {"verdict": {"const": "pass"}}}}}}},
+          {"if": {"properties": {"target": {"properties": {"format": {"const": "png"}}}}},
+           "then": {"properties": {"cases": {"items": {"properties": {"output": {"properties": {"mode": {"const": "png"}}}}}}}},
+           "else": {"properties": {"cases": {"items": {"properties": {"output": {"properties": {"mode": {"enum": ["native", "raster"]}}}}}}}}}
+        ]
+      },
+      "CaseResult": {
+        "type": "object", "additionalProperties": false, "required": ["id", "render_status", "verdict", "excluded", "checks", "evidence", "diagnostics"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/ReviewName"}, "render_status": {"enum": ["rendered", "blocked", "failed"]},
+          "verdict": {"$ref": "#/components/schemas/ReviewVerdict"}, "output": {"$ref": "#/components/schemas/OutputReceipt"},
+          "excluded": {"$ref": "#/components/schemas/ReviewNames"}, "checks": {"type": "array", "minItems": 1, "items": {"$ref": "#/components/schemas/CheckResult"}},
+          "evidence": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEvidence"}}, "diagnostics": {"$ref": "#/components/schemas/ReviewDiagnostics"}
+        },
+        "allOf": [
+          {"if": {"properties": {"render_status": {"const": "rendered"}}}, "then": {"required": ["output"]},
+           "else": {"not": {"required": ["output"]}, "properties": {"verdict": {"not": {"const": "pass"}}, "evidence": {"maxItems": 0}}}},
+          {"if": {"properties": {"render_status": {"const": "failed"}}}, "then": {"properties": {"verdict": {"const": "fail"}}}},
+          {"if": {"properties": {"verdict": {"const": "pass"}}}, "then": {"properties": {"checks": {"items": {"properties": {"verdict": {"const": "pass"}}}}}}},
+          {"if": {"properties": {"verdict": {"const": "inconclusive"}}}, "then": {"properties": {"checks": {"items": {"properties": {"verdict": {"not": {"const": "fail"}}}}}}}}
+        ]
+      },
+      "CheckResult": {
+        "type": "object", "additionalProperties": false, "required": ["requirement_id", "verdict", "code", "location"],
+        "properties": {
+          "requirement_id": {"$ref": "#/components/schemas/ReviewName"}, "verdict": {"$ref": "#/components/schemas/ReviewVerdict"},
+          "code": {"$ref": "#/components/schemas/ReviewCode"}, "location": {"$ref": "#/components/schemas/ReviewLocation"}, "reason": {"$ref": "#/components/schemas/ReviewCode"}
+        },
+        "examples": [{"requirement_id": "seat-line", "verdict": "fail", "code": "required_output_missing", "location": {"element_id": "details", "table": "tickets", "column": "seat", "source_row": 1, "channel": "text"}, "reason": "inactive_source"}]
+      },
+      "ReviewBusy": {"type": "object", "required": ["error"], "additionalProperties": false, "properties": {"error": {"const": "review_busy"}}},
       "IdentityChange": {
         "oneOf": [
           {
@@ -780,7 +1804,7 @@
             "properties": {
               "operation": {"const": "role"},
               "subject": {"$ref": "#/components/schemas/Id"},
-              "role": {"enum": ["publish", "operate"]},
+              "role": {"enum": ["publish", "operate", "analyze"], "description": "analyze is an independent tenant membership for inline review only; it does not grant stored-version access."},
               "assigned": {"type": "boolean"}
             }
           },

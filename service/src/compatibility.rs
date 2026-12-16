@@ -91,7 +91,17 @@ mod tests {
             .filter(|m| m.migration_type.is_up_migration())
             .map(|m| (m.version, true, m.checksum.to_vec()))
             .collect();
-        // Pin the pre-landing history independently of the embedded migrator.
+        // The analysis permission is additive, but the two generations still
+        // cannot share a database. Pin the pre-0011 checksums independently.
+        assert_eq!(
+            match_history(&rows[..10], MIGRATIONS.iter().take(10))
+                .unwrap()
+                .as_str(),
+            "963259bf8b27292da07a2bd17129e4eaad4d73e2861d4a89e1f017ec0be91b66"
+        );
+        assert_eq!(rows[10].0, 11);
+        assert!(history(&rows[..10]).is_err());
+        assert!(match_history(&rows[..11], MIGRATIONS.iter().take(10)).is_err());
         assert_eq!(
             match_history(&rows[..9], MIGRATIONS.iter().take(9))
                 .unwrap()

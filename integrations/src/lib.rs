@@ -1,4 +1,7 @@
-//! Map production source records to the documented Vellum jobs HTTP API.
+//! Inspect, preview and verify label designs, or submit mapped production records.
+//! The review client shares the API's typed JSON contract without the render engine.
+
+pub use label_review::contract as review;
 
 mod client;
 mod http_csv;
@@ -9,7 +12,9 @@ mod snapshot;
 mod soap;
 mod source;
 
-pub use client::{Client, ClientError, JobState, JobStatus, Submission, SubmitJob};
+pub use client::{
+    Client, ClientError, JobState, JobStatus, ReviewClientError, Submission, SubmitJob,
+};
 pub use http_csv::{HttpSourceError, fetch_csv_snapshot};
 pub use jetstream::{EventReport, JetStreamInput, submit_jetstream_one};
 pub use mapping::{Mapping, MappingError, PreparedJob, RecordError, SourceValue};

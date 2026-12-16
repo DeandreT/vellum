@@ -1,13 +1,17 @@
-use std::io::Cursor;
+use std::{
+    io::{self, Cursor, Write},
+    ops::Range,
+};
 
 use font8x8::UnicodeFonts;
-use ir::{Content, Dpi, Ink, MAX_PIXELS, PathOp, ShapeStyle};
+use ir::{BindingChannel, Content, Dpi, Ink, MAX_PIXELS, PathOp, ShapeStyle};
 use tiny_skia::{
     Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect as PixelRect, Stroke, Transform,
 };
 
 use crate::{
-    Diagnostic, FormatError,
+    Diagnostic, EvidenceBudget, FormatError,
+    evidence::Trace,
     ingest::Builder,
     scene::{Item, Rect, Resolved, Scene, dot_scale, text_lines},
     typography::Curve,
@@ -26,21 +30,23 @@ pub(crate) fn export(scene: &mut Scene<'_>, dpi: Dpi) -> Result<Vec<u8>, FormatE
             .flat_map(|pixel| &pixel[..3])
             .copied()
             .collect();
-        png_bytes(
+        encode_png(
             image.width(),
             image.height(),
             &rgb,
             png::ColorType::Rgb,
             Some(dpi),
+            scene.trace.as_ref(),
         )
     } else {
         let canvas = render(scene, dpi)?;
-        png_bytes(
+        encode_png(
             canvas.width,
             canvas.height,
             &canvas.gray,
             png::ColorType::Grayscale,
             Some(dpi),
+            scene.trace.as_ref(),
         )
     }
 }
@@ -114,6 +120,9 @@ type Marks<'a> = Vec<(&'a str, Rect, bool)>;
 
 fn composite<'a>(scene: &mut Scene<'a>, dpi: Dpi) -> Result<(Pixmap, Marks<'a>), FormatError> {
     let (width, height) = dimensions(scene.width, scene.height, dpi)?;
+    if let Some(trace) = &mut scene.trace {
+        trace.raster(width, height)?;
+    }
     let mut canvas = Pixmap::new(width, height)
         .ok_or_else(|| FormatError::render("stock", "raster allocation failed"))?;
     canvas.fill(Color::WHITE);
@@ -121,6 +130,12 @@ fn composite<'a>(scene: &mut Scene<'a>, dpi: Dpi) -> Result<(Pixmap, Marks<'a>),
     let mut marks = Vec::new();
     for item in &scene.items {
         let element = item.element;
+        if let Some(trace) = &scene.trace {
+            trace.check()?;
+            if let Content::RgbRaster { width, height, .. } = &element.content {
+                trace.extra_pass(*width, *height)?;
+            }
+        }
         let transform = element_transform(item).post_scale(scale, scale);
         for &underline in &item.thermal_underlines {
             let mark = thermal_mark(item, underline, dpi, width, height)?;
@@ -131,19 +146,44 @@ fn composite<'a>(scene: &mut Scene<'a>, dpi: Dpi) -> Result<(Pixmap, Marks<'a>),
                 shade: if black { 0 } else { 255 },
             }
             .rect(mark, false);
+            if let Some(trace) = &mut scene.trace {
+                let scale = dot_scale(dpi);
+                trace.decoration(Rect {
+                    x: mark.x / scale,
+                    y: mark.y / scale,
+                    w: mark.w / scale,
+                    h: mark.h / scale,
+                })?;
+            }
             marks.push((element.id.as_str(), mark, black));
         }
         if element.reverse {
+            if let Some(trace) = &scene.trace {
+                trace.extra_pass(width, height)?;
+            }
             let mut overlay = Pixmap::new(width, height)
                 .ok_or_else(|| FormatError::render(&element.id, "raster allocation failed"))?;
-            draw(&mut overlay, item, transform, dpi, &mut scene.diagnostics)?;
-            for (under, over) in canvas
+            draw(
+                &mut overlay,
+                item,
+                transform,
+                dpi,
+                &mut scene.diagnostics,
+                scene.trace.as_ref(),
+            )?;
+            for (index, (under, over)) in canvas
                 .data_mut()
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
                 .zip(overlay.data().as_chunks::<4>().0)
+                .enumerate()
             {
+                if index.is_multiple_of(65_536)
+                    && let Some(trace) = &scene.trace
+                {
+                    trace.check()?;
+                }
                 // Apply the premultiplied inversion mask independently per channel.
                 for (channel, &mask) in under[..3].iter_mut().zip(over) {
                     let invert = u16::from(over[3] - mask);
@@ -153,8 +193,21 @@ fn composite<'a>(scene: &mut Scene<'a>, dpi: Dpi) -> Result<(Pixmap, Marks<'a>),
                 }
             }
         } else {
-            draw(&mut canvas, item, transform, dpi, &mut scene.diagnostics)?;
+            draw(
+                &mut canvas,
+                item,
+                transform,
+                dpi,
+                &mut scene.diagnostics,
+                scene.trace.as_ref(),
+            )?;
         }
+        if let Some(trace) = &mut scene.trace {
+            trace.capture(item, &canvas)?;
+        }
+    }
+    if let Some(trace) = &mut scene.trace {
+        trace.final_composite(&canvas)?;
     }
     Ok((canvas, marks))
 }
@@ -304,10 +357,56 @@ impl Pen<'_> {
         }
     }
 
-    fn text(&mut self, text: &str, x: f64, baseline: f64, size: f64, bold: bool) -> bool {
+    fn outline(&mut self, outline: &[Vec<Curve>]) {
+        for glyph in outline {
+            let mut path = PathBuilder::new();
+            for curve in glyph {
+                match *curve {
+                    Curve::Move(x, y) => path.move_to(x as f32, y as f32),
+                    Curve::Line(x, y) => path.line_to(x as f32, y as f32),
+                    Curve::Cubic(points) => {
+                        let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
+                        path.cubic_to(x1, y1, x2, y2, x, y);
+                    }
+                    Curve::Close => path.close(),
+                }
+            }
+            self.path(
+                path.finish(),
+                ShapeStyle {
+                    fill: true,
+                    stroke: ir::Length::ZERO,
+                },
+            );
+        }
+    }
+
+    fn symbol(&mut self, mask: Rect, bars: &[Rect]) {
+        self.shade = 255;
+        self.rect(mask, false);
+        self.shade = 0;
+        for &bar in bars {
+            self.rect(bar, false);
+        }
+    }
+
+    fn text(
+        &mut self,
+        text: &str,
+        x: f64,
+        baseline: f64,
+        size: f64,
+        bold: bool,
+        budget: Option<&EvidenceBudget<'_>>,
+    ) -> Result<bool, FormatError> {
         let unit = size / 8.0;
         let mut substituted = false;
         for (index, c) in text.chars().enumerate() {
+            if index.is_multiple_of(1024)
+                && let Some(budget) = budget
+            {
+                budget.check()?;
+            }
             let glyph = font8x8::BASIC_FONTS
                 .get(c)
                 .or_else(|| font8x8::LATIN_FONTS.get(c))
@@ -332,12 +431,67 @@ impl Pen<'_> {
                 }
             }
         }
-        substituted
+        Ok(substituted)
     }
 }
 
 fn pixel_rect(rect: Rect) -> Option<PixelRect> {
     PixelRect::from_xywh(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32)
+}
+
+/// Replay only the selected output on a transparent, dot-aligned crop using
+/// exactly the same pen, layout and glyph paths as the actual compositor.
+pub(crate) fn draw_mask(
+    canvas: &mut Pixmap,
+    item: &Item<'_>,
+    dpi: Dpi,
+    (left, top): (i32, i32),
+    channel: BindingChannel,
+    glyphs: Option<Range<usize>>,
+    budget: &EvidenceBudget<'_>,
+) -> Result<bool, FormatError> {
+    let scale = dot_scale(dpi);
+    let transform = element_transform(item)
+        .post_scale(scale as f32, scale as f32)
+        .post_translate(-(left as f32), -(top as f32));
+    let mut pen = Pen {
+        canvas,
+        transform,
+        shade: 0,
+    };
+    match (&item.resolved, channel) {
+        (Resolved::Text(text, style), BindingChannel::Text) => {
+            for (line, x, y) in text_lines(text, *style, item.bounds.width.mm()) {
+                pen.text(&line, x, y, style.size.mm(), style.bold, Some(budget))?;
+            }
+            // One bitmap-font column must occupy at least one output dot.
+            Ok(style.size.mm() * 0.62 * scale >= 8.)
+        }
+        (Resolved::ShapedText(outline), BindingChannel::Text) => {
+            let range = glyphs.unwrap_or(0..outline.len());
+            let Some(cell) = outline.get(range) else {
+                return Ok(false);
+            };
+            pen.outline(cell);
+            Ok(!cell.is_empty())
+        }
+        (Resolved::Barcode { .. }, BindingChannel::Barcode) => {
+            let layout = item.barcode(Some(dpi))?;
+            pen.symbol(layout.symbol_area(), &layout.black);
+            Ok(layout
+                .black
+                .iter()
+                .all(|r| r.w * scale >= 0.999 && r.h * scale >= 0.999))
+        }
+        (Resolved::Barcode { .. }, BindingChannel::Caption) => {
+            let Some((caption, x, y, size)) = item.barcode(Some(dpi))?.caption else {
+                return Ok(false);
+            };
+            pen.text(caption, x, y, size, false, Some(budget))?;
+            Ok(size * 0.62 * scale >= 8.)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn draw(
@@ -346,7 +500,9 @@ fn draw(
     transform: Transform,
     dpi: Dpi,
     diagnostics: &mut Vec<Diagnostic>,
+    trace: Option<&Trace<'_>>,
 ) -> Result<(), FormatError> {
+    let budget = trace.map(Trace::budget);
     let el = item.element;
     let shade = if el.ink == Ink::Black || el.reverse {
         0
@@ -368,7 +524,7 @@ fn draw(
         Resolved::Text(text, style) => {
             let mut substituted = false;
             for (line, x, y) in text_lines(text, *style, rect.w) {
-                substituted |= pen.text(&line, x, y, style.size.mm(), style.bold);
+                substituted |= pen.text(&line, x, y, style.size.mm(), style.bold, budget)?;
             }
             if substituted {
                 diagnostics.push(Diagnostic::warning(
@@ -378,39 +534,12 @@ fn draw(
                 ));
             }
         }
-        Resolved::ShapedText(outline) => {
-            for glyph in outline {
-                let mut path = PathBuilder::new();
-                for curve in glyph {
-                    match *curve {
-                        Curve::Move(x, y) => path.move_to(x as f32, y as f32),
-                        Curve::Line(x, y) => path.line_to(x as f32, y as f32),
-                        Curve::Cubic(points) => {
-                            let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
-                            path.cubic_to(x1, y1, x2, y2, x, y);
-                        }
-                        Curve::Close => path.close(),
-                    }
-                }
-                pen.path(
-                    path.finish(),
-                    ShapeStyle {
-                        fill: true,
-                        stroke: ir::Length::ZERO,
-                    },
-                );
-            }
-        }
+        Resolved::ShapedText(outline) => pen.outline(outline),
         Resolved::Barcode { .. } => {
             let layout = item.barcode(Some(dpi))?;
-            pen.shade = 255;
-            pen.rect(layout.mask, false);
-            pen.shade = 0;
-            for bar in layout.black {
-                pen.rect(bar, false);
-            }
+            pen.symbol(layout.mask, &layout.black);
             if let Some((caption, x, y, size)) = layout.caption
-                && pen.text(caption, x, y, size, false)
+                && pen.text(caption, x, y, size, false, budget)?
             {
                 diagnostics.push(Diagnostic::warning(
                     "raster_glyph",
@@ -493,9 +622,16 @@ fn draw(
                 // Coalesce equal samples on each scanline; nearest-neighbor keeps captured dots sharp.
                 let w = rect.w / f64::from(*width);
                 let h = rect.h / f64::from(*height);
+                let mut runs = 0_usize;
                 for (y, row) in grayscale.chunks_exact(*width as usize).enumerate() {
                     let mut x = 0;
                     for run in row.chunk_by(|a, b| a == b) {
+                        if runs.is_multiple_of(4096)
+                            && let Some(budget) = budget
+                        {
+                            budget.check()?;
+                        }
+                        runs += 1;
                         pen.shade = run[0];
                         pen.rect(
                             Rect {
@@ -523,7 +659,41 @@ pub(crate) fn png_bytes(
     color: png::ColorType,
     dpi: Option<Dpi>,
 ) -> Result<Vec<u8>, FormatError> {
-    let mut output = Vec::new();
+    encode_png(width, height, samples, color, dpi, None)
+}
+
+struct Artifact<'a> {
+    bytes: Vec<u8>,
+    trace: Option<&'a Trace<'a>>,
+}
+
+impl Write for Artifact<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(trace) = self.trace {
+            trace
+                .check_artifact(self.bytes.len().saturating_add(bytes.len()))
+                .map_err(|_| io::Error::other("render interrupted"))?;
+        }
+        self.bytes.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_png(
+    width: u32,
+    height: u32,
+    samples: &[u8],
+    color: png::ColorType,
+    dpi: Option<Dpi>,
+    trace: Option<&Trace<'_>>,
+) -> Result<Vec<u8>, FormatError> {
+    let mut output = Artifact {
+        bytes: Vec::new(),
+        trace,
+    };
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
@@ -542,7 +712,7 @@ pub(crate) fn png_bytes(
         .write_image_data(samples)
         .map_err(|e| FormatError::render("PNG", e))?;
     writer.finish().map_err(|e| FormatError::render("PNG", e))?;
-    Ok(output)
+    Ok(output.bytes)
 }
 
 pub(crate) fn read_png(

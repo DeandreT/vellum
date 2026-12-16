@@ -2,6 +2,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod review;
+
 fn repeating_rows(samples: &mut Value, carton: &ir::Template) {
     let mut template = ir::Template::from_json(include_bytes!(
         "../../../qualification/f03/order-lines.vellum"
@@ -471,6 +473,7 @@ async fn wire_samples() {
     }
     samples["publishRevision"]["request:table"] = json!(lookup_package);
     repeating_rows(&mut samples, &template);
+    review::samples(&mut samples, &spec).await;
     if let Some(path) = std::env::var_os("VELLUM_OPENAPI_SAMPLES") {
         std::fs::write(path, serde_json::to_vec(&samples).unwrap()).unwrap();
     }

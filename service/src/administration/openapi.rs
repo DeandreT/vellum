@@ -25,6 +25,10 @@ pub(crate) fn samples(samples: &mut Value) {
         };
         samples["changeIdentity"][case] = change;
     }
+    let mut analyze = samples["changeIdentity"]["request"].clone();
+    analyze["role"] = json!("analyze");
+    let _: Change = serde_json::from_value(analyze.clone()).unwrap();
+    samples["changeIdentity"]["request:analyze"] = analyze;
     let mut privileged = samples["changeIdentity"]["request"].clone();
     privileged["role"] = json!("identity_admin");
     assert!(serde_json::from_value::<Change>(privileged).is_err());

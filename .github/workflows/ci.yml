@@ -43,8 +43,11 @@ jobs:
       - name: Check production integration client
         run: |
           cargo fmt --manifest-path integrations/Cargo.toml --check
+          # Check the contract-only SDK before dev dependencies enable the review engine.
+          cargo check --locked --manifest-path integrations/Cargo.toml --lib
           cargo clippy --locked --manifest-path integrations/Cargo.toml --all-targets -- -D warnings
-          cargo build --locked --manifest-path integrations/Cargo.toml --bin vellum-integrations --example workflow_sdk
+          cargo build --locked --manifest-path integrations/Cargo.toml --bin vellum-integrations \
+            --example workflow_sdk --example review_sdk --example wrapped_thermal
           set -eo pipefail
           unset VELLUM_FIXTURE_PUBLICATION VELLUM_WORKFLOW_EVIDENCE_DIR PYTHONOPTIMIZE
           client="$PWD/integrations/target/debug/vellum-integrations"
@@ -73,6 +76,22 @@ jobs:
             grep -Eq "^$case_name \\(.*Enterprise\\.$case_name\\) \\.\\.\\. ok$" "$log"
           done
           grep -Fxq OK "$log"
+      - name: Exercise the review SDK and translated CLI examples
+        shell: bash
+        run: |
+          # The root workspace tests already run the engine and CLI suites.
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked --manifest-path integrations/Cargo.toml \
+            --test label_review --test wrapped_thermal -- --color never | tee "$log"
+          grep -Fxq 'test typed_reports_use_the_three_tenant_routes_and_preserve_nonpassing_results ... ok' "$log"
+          grep -Fxq 'test same_portable_suite_requires_both_rows_and_the_correct_text_binding ... ok' "$log"
+          python3 -m venv "$RUNNER_TEMP/openapi"
+          "$RUNNER_TEMP/openapi/bin/python" -m pip install jsonschema==4.26.0
+          "$RUNNER_TEMP/openapi/bin/python" -B qualification/check-label-review.py target/debug/vellum \
+            integrations/target/debug/examples/review_sdk \
+            integrations/target/debug/examples/wrapped_thermal | tee "$log"
+          grep -q '^LABEL_REVIEW_EXAMPLES_OK ' "$log"
 
   packages:
     name: Package and smoke test
@@ -85,6 +104,8 @@ jobs:
       - uses: ./.github/actions/setup-linux
         with:
           web: 'true'
+      - name: Check the review engine on the Studio WebAssembly target
+        run: cargo check --locked --target wasm32-unknown-unknown -p label-review --lib
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
       - run: bash scripts/smoke-release.sh "$RUNNER_TEMP/vellum-dist"
 

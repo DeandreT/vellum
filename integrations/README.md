@@ -1,8 +1,157 @@
 # Vellum production integrations
 
-`vellum-integrations` is a CLI and Rust SDK for mapping upstream records to
-an exact Vellum revision and submitting them through the jobs API. It shares
+`vellum-integrations` is a CLI and Rust SDK for reviewing labels and mapping
+upstream records to an exact Vellum revision for the jobs API. It shares
 Vellum's typed `ir::Record` and never sends print streams to devices.
+
+## Review a label through the API
+
+The [OpenAPI 3.1.1 contract](../service/openapi.json) defines three JSON POSTs
+under `/v1/tenants/{tenant}`. The Rust `Client` methods take a tenant UUID and
+a borrowed request; all request and response types are available under
+`vellum_integrations::review`. Ordinary SDK builds use the shared contract
+without the rendering engine.
+
+| Method | Route | Input → report |
+| --- | --- | --- |
+| `inspect_label` | `/label-inspections` | `InspectRequest` → `InspectResponse`: design, variables, paint order and losses |
+| `preview_label` | `/label-previews` | `PreviewRequest` → `PreviewResponse`: one PNG, target receipt and evidence, or blockers |
+| `verify_label` | `/label-verifications` | `VerifyRequest` → `VerifyResponse`: ordered independent cases, checks and aggregate verdict |
+
+Use the authenticated API gateway with the caller's delegated human bearer.
+Inline designs need `Labels.Analyze` and tenant `analyze` membership. A
+`stored_version` requires `Releases.Review` and the label reviewer grant instead.
+Pin `label_id`, `revision_number` and the SHA-256 of the **whole** package, not
+the inner template. Never follow a moving latest version on a conflict.
+Loopback fixtures require a human bearer with the corresponding stored grants.
+Keep the bearer outside the request document. Neither agent credentials nor
+app-only tokens are suitable. Reviews need no printer, site or idempotency key.
+
+With `VELLUM_URL` set to the service base URL, the authorized bearer injected
+as `VELLUM_TOKEN`, and `TENANT` set to its tenant UUID, run the
+[SDK example](examples/review_sdk.rs) from the repository root:
+
+```sh
+cargo run --locked --manifest-path integrations/Cargo.toml --example review_sdk -- \
+  --tenant "$TENANT" preview < crates/label-review/fixtures/preview-badge.json > gateway.json
+```
+
+Use `inspect` or `verify` for the corresponding requests. The very same
+[badge request](../crates/label-review/fixtures/preview-badge.json) works with
+[`vellum label preview` offline](../README.md#inspect-preview-and-verify-a-draft).
+In a Rust integration, pass the typed record from `WorkflowProof::Prepared`
+directly instead of converting identifiers to numbers or substituting strings
+into printer commands:
+
+```rust
+use vellum_integrations::{Client, review::{PreviewRequest, PreviewResponse, Source, Target}};
+
+fn preview(client: &Client, tenant: uuid::Uuid, source: Source, data: &ir::Record)
+    -> Result<PreviewResponse, vellum_integrations::ReviewClientError>
+{
+    client.preview_label(tenant, &PreviewRequest {
+        source, data: data.clone(), target: Target::default(), strict: true,
+    })
+}
+```
+
+Treat `200` as a report, not permission to print. `PreviewResponse::Blocked`
+has no image; only `Verdict::Pass` clears verification. For `Rendered`, call
+`preview.decode()` for the PNG. The SDK checks the input identity, byte count,
+SHA-256 and target receipt; a ZPL receipt describes compiled target bytes, not
+the PNG or device behavior. Keep reports, artwork and hashes private. Compare
+like engine versions and targets, and rebaseline changes deliberately.
+
+Requests are limited to 2 MiB, results to 8 MiB, and individual artifacts to
+2 MiB. A suite allows 16 cases, 64 requirements and 256 table rows total before
+filtering. Supply both `format` (`png` or `zpl`) and `dpi` (203, 300 or 600) in a
+suite; preview defaults to PNG at 203 dpi. Strict interpretation is the default.
+Only inspection and preview can set `strict: false` to explore approximations.
+
+`ReviewClientError::Request` identifies local contract errors; `Report` means
+an oversized, malformed or inconsistent result. `Http` retains `status`, an
+optional bounded `error` code and `retry_after`; redirects are disabled. The
+client makes up to three identical attempts only for transport failures, 429
+or 503. Delays over five seconds are returned to the caller. Fix invalid
+requests (400/413/415/422), denied access (401/403/404) or a pin mismatch (409)
+before trying again. [Wire tests](tests/label_review.rs) use a loopback peer and
+real serialized engine reports, not a live tenant.
+
+## Translate a wrapped thermal design locally
+
+[The Rust example](examples/wrapped_thermal/main.rs) implements
+`label_review::LabelTranslator::translate(bytes, mapping) -> Result<TranslationV1, _>`.
+It uses an independently authored XML layout, not the flat record XML adapter
+or a vendor file format. Run from the repository root. The example writes a
+single `source` JSON object to standard output. It needs no service, credentials,
+printer or sample data.
+
+```sh
+fixtures=integrations/fixtures/label-review
+for state in disabled enabled; do
+  cargo run --locked --manifest-path integrations/Cargo.toml --example wrapped_thermal -- \
+    "$fixtures/ticket-$state.xml" --mapping "$fixtures/ticket.mapping.json" > "$state.source.json"
+done
+```
+
+The [two layouts](fixtures/label-review/) differ only in `enabled`. Both have a
+literal “Seat B7” heading, a mapped `[[Event]]` field, and a declared `tickets`
+table. An enabled detail renders the `[[Place]]` column once per `[[Assigned]]`
+row using a typed Boolean condition and `repeat_rows`. A disabled detail retains
+its source span, binding roles and `details` ID without adding a printable layer.
+The [suite](fixtures/label-review/ticket.suite.json) supplies two different seats.
+The heading is never evidence of either cell.
+
+With `vellum` and `jq` on `PATH`, inspect the inactive fragment, then replay the
+first case against the enabled design. These commands assemble complete API
+requests; the translator never receives a sample row.
+
+```sh
+jq '{source:.}' disabled.source.json | vellum label inspect - > disabled.inspect.json
+jq '{fragments, diagnostics}' disabled.inspect.json
+jq --slurpfile suite "$fixtures/ticket.suite.json" \
+  '{source:., data:$suite[0].cases[0].data, target:$suite[0].target}' \
+  enabled.source.json > enabled.preview.json
+vellum label preview enabled.preview.json --png ticket.png > ticket.preview.json
+
+for state in disabled enabled; do
+  jq --slurpfile suite "$fixtures/ticket.suite.json" '{source:., suite:$suite[0]}' \
+    "$state.source.json" > "$state.verify.json"
+done
+vellum label verify disabled.verify.json > disabled.report.json  # expected exit 2
+vellum label verify enabled.verify.json > enabled.report.json    # expected exit 0
+jq '{verdict, origin:.identity.translation, output:.cases[0].output, checks:.cases[0].checks}' \
+  disabled.report.json enabled.report.json
+```
+
+Both cases should render. The disabled version fails `seat-line` for source
+rows 1 and 2 with `required_output_missing` and `inactive_source`; the enabled
+version passes separately for B7 and B8. Compare `output.content_sha256` for
+the compiled ZPL separately from the PNG and from the source hashes. Pass
+`enabled.verify.json` unchanged on stdin to the gateway example with `verify`
+to review the same source and suite remotely. An unmapped literal capture is
+artwork, not proof that current data reached a particular element.
+
+The example accepts only the shown unqualified UTF-8 layout v1 (16 KiB, 32 XML
+nodes) and a separate [mapping](fixtures/label-review/ticket.mapping.json) up to
+4 KiB. Use identifiers beginning with a letter, then ASCII letters, digits or
+underscores (32 characters total). Use exact whole-field `[[Name]]` placeholders.
+The XML stock is mandatory in millimetres. Dots are interpreted at its `dpi`
+(203, 300 or 600); `^PW` and `^LL`, when present, must agree to the nearest dot.
+The adapter records which dimensions were supplied and which were in the stream.
+Only a single `^XA`…`^XZ` format with up to 16 `^FO`/`^A0N`/`^FD`/`^FS` text
+fields and one optional fixed detail region is supported. Omit `detail` from
+both inputs for a complete thermal document. The example rejects unknown
+commands, lossy imports, unused mappings, ambiguous sections, DTDs, entities,
+external references and scripts. It never substitutes records into commands.
+
+`original_sha256` and `mapping_sha256` cover the respective files byte for byte;
+`metadata.stream_sha256` covers the embedded thermal text. `document_sha256`
+covers the normalized typed document, including token mappings on thermal
+sources. These are adapter-reported origins, not evidence of rendered output.
+The example embeds the [F03 Latin test subset](../qualification/f03/README.md#test-font-provenance)
+for enabled rows. Include its attribution and [OFL text](../qualification/f03/fonts/OFL-1.1.txt)
+when redistributing those translated files.
 
 ## Submit a carton file
 

@@ -1,0 +1,5 @@
+<layout version="1" dpi="203" width-mm="101.6" height-mm="50.8">
+  <zpl>^XA^PW812^LL406^FO32,24^A0N,32,20^FDSeat B7^FS^FO320,24^A0N,32,20^FD[[Event]]^FS^XZ</zpl>
+  <detail enabled="true" table="Passes" value="[[Place]]" when="[[Assigned]]"
+          x-mm="4" y-mm="14" width-mm="90" height-mm="22" row-mm="11"/>
+</layout>

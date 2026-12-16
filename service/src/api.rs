@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    administration, agent,
+    administration, agent, analysis,
     auth::{Auth, Principal, Scope},
     offline,
     production::{self, Batch, JobRoute, SerialRange},
@@ -51,6 +51,7 @@ pub fn router(app: App, surface: Surface, studio: Option<PathBuf>) -> Router {
             .route("/v1/tenants/{tenant}/jobs", post(submit))
             .route("/v1/tenants/{tenant}/jobs/{job}", get(job_status))
             .merge(administration::routes())
+            .merge(analysis::routes())
             .merge(offline::operator_routes())
             .route(
                 "/v1/tenants/{tenant}/jobs/{job}/attempts/{attempt_id}/dispositions",
@@ -91,6 +92,10 @@ pub enum ApiError {
     SignedApprovalRequired,
     InvalidApproval,
     Invalid,
+    BadInput,
+    TooLarge,
+    MediaType,
+    ReviewBusy,
     Unavailable,
 }
 
@@ -107,6 +112,10 @@ impl IntoResponse for ApiError {
             Self::SignedApprovalRequired => (StatusCode::CONFLICT, "signed_approval_required"),
             Self::InvalidApproval => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_signed_approval"),
             Self::Invalid => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
+            Self::BadInput => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "invalid_request"),
+            Self::MediaType => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid_request"),
+            Self::ReviewBusy => (StatusCode::TOO_MANY_REQUESTS, "review_busy"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         };
         let mut response = (status, Json(serde_json::json!({ "error": code }))).into_response();
@@ -114,6 +123,10 @@ impl IntoResponse for ApiError {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        } else if status == StatusCode::TOO_MANY_REQUESTS {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         }
         response
     }
@@ -185,6 +198,7 @@ pub(crate) async fn human(
     let role = match scope {
         Scope::Publish => "publish",
         Scope::Operate => "operate",
+        Scope::Analyze => "analyze",
         Scope::Agent | Scope::ManageIdentity | Scope::ExportAudit => {
             return Err(ApiError::Forbidden);
         }

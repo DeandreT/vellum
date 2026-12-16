@@ -1,0 +1,9 @@
+{
+  "source": {
+    "kind": "thermal",
+    "format": "zpl",
+    "source_dpi": 203,
+    "bytes_base64": "XlhBXlBXODEyXkxMNDA2XkZPMzIsMjReQTBOLDMyLDIwXkZEW1tndWVzdF1dXkZTXlha",
+    "tokens": {"[[guest]]": "guest"}
+  }
+}

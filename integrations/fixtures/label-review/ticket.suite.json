@@ -1,0 +1,25 @@
+{
+  "schema": "vellum.verification.v1",
+  "target": {"format": "zpl", "dpi": 203},
+  "requirements": [{
+    "id": "seat-line",
+    "check": "emitted",
+    "binding": {"table": "tickets", "column": "seat"},
+    "channel": "text",
+    "element_id": "details"
+  }],
+  "cases": [{
+    "id": "two-seats",
+    "data": {
+      "event": {"type": "text", "value": "Matinee"},
+      "tickets": {"type": "lookup_table", "value": {
+        "key": "id",
+        "columns": {"id": "text", "seat": "text", "assigned": "boolean"},
+        "rows": [
+          {"id": {"type": "text", "value": "01"}, "seat": {"type": "text", "value": "B7"}, "assigned": {"type": "boolean", "value": true}},
+          {"id": {"type": "text", "value": "02"}, "seat": {"type": "text", "value": "B8"}, "assigned": {"type": "boolean", "value": true}}
+        ]
+      }}
+    }
+  }]
+}

@@ -8,6 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::*;
+mod analysis;
 mod fleet;
 use crate::{
     MIGRATIONS,
@@ -99,6 +100,7 @@ impl Issuer {
 }
 
 struct Service {
+    app: App,
     url: Url,
     client: Client,
     server: JoinHandle<()>,
@@ -126,10 +128,9 @@ impl Service {
             auth,
             claim_epoch: Some(epoch),
         };
+        let routes = router(app.clone(), surface, None);
         let server = tokio::spawn(async move {
-            axum::serve(listener, router(app, surface, None))
-                .await
-                .unwrap();
+            axum::serve(listener, routes).await.unwrap();
         });
         let client = Client::builder()
             .no_proxy()
@@ -137,6 +138,7 @@ impl Service {
             .build()
             .unwrap();
         Self {
+            app,
             url,
             client,
             server,
@@ -223,6 +225,35 @@ async fn success(response: Response, expected_change: bool) {
     assert_eq!(body, json!({"changed":expected_change}));
 }
 
+// A warm test binary can start before the disposable container accepts TCP.
+// Probe the actual mapped port and login. Never retry bad credentials, a wrong
+// database, a nonempty fixture, migration failures or test assertions.
+async fn ready_database(options: &PgConnectOptions) -> PgPool {
+    use std::{io::ErrorKind, time::Duration};
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match PgPool::connect_with(options.clone()).await {
+                Ok(db) => return db,
+                Err(sqlx::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionRefused
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionAborted
+                            | ErrorKind::UnexpectedEof
+                            | ErrorKind::BrokenPipe
+                    ) => {}
+                Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("57P03") => {}
+                Err(error) => panic!("disposable PostgreSQL connection failed: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("disposable PostgreSQL did not accept connections within 30 seconds")
+}
+
 async fn setup() -> (PgPool, PgPool, PgPool, Uuid) {
     init_http_tls();
     let url =
@@ -231,7 +262,7 @@ async fn setup() -> (PgPool, PgPool, PgPool, Uuid) {
     assert_eq!(parsed.host_str(), Some("127.0.0.1"));
     assert_eq!(parsed.path(), "/vellum_admin_fixture");
     let options = PgConnectOptions::from_str(&url).unwrap();
-    let db = PgPool::connect_with(options.clone()).await.unwrap();
+    let db = ready_database(&options).await;
     let empty: bool =
         sqlx::query_scalar("SELECT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public')")
             .fetch_one(&db)
@@ -241,12 +272,33 @@ async fn setup() -> (PgPool, PgPool, PgPool, Uuid) {
         empty,
         "this test requires an empty disposable fixture database"
     );
-    MIGRATIONS.run(&db).await.unwrap();
-    sqlx::raw_sql(include_str!("../../deploy/postgresql-grants.sql"))
+    // Exercise a real upgrade with existing work roles, not just an empty
+    // schema. The separate carton fixture exercises a fresh installation.
+    {
+        use sqlx::migrate::Migrate;
+        let mut connection = db.acquire().await.unwrap();
+        connection.ensure_migrations_table().await.unwrap();
+        for migration in MIGRATIONS.iter().take_while(|m| m.version < 11) {
+            connection.apply(migration).await.unwrap();
+        }
+    }
+    sqlx::raw_sql(include_str!("../../tests/fixture.sql"))
         .execute(&db)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!("../../tests/fixture.sql"))
+    let grants = async || {
+        sqlx::query_as::<_, (Uuid, Uuid, String)>(
+            "SELECT tenant_id, subject, role FROM memberships ORDER BY tenant_id, subject, role",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    };
+    let before = grants().await;
+    assert!(!before.is_empty());
+    MIGRATIONS.run(&db).await.unwrap();
+    assert_eq!(grants().await, before);
+    sqlx::raw_sql(include_str!("../../deploy/postgresql-grants.sql"))
         .execute(&db)
         .await
         .unwrap();
@@ -738,6 +790,8 @@ async fn enterprise_administration_over_http() {
             .await
             .unwrap();
     assert_eq!(exports, 4);
+
+    analysis::verify(&db, &api, &agents, &issuer, admin, &admin_token).await;
 
     sqlx::query(
         "DELETE FROM memberships WHERE tenant_id = $1 AND subject = $2 AND role = 'identity_admin'",

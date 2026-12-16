@@ -1,6 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod counter_handoff;
+mod label;
 mod migration;
 mod review;
 mod rfid;
@@ -42,6 +43,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect, preview or verify a label offline using a review API request.
+    Label(label::Label),
     /// Show an editable label, its bindings, and any import diagnostics.
     Inspect {
         input: PathBuf,
@@ -211,8 +214,20 @@ impl Render {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
-        Ok(()) => ExitCode::SUCCESS,
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // For label review exit 2 is reserved for a complete domain report.
+        // Keep clap's existing help and usage exits on all other commands.
+        Err(error)
+            if error.use_stderr() && std::env::args_os().nth(1).is_some_and(|s| s == "label") =>
+        {
+            let _ = error.print();
+            return ExitCode::FAILURE;
+        }
+        Err(error) => error.exit(),
+    };
+    match run(cli.command) {
+        Ok(code) => code,
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "vellum: {error}");
             ExitCode::FAILURE
@@ -220,8 +235,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> Result<()> {
-    match command {
+fn run(command: Command) -> Result<ExitCode> {
+    let result = match command {
+        Command::Label(args) => return args.run(),
         Command::Inspect {
             input,
             report,
@@ -301,7 +317,7 @@ fn run(command: Command) -> Result<()> {
             let compiled = render.compile(&input, format)?;
             diagnostics(&compiled.diagnostics)?;
             if managed.route.is_some() {
-                return managed.submit(&compiled);
+                return managed.submit(&compiled).map(|()| ExitCode::SUCCESS);
             }
             let job = PrintJob::new(&compiled)?;
             if let Some(target) = tcp {
@@ -325,7 +341,8 @@ fn run(command: Command) -> Result<()> {
         Command::Agent(agent) => agent.run(),
         Command::Queue(queue) => queue.run(),
         Command::Rfid(rfid) => rfid.run(),
-    }
+    };
+    result.map(|()| ExitCode::SUCCESS)
 }
 
 fn is_package(path: &Path) -> bool {

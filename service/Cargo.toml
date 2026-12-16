@@ -20,6 +20,7 @@ formats = { path = "../crates/formats" }
 hex = "0.4"
 ir = { path = "../crates/ir" }
 jsonwebtoken = { version = "9", default-features = false }
+label-review = { path = "../crates/label-review" }
 release-policy = { path = "../crates/release-policy" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 ring = "0.17"

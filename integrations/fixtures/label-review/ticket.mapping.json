@@ -1,0 +1,9 @@
+{
+  "tokens": [{"token": "[[Event]]", "field": "event"}],
+  "detail": {
+    "source_table": "Passes",
+    "table": "tickets",
+    "value": {"token": "[[Place]]", "column": "seat"},
+    "when": {"token": "[[Assigned]]", "column": "assigned"}
+  }
+}

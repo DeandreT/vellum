@@ -1,3 +1,7 @@
+mod review;
+
+pub use review::ReviewClientError;
+
 use std::{
     net::IpAddr,
     thread,
@@ -296,8 +300,8 @@ fn response_json<T: DeserializeOwned>(response: &mut Response<Body>) -> Result<T
         .map_err(|_| ClientError::Receipt)
 }
 
-fn response_error(response: &Response<Body>) -> ClientError {
-    let retry_after = response
+fn retry_after(response: &Response<Body>) -> Option<Duration> {
+    response
         .headers()
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -311,9 +315,12 @@ fn response_error(response: &Response<Body>) -> ClientError {
                         .ok()
                         .map(|date| date.duration_since(SystemTime::now()).unwrap_or_default())
                 })
-        });
+        })
+}
+
+fn response_error(response: &Response<Body>) -> ClientError {
     ClientError::Http {
         status: response.status().as_u16(),
-        retry_after,
+        retry_after: retry_after(response),
     }
 }

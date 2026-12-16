@@ -1,0 +1,32 @@
+{
+  "source": {
+    "kind": "template",
+    "template": {
+      "schema_version": 3, "name": "Tickets without detail",
+      "stock": {"width": 80, "height": 55},
+      "variables": {"tickets": {"kind": "lookup_table"}},
+      "elements": [{
+        "id": "heading", "bounds": {"x": 4, "y": 4, "width": 72, "height": 12},
+        "content": {"kind": "text", "text": "Seat B7", "style": {"size": 6}}
+      }]
+    }
+  },
+  "suite": {
+    "schema": "vellum.verification.v1",
+    "target": {"format":"zpl", "dpi":203},
+    "requirements": [{
+      "id":"seat-line", "check":"emitted", "binding":{"table":"tickets","column":"seat"},
+      "channel":"text", "element_id":"details"
+    }],
+    "cases": [{
+      "id":"two-seats",
+      "data":{"tickets":{"type":"lookup_table","value":{
+        "key":"id", "columns":{"id":"text","seat":"text"},
+        "rows":[
+          {"id":{"type":"text","value":"01"},"seat":{"type":"text","value":"B7"}},
+          {"id":{"type":"text","value":"02"},"seat":{"type":"text","value":"B8"}}
+        ]
+      }}}
+    }]
+  }
+}

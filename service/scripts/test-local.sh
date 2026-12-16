@@ -3,7 +3,18 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 database=vellum
-if [[ ${1:-} == --admin-only ]]; then
+review=false
+if [[ ${1:-} == --review ]]; then
+  # The signed API fixture has its own empty database and separate runtime roles.
+  # Finish it (including cleanup) before starting the normal PostgreSQL/Floci run.
+  shift
+  if [[ -v VELLUM_HANDOFF_AGENT_BIN || -v VELLUM_ROUTE_FIXTURE ]]; then
+    echo 'Review requires the standard carton fixture' >&2
+    exit 2
+  fi
+  bash "${BASH_SOURCE[0]}" --admin-only "$@"
+  review=true
+elif [[ ${1:-} == --admin-only ]]; then
   if [[ -v VELLUM_HANDOFF_AGENT_BIN ]]; then
     echo 'Restricted handoff cannot run with --admin-only' >&2
     exit 2
@@ -62,7 +73,13 @@ run_tests() {
   --include-ignored --nocapture --skip administration::tests::enterprise_administration_over_http \
   --skip administration::tests::fleet::site_fleet_over_http
 }
-if [[ -v VELLUM_HANDOFF_AGENT_BIN ]]; then
+if [[ $review == true ]]; then
+  run_tests "$@" | awk '
+    { print; fflush() }
+    /^LABEL_REVIEW_HTTP_OK$/ { proofs++ }
+    END { if (proofs != 1) { print "Expected one complete HTTP review fixture" > "/dev/stderr"; exit 1 } }
+  '
+elif [[ -v VELLUM_HANDOFF_AGENT_BIN ]]; then
   # A Cargo target or name filter can succeed with zero matching tests.
   run_tests "$@" | awk '
     { print; fflush() }

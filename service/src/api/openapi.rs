@@ -120,6 +120,7 @@ fn checked_package(template: &ir::Template, version: u16) -> RevisionPackage {
     let bytes = serde_json::to_vec(&package).unwrap();
     let request: RevisionPackage = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(request.verify().unwrap(), *template);
+    assert!(verify_portable(&request).is_ok());
     let body = serde_json::to_value(&request).unwrap();
     assert_eq!(body["manifest"]["package_version"], version);
     // Keep the canonical template, digest and length intact. Only verify()

@@ -81,6 +81,127 @@ fn compaction_and_font_diagnostics_are_scoped_to_the_original_cell() {
 }
 
 #[test]
+fn grid_and_underline_contours_do_not_supply_or_enlarge_text_masks() {
+    let (mut template, mut data) = orders();
+    let mm = |n| ir::Length::new(n, ir::Unit::Mm).unwrap();
+    template.schema_version = ir::RICH_TEXT_SCHEMA_VERSION;
+    template.stock_profile = Some(ir::StockProfile {
+        offset: ir::Point {
+            x: mm(2.),
+            y: mm(1.),
+        },
+        ..Default::default()
+    });
+    let Content::ShapedText { style, .. } = &template.elements[0].content else {
+        unreachable!()
+    };
+    template.elements[0].content = Content::RichText {
+        style: style.clone(),
+        spans: vec![ir::TextSpan {
+            text: "B7".into(),
+            font: None,
+            underline: false,
+        }],
+    };
+    let Content::RepeatRows { layout } = &mut template.elements[1].content else {
+        unreachable!()
+    };
+    layout.columns[0].x = mm(1.);
+    layout.columns[1].width = mm(33.);
+    let Some(Value::LookupTable(table)) = data.get_mut("order_lines") else {
+        unreachable!()
+    };
+    table.rows[0].insert("description".into(), Value::Text(String::new()));
+    let mut decorated = template.clone();
+    let Content::RichText { spans, .. } = &mut decorated.elements[0].content else {
+        unreachable!()
+    };
+    spans[0].underline = true;
+    let Content::RepeatRows { layout } = &mut decorated.elements[1].content else {
+        unreachable!()
+    };
+    layout.grid_inset = Some(mm(1.));
+    for format in [OutputFormat::Png, OutputFormat::Zpl] {
+        let before = compile_with_evidence(&template, &data, format, Default::default()).unwrap();
+        let after = compile_with_evidence(&decorated, &data, format, Default::default()).unwrap();
+        let plain = compile(&decorated, &data, format, Default::default()).unwrap();
+        assert_eq!(after.compiled.bytes, plain.bytes);
+        assert_ne!(after.compiled.bytes, before.compiled.bytes);
+        assert_eq!(after.raster_pixels, before.raster_pixels);
+        assert_eq!(after.evidence[0].bounds, before.evidence[0].bounds);
+        assert_eq!(after.evidence[0].outcome, Outcome::Emitted);
+        let ids = column(&after, "order_id");
+        assert!(ids[0].bounds.unwrap().x.mm() > 10.);
+        assert_eq!(ids[1].bounds, column(&before, "order_id")[1].bounds);
+        let empty = column(&after, "description")[0];
+        assert_eq!(empty.outcome, Outcome::Omitted);
+        assert_eq!(empty.bounds, None);
+    }
+}
+
+#[cfg(feature = "workstation")]
+#[test]
+fn linked_and_embedded_contours_share_raster_ink_but_not_cell_ownership() {
+    let (template, data) = orders();
+    let mut linked = template.clone();
+    let Content::ShapedText { style, .. } = &template.elements[0].content else {
+        unreachable!()
+    };
+    let latin = linked.fonts.get_mut(&style.font).unwrap();
+    let bytes = latin.bytes().to_vec();
+    let identity = formats::workstation::register(bytes.clone()).unwrap();
+    *latin = ir::EmbeddedFont::linked(identity, false, bytes).unwrap();
+    latin.discard_local_bytes(); // Require output-time resolution for both the heading and cells.
+
+    let mut covered = linked.clone();
+    let cover = &mut covered.elements[2];
+    let mm = |n| ir::Length::new(n, ir::Unit::Mm).unwrap();
+    cover.ink = ir::Ink::White;
+    cover.bounds = ir::Bounds {
+        x: mm(7.),
+        y: mm(9.),
+        width: mm(18.),
+        height: mm(8.),
+    };
+    let mut duplicate = covered.elements[0].clone();
+    duplicate.id = "duplicate".into();
+    covered.elements.push(duplicate);
+    for format in [OutputFormat::Png, OutputFormat::Zpl] {
+        let embedded = compile_with_evidence(&template, &data, format, Default::default()).unwrap();
+        let report = compile_with_evidence(&linked, &data, format, Default::default()).unwrap();
+        assert_eq!(report.compiled.bytes, embedded.compiled.bytes);
+        assert_eq!(report.raster_pixels, embedded.raster_pixels);
+        assert_eq!(report.evidence[0].outcome, Outcome::Emitted);
+        let ids = column(&report, "order_id");
+        assert_eq!(ids[0].fidelity, Fidelity::Exact);
+        assert_eq!(ids[2].outcome, Outcome::Filtered);
+        let mixed = column(&report, "description")[1];
+        assert_eq!(mixed.bounds, column(&embedded, "description")[1].bounds);
+        assert_eq!(mixed.fidelity, Fidelity::Substituted);
+        let erased = compile_with_evidence(&covered, &data, format, Default::default()).unwrap();
+        // Two identical linked headings cannot establish which one supplied the ink.
+        assert_eq!(erased.evidence[0].outcome, Outcome::Unknown);
+        assert_eq!(erased.evidence.last().unwrap().outcome, Outcome::Unknown);
+        let ids = column(&erased, "order_id");
+        assert_eq!(ids[0].fidelity, Fidelity::Occluded);
+        assert_eq!(ids[1].fidelity, Fidelity::Exact);
+        assert_eq!(column(&erased, "description")[0].fidelity, Fidelity::Exact);
+    }
+
+    // Only the embedded Han glyph stays a path. Linked Latin glyphs in
+    // both layers are represented by masks, never exported as curves.
+    let svg = compile(&linked, &data, OutputFormat::Svg, Default::default()).unwrap();
+    let svg = std::str::from_utf8(&svg.bytes).unwrap();
+    assert_eq!(svg.matches("<image ").count(), 2);
+    assert_eq!(svg.matches("<path ").count(), 1);
+    let pdf = compile(&linked, &data, OutputFormat::Pdf, Default::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&pdf.bytes);
+    assert!(pdf.contains("/SMask"));
+    assert!(!pdf.contains("/FontFile"));
+    formats::workstation::clear();
+}
+
+#[test]
 fn identical_text_copied_from_row_one_keeps_both_indices_and_never_selects_a_filtered_row() {
     let (mut template, mut data) = orders();
     let Some(Value::LookupTable(table)) = data.get_mut("order_lines") else {

@@ -7,6 +7,32 @@ as `vellum compile`. An expression on a text layer makes it a bound text
 layer; an expression on a barcode supplies its value to the selected
 symbology. Invalid JSON or an undeclared variable leaves the layer unchanged.
 
+## Review fonts before opening a label
+
+In Studio, choose **Open label** and select a `.btw` file. On the web, choose
+**Review label**. Compare the original family, weight and style with the face
+shown for each object. The short fingerprint distinguishes different versions
+of the same font. Optional mapping JSON uses the original names under `fonts`
+and `fields`.
+
+- On desktop, choose an exact installed face, or use **Link a local font**.
+  In a browser, select a local `.ttf` or `.otf` file. Studio checks the file
+  itself, not just its name.
+- To use a different family, check the proposed face and choose **Approve
+  replacement**. For example, a bold upright request needs a bold upright
+  face. Bundled Carlito is an option for regular and bold upright text.
+  Review spacing with the longest values you expect to use.
+- A font choice cannot resolve missing data, unsupported layout rules or
+  symbols that require reviewed artwork. Resolve those separately. **Cancel**
+  keeps your current draft.
+
+Open the copy, check the preview and choose **Save label**. A linked font
+is a reference, not an embedded font file. Selected files stay in memory
+until the application closes or the tab reloads. If Studio cannot find the
+same face when reopening a `.vpack` or `.vellum` file, select the original
+font again. A changed file needs a new decision. For layouts that must be
+checked against the source, reopen the original `.btw` and save a new copy.
+
 ## Preview and production
 
 In the web studio, choose a typed JSON file in **Variable data**, then select

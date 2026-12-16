@@ -110,6 +110,7 @@ fn open(d: Desk) -> impl IntoView {
     let loading = RwSignal::new(false);
     let error = RwSignal::new(None);
     let mapping = ImportFile::new();
+    let review = crate::app::font_review::Panel::new(generation, mapping.generation);
     let btw = move || pending.with(|file| file.as_ref().is_some_and(LocalFile::is_btw));
     view! {
         <label>"Choose a .vellum, .vpack or .btw file"
@@ -124,28 +125,24 @@ fn open(d: Desk) -> impl IntoView {
             <p>"Open as a draft. Save label creates an editable .vpack copy and leaves the original unchanged."</p>
             {mapping.control("Field and font mapping · optional JSON", ".json,application/json", "Clear mapping")}
         </Show>
+        {review.view()}
         <p role="alert" class="problem">{move ||error.get()}</p>
-        <button class="primary finish" disabled=move ||loading.get()||pending.with(Option::is_none)||mapping.blocked()
+        <button class="primary finish" disabled=move ||review.blocked()||loading.get()||pending.with(Option::is_none)||mapping.blocked()
             on:click=move |_|pending.with_untracked(|file|{
-                if let Some(file)=file && replace_allowed(d.studio,true){
-                    let btw = file.is_btw();
-                    match d.studio.try_update(|s| if btw {
-                        mapping.open_btw(s, file)
-                    } else {
-                        file.open(s, None)
-                    }) {
-                        Some(Ok(()))=>{
-                            d.opened();
-                            if btw {
-                                d.studio.with_untracked(crate::browser::store_url);
-                                d.status.set(Some(BTW_OPENED.into()));
-                            }
-                        },
+                if let Some(file)=file {
+                    error.set(None);
+                    if review.prepare(file,mapping,d.studio,||{
+                        d.opened();
+                        d.studio.with_untracked(crate::browser::store_url);
+                        d.status.set(Some(BTW_OPENED.into()));
+                    }) || !replace_allowed(d.studio,true){return;}
+                    match d.studio.try_update(|s|file.open(s,None)) {
+                        Some(Ok(()))=>d.opened(),
                         Some(Err(e))=>error.set(Some(format!("This label could not be opened. {e}"))),
                         None=>(),
                     }
                 }
-            })>"Open label"</button>
+            })>{move ||if btw() && !review.active() {"Review label"} else {"Open label"}}</button>
     }
 }
 

@@ -57,4 +57,5 @@ fn main() {
             }
         }
     });
+    formats::workstation::clear();
 }

@@ -243,4 +243,27 @@ fn review_reopens_exact_packages_without_carton_stock_or_manifest_shortcuts() {
         reopen(&pretty, Sha256Digest::of(&pretty)),
         Err(ApiError::Unavailable)
     ));
+
+    // A canonical, correctly pinned package can still depend on an exact
+    // workstation face. The worker must not consult its own font library.
+    let mut local = badge;
+    local.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;
+    let bytes = b"synthetic local font".to_vec();
+    let identity = ir::FontIdentity {
+        family: "Local".into(),
+        weight: 400,
+        italic: false,
+        sha256: Sha256Digest::of(&bytes),
+    };
+    local.fonts.insert(
+        identity.sha256.clone(),
+        ir::EmbeddedFont::linked(identity, false, bytes).unwrap(),
+    );
+    let linked = serde_json::to_vec(&RevisionPackage::new(&local).unwrap()).unwrap();
+    let digest = Sha256Digest::of(&linked);
+    RevisionPackage::reopen(&linked, &digest).unwrap();
+    assert!(matches!(
+        reopen(&linked, digest),
+        Err(ApiError::Unavailable)
+    ));
 }

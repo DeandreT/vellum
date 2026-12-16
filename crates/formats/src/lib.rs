@@ -2,7 +2,11 @@
 
 mod batch;
 mod btw;
+mod compatibility;
 pub use btw::BtwFormSources;
+pub use compatibility::{
+    FontResource, Preflight, matches_font_request, preflight, preflight_btw, relink,
+};
 pub mod evidence;
 pub use evidence::{EvidenceBudget, EvidenceError, Evidenced, compile_with_evidence};
 mod ingest;
@@ -18,6 +22,7 @@ mod svg;
 mod thermal;
 mod typography;
 mod vendor;
+pub mod workstation;
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -28,6 +33,7 @@ use thiserror::Error;
 pub use batch::{BatchPages, compile_batch_pdf};
 pub use migration::{
     FontMap, FontTarget, ImportMappings, MigrationOrigin, MigrationReport, StockMapping,
+    SymbolMapping,
 };
 pub use sheet::{SheetSelection, compile_sheet_pdf};
 pub use thermal::{
@@ -312,7 +318,7 @@ pub fn import_with_font_map(
         | InputFormat::Brother
         | InputFormat::Glabels
         | InputFormat::Nicelabel => vendor::import(format, bytes, options, fonts)?,
-        InputFormat::Btw => btw::import(bytes, fonts)?,
+        InputFormat::Btw => compatibility::import(bytes, fonts)?,
     };
     imported.template.validate()?;
     Ok(imported)

@@ -4,6 +4,16 @@
     "variables": {"guest": {"kind": "text", "has_default": false}},
     "layers": [{"element_id": "name", "kind": "field"}]
   },
+  "inspect-linked.json": {
+    "status": "blocked",
+    "identity": {
+      "source_kind": "template",
+      "input_sha256": "7999bb4284758ef51351e05a1665bce514a0c2cedb280f22dda3cc4cf0181101",
+      "template_sha256": "ccb54c659e3924b8b12a885b9d2c7233f510202e4dc7ac5e81a712b97223aec1"
+    },
+    "layers": [{"element_id": "name", "kind": "field"}],
+    "diagnostics": [{"code": "linked_font", "severity": "error", "stage": "source", "pointer": "/source/template/fonts", "location": {}}]
+  },
   "inspect-thermal.json": {
     "identity": {
       "input_sha256": "317f3f330b51b612c9dd644528eb862b7c4820a01afcebe1647a759a44968342",

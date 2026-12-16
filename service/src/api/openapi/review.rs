@@ -42,6 +42,7 @@ fn fixtures() -> Value {
     let mut inputs = json!({});
     for (name, text) in [
         ("inspect-badge", fixture!("inspect-badge")),
+        ("inspect-linked", fixture!("inspect-linked")),
         ("inspect-stored", fixture!("inspect-stored")),
         ("inspect-thermal", fixture!("inspect-thermal")),
         ("inspect-translation", fixture!("inspect-translation")),
@@ -90,6 +91,8 @@ pub(super) async fn samples(samples: &mut Value, spec: &Value) {
     source_bindings(samples, &inputs);
     previews(&mut samples["previewLabel"], &inputs);
     verifications(&mut samples["verifyLabel"], &inputs);
+    linked_fonts(samples, &inputs);
+    font_requirements(&mut samples["inspectLabel"], &inputs);
     unsupported_source(samples);
     invalid_requests(&inputs);
     invalid_reports(samples);
@@ -113,6 +116,7 @@ fn inspections(samples: &mut Value, inputs: &Value) {
     let template = &mut nullable["source"]["template"];
     template["operator_form"] = Value::Null;
     template["sheet"] = Value::Null;
+    template["font_uses"] = json!([]);
     template["variables"]["guest"]["default"] = Value::Null;
     template["elements"][0]["show_when"] = Value::Null;
     let normalized: InspectRequest = decode(&nullable);
@@ -169,7 +173,7 @@ fn translation_digests(spec: &Value, inputs: &Value) {
     // A Value round trip loses declaration order and numeric spelling. Compare
     // the published bytes directly with the typed serializer used for the pin.
     let vectors = &spec["components"]["schemas"]["TranslationDocument"]["x-vellum-digest-vectors"];
-    for name in ["template", "thermal", "mapped_thermal"] {
+    for name in ["template", "linked_template", "thermal", "mapped_thermal"] {
         let vector = &vectors[name];
         let document: review::TranslationDocument = decode(&vector["input"]);
         let bytes = serde_json::to_vec(&document).unwrap();
@@ -191,6 +195,96 @@ fn translation_digests(spec: &Value, inputs: &Value) {
         translation.fragments.clear();
         translation.metadata = Default::default();
         request.validate().unwrap();
+    }
+}
+
+fn linked_fonts(samples: &mut Value, inputs: &Value) {
+    let input = &inputs["inspect-linked"];
+    let document: review::TranslationDocument = decode(&input["source"]);
+    let mut translated = inputs["inspect-translation"].clone();
+    let translation = &mut translated["source"]["translation"];
+    translation["document"] = input["source"].clone();
+    translation["document_sha256"] = json!(document.sha256().unwrap());
+    translation["metadata"] = json!({});
+    translation["fragments"] = json!([]);
+    for (name, request) in [("linked", input), ("translated-linked", &translated)] {
+        let inspect: InspectRequest = decode(request);
+        let report = review::inspect_label(&inspect).unwrap();
+        assert_eq!(report.status, review::InspectStatus::Blocked);
+        samples["inspectLabel"][format!("request:{name}")] = request.clone();
+        samples["inspectLabel"][format!("request:normalized-{name}")] = json!(inspect);
+        samples["inspectLabel"][format!("200:{name}")] = wire(report);
+        let mut preview = inputs["preview-badge"].clone();
+        preview["source"] = request["source"].clone();
+        preview["strict"] = json!(false);
+        let report = review::preview_label(&decode(&preview)).unwrap();
+        assert!(matches!(report, review::PreviewResponse::Blocked { .. }));
+        samples["previewLabel"][format!("request:{name}")] = preview;
+        samples["previewLabel"][format!("200:{name}")] = wire(report);
+        let mut verify = samples["verifyLabel"]["request:pass"].clone();
+        verify["source"] = request["source"].clone();
+        let report = review::verify_label(&decode(&verify)).unwrap();
+        assert_eq!(report.verdict, review::Verdict::Inconclusive);
+        samples["verifyLabel"][format!("request:{name}")] = verify;
+        samples["verifyLabel"][format!("200:{name}")] = wire(report);
+    }
+
+    // A valid local authoring package is neither publishable nor reviewable.
+    let review::TranslationDocument::Template { template } = document else {
+        unreachable!()
+    };
+    let package = ir::RevisionPackage::new(&template).unwrap();
+    assert!(package.verify().is_ok());
+    assert!(crate::api::verify_portable(&package).is_err());
+    let bytes = serde_json::to_vec(&package).unwrap();
+    let mut pin: review::Source = decode(&inputs["inspect-stored"]["source"]);
+    let review::Source::StoredVersion(pin) = &mut pin else {
+        unreachable!()
+    };
+    pin.package_sha256 = ir::Sha256Digest::of(&bytes);
+    let Err(error) = review::ResolvedVersion::reopen(pin, Uuid::from_u128(42), &bytes) else {
+        panic!("a stored package with a local link must not reopen");
+    };
+    assert_eq!(error, ReviewError::InvalidSnapshot);
+    assert_eq!(
+        ApiError::from(error).into_response().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let error = review::inspect_label(&InspectRequest {
+        source: package.into(),
+        strict: false,
+    })
+    .unwrap_err();
+    assert_eq!(error, ReviewError::InvalidRequest("/source/package"));
+    assert_eq!(
+        ApiError::from(error).into_response().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+fn font_requirements(samples: &mut Value, inputs: &Value) {
+    // A v1 design can retain source requirements without retaining font assets.
+    let mut request = inputs["inspect-badge"].clone();
+    let usage = &inputs["inspect-linked"]["source"]["template"]["font_uses"][0];
+    request["source"]["template"]["font_uses"] = json!([usage]);
+    for (name, mapped, strict) in [
+        ("unresolved", false, false),
+        ("monospace", true, true),
+        ("exploratory", true, false),
+    ] {
+        let usage = &mut request["source"]["template"]["font_uses"][0];
+        usage["digest"] = Value::Null;
+        usage["monospace"] = json!(mapped);
+        request["strict"] = json!(strict);
+        let report = review::inspect_label(&decode(&request)).unwrap();
+        let expected = if mapped && !strict {
+            review::InspectStatus::Ready
+        } else {
+            review::InspectStatus::Blocked
+        };
+        assert_eq!(report.status, expected);
+        samples[format!("request:{name}")] = request.clone();
+        samples[format!("200:{name}")] = wire(report);
     }
 }
 

@@ -106,6 +106,10 @@ try {
             }
         }
         $readme = Get-Content README.md -Raw
+        $carlito = Join-Path $PSScriptRoot '../crates/formats/assets/carlito/OFL.txt'
+        if ((Get-FileHash 'THIRD-PARTY-NOTICES\Carlito-OFL.txt').Hash -ne (Get-FileHash $carlito).Hash) {
+            throw 'The extracted ZIP does not contain the original Carlito copyright and license.'
+        }
         if ($readme.Contains('(PILOT.md)')) {
             Get-Item -LiteralPath PILOT.md | Out-Null
         }

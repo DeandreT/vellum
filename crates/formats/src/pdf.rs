@@ -285,6 +285,7 @@ fn paint_items<'a>(
     scene: &mut Scene<'a>,
 ) -> Result<(), FormatError> {
     let mut substituted = BTreeSet::new();
+    let mut remaining = ir::MAX_PIXELS;
     for item in &scene.items {
         let el = item.element;
         let (w, h) = (el.bounds.width.mm(), el.bounds.height.mm());
@@ -314,8 +315,39 @@ fn paint_items<'a>(
                 }
             }
             Resolved::ShapedText(outline) => {
-                for glyph in outline {
-                    for curve in glyph {
+                if let Some(mask) = crate::raster::linked_mask(outline, w, h, &mut remaining)? {
+                    let len = mask.pixels().len();
+                    document.charge(len * 6)?;
+                    let image = |bytes| {
+                        Stream::new(
+                            dictionary! {
+                                "Type" => "XObject", "Subtype" => "Image",
+                                "Width" => i64::from(mask.width()), "Height" => i64::from(mask.height()),
+                                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8
+                            },
+                            bytes,
+                        )
+                    };
+                    let mut alpha = image(mask.pixels().iter().map(|p| p.alpha()).collect());
+                    alpha
+                        .compress()
+                        .map_err(|e| FormatError::render(&el.id, e))?;
+                    let mut ink = image(vec![(color * 255.) as u8; len]);
+                    ink.dict
+                        .set("SMask", Object::Reference(document.doc.add_object(alpha)));
+                    ink.compress().map_err(|e| FormatError::render(&el.id, e))?;
+                    let name = format!("Glyph{}", images.len());
+                    images.set(
+                        name.as_str(),
+                        Object::Reference(document.doc.add_object(ink)),
+                    );
+                    pdf.op("q", vec![])?;
+                    pdf.nums("cm", &[w, 0., 0., -h, 0., h])?;
+                    pdf.op("Do", vec![Object::Name(name.into_bytes())])?;
+                    pdf.op("Q", vec![])?;
+                }
+                for glyph in outline.iter().filter(|g| !g.linked) {
+                    for curve in &glyph.curves {
                         match *curve {
                             Curve::Move(x, y) => pdf.nums("m", &[x, y]),
                             Curve::Line(x, y) => pdf.nums("l", &[x, y]),

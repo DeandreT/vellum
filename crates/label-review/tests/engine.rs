@@ -35,6 +35,23 @@ fn frozen_requests_match_projections_and_do_not_echo_records() {
     );
     assert_eq!(info.layers[0].bindings[0].role, Role::Value);
     assert_eq!(info.layers[0].bindings[0].channel, Some(Channel::Text));
+    let linked: InspectRequest =
+        serde_json::from_str(include_str!("../fixtures/inspect-linked.json")).unwrap();
+    let report = inspect_label(&linked).unwrap();
+    projection(
+        &serde_json::to_value(&report).unwrap(),
+        &expected["inspect-linked.json"],
+    );
+    let wire = serde_json::to_string(&report).unwrap();
+    for private in [
+        "Sample Face",
+        "Sample Symbols",
+        "Title",
+        "square",
+        "c6d82d2b",
+    ] {
+        assert!(!wire.contains(private));
+    }
     for (name, raw) in [
         (
             "inspect-thermal.json",

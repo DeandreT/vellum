@@ -24,6 +24,10 @@ pub(super) fn compile(
     pointer: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<Evidenced>, ReviewError> {
+    // Fail closed even if a future entry point bypasses source preparation.
+    if super::fonts::has_links(template) {
+        return Err(ReviewError::InvalidRequest("/source"));
+    }
     let format = match target {
         TargetFormat::Png => OutputFormat::Png,
         TargetFormat::Zpl => OutputFormat::Zpl,

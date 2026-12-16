@@ -266,7 +266,7 @@ pub(crate) async fn pin_revision(
     tenant: Uuid,
     package: &RevisionPackage,
 ) -> Result<Sha256Digest, ApiError> {
-    package.verify().map_err(|_| ApiError::Invalid)?;
+    verify_portable(package)?;
     let bytes = serde_json::to_vec(package).map_err(|_| ApiError::Invalid)?;
     if bytes.len() > MAX_CONTENT {
         return Err(ApiError::Invalid);
@@ -278,6 +278,20 @@ pub(crate) async fn pin_revision(
         .await
         .map_err(unavailable)?;
     Ok(sha256)
+}
+
+// Local authoring copies may depend on workstation-only resources. Both
+// publication and release candidates must be reproducible by the service.
+fn verify_portable(package: &RevisionPackage) -> Result<(), ApiError> {
+    let template = package.verify().map_err(|_| ApiError::Invalid)?;
+    if template
+        .fonts
+        .values()
+        .any(|asset| asset.linked_identity().is_some())
+    {
+        return Err(ApiError::Invalid);
+    }
+    Ok(())
 }
 
 pub(crate) async fn retain_revision(
@@ -763,6 +777,28 @@ async fn job_status(
 #[cfg(test)]
 mod tests {
     use super::Submit;
+
+    #[test]
+    fn local_face_references_are_not_publishable() {
+        let mut template =
+            ir::Template::from_json(include_bytes!("../../examples/carton-4x6.vellum")).unwrap();
+        let package = ir::RevisionPackage::new(&template).unwrap();
+        assert!(super::verify_portable(&package).is_ok());
+        let bytes = b"local only".to_vec();
+        let id = ir::FontIdentity {
+            family: "Local".into(),
+            weight: 400,
+            italic: false,
+            sha256: ir::Sha256Digest::of(&bytes),
+        };
+        template.schema_version = ir::TYPOGRAPHY_SCHEMA_VERSION;
+        template.fonts.insert(
+            id.sha256.clone(),
+            ir::EmbeddedFont::linked(id, true, bytes).unwrap(),
+        );
+        let package = ir::RevisionPackage::new(&template).unwrap();
+        assert!(super::verify_portable(&package).is_err());
+    }
 
     #[test]
     fn original_carton_request_keeps_its_canonical_idempotency_bytes() {

@@ -2,6 +2,7 @@
 //! printer paths are involved. The target compiler owns the actual raster budget.
 
 mod checks;
+pub(super) mod fonts;
 mod input;
 mod render;
 mod source;

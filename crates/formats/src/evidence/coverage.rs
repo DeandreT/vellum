@@ -10,26 +10,27 @@ use super::{EvidenceBudget, Fidelity, Stop};
 use crate::{
     FormatError, raster,
     scene::{Item, Rect, Resolved, dot_scale},
-    typography::Curve,
+    typography::{Contour, Curve},
 };
 
 pub(super) struct Target {
     pub entries: Range<usize>,
     pub channel: BindingChannel,
-    /// Index into this layer's outline. The row grid isn't part of any cell.
-    pub glyphs: Option<Range<usize>>,
+    /// Exact contour range in the original outline, including linked glyphs.
+    /// Never include underline rules, row borders or a neighbouring cell.
+    pub glyphs: Range<usize>,
     pub area: Rect,
 }
 
 /// The control hull encloses every curve. This is only the allocation window;
 /// final reported bounds come from the rasterized glyphs inside it.
-pub(super) fn outline_area(outline: &[Vec<Curve>]) -> Option<Rect> {
+pub(super) fn outline_area(outline: &[Contour]) -> Option<Rect> {
     let mut extent = None;
     let mut point = |x, y| {
         let p = Rect { x, y, w: 0., h: 0. };
         extent = Some(extent.map_or(p, |previous| union(previous, p)));
     };
-    for curve in outline.iter().flatten() {
+    for curve in outline.iter().flat_map(|glyph| &glyph.curves) {
         match *curve {
             Curve::Move(x, y) | Curve::Line(x, y) => point(x, y),
             Curve::Cubic([a, b, c, d, x, y]) => {
@@ -105,8 +106,7 @@ impl Mask {
         // cannot occupy a target dot. Do not upgrade that cell to exact.
         let mut mismatch = !complete;
         if let Resolved::ShapedText(paths) = &item.resolved {
-            let range = target.glyphs.clone().unwrap_or(0..paths.len());
-            mismatch |= paths.get(range).is_none_or(|paths| {
+            mismatch |= paths.get(target.glyphs.clone()).is_none_or(|paths| {
                 paths.iter().any(|path| {
                     outline_area(std::slice::from_ref(path))
                         .is_none_or(|r| r.w * scale < 1. || r.h * scale < 1.)

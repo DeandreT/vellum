@@ -357,27 +357,11 @@ impl Pen<'_> {
         }
     }
 
-    fn outline(&mut self, outline: &[Vec<Curve>]) {
+    // Both raster output and evidence replay the original contour sequence.
+    // Only SVG/PDF split linked glyphs into a separate export mask.
+    fn outline(&mut self, outline: &[crate::typography::Contour]) {
         for glyph in outline {
-            let mut path = PathBuilder::new();
-            for curve in glyph {
-                match *curve {
-                    Curve::Move(x, y) => path.move_to(x as f32, y as f32),
-                    Curve::Line(x, y) => path.line_to(x as f32, y as f32),
-                    Curve::Cubic(points) => {
-                        let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
-                        path.cubic_to(x1, y1, x2, y2, x, y);
-                    }
-                    Curve::Close => path.close(),
-                }
-            }
-            self.path(
-                path.finish(),
-                ShapeStyle {
-                    fill: true,
-                    stroke: ir::Length::ZERO,
-                },
-            );
+            paint_glyph(self, &glyph.curves);
         }
     }
 
@@ -447,7 +431,7 @@ pub(crate) fn draw_mask(
     dpi: Dpi,
     (left, top): (i32, i32),
     channel: BindingChannel,
-    glyphs: Option<Range<usize>>,
+    glyphs: Range<usize>,
     budget: &EvidenceBudget<'_>,
 ) -> Result<bool, FormatError> {
     let scale = dot_scale(dpi);
@@ -468,8 +452,7 @@ pub(crate) fn draw_mask(
             Ok(style.size.mm() * 0.62 * scale >= 8.)
         }
         (Resolved::ShapedText(outline), BindingChannel::Text) => {
-            let range = glyphs.unwrap_or(0..outline.len());
-            let Some(cell) = outline.get(range) else {
+            let Some(cell) = outline.get(glyphs) else {
                 return Ok(false);
             };
             pen.outline(cell);
@@ -492,6 +475,59 @@ pub(crate) fn draw_mask(
         }
         _ => Ok(false),
     }
+}
+
+/// Only glyphs derived from local bytes are painted into the transparent mask.
+/// Grid lines, underline rules and embedded faces remain vector paths.
+pub(crate) fn linked_mask(
+    outline: &crate::typography::Outline,
+    w: f64,
+    h: f64,
+    remaining: &mut usize,
+) -> Result<Option<Pixmap>, FormatError> {
+    if !outline.iter().any(|g| g.linked) {
+        return Ok(None);
+    }
+    let (width, height) = dimensions(w, h, Dpi::try_from(600)?)?;
+    *remaining = remaining
+        .checked_sub(width as usize * height as usize)
+        .ok_or_else(|| FormatError::render("text", "600 dpi glyph mask limit exceeded"))?;
+    let mut mask = Pixmap::new(width, height)
+        .ok_or_else(|| FormatError::render("text", "glyph mask allocation failed"))?;
+    let mut pen = Pen {
+        canvas: &mut mask,
+        shade: 0,
+        transform: Transform::from_scale(
+            (f64::from(width) / w) as f32,
+            (f64::from(height) / h) as f32,
+        ),
+    };
+    for glyph in outline.iter().filter(|g| g.linked) {
+        paint_glyph(&mut pen, &glyph.curves);
+    }
+    Ok(Some(mask))
+}
+
+fn paint_glyph(pen: &mut Pen<'_>, curves: &[Curve]) {
+    let mut path = PathBuilder::new();
+    for curve in curves {
+        match *curve {
+            Curve::Move(x, y) => path.move_to(x as f32, y as f32),
+            Curve::Line(x, y) => path.line_to(x as f32, y as f32),
+            Curve::Cubic(points) => {
+                let [x1, y1, x2, y2, x, y] = points.map(|v| v as f32);
+                path.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            Curve::Close => path.close(),
+        }
+    }
+    pen.path(
+        path.finish(),
+        ShapeStyle {
+            fill: true,
+            stroke: ir::Length::ZERO,
+        },
+    );
 }
 
 fn draw(

@@ -22,7 +22,8 @@ pub use package::{
 pub use rows::{REPEATING_ROWS_SCHEMA_VERSION, RowColumn, RowsLayout};
 pub use sheet::{SheetCell, SheetPreset};
 pub use typography::{
-    EmbeddedFont, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow, TextSpan, TypographyStyle,
+    EmbeddedFont, FontIdentity, FontUse, MAX_EMBEDDED_FONT_BYTES, TextDirection, TextOverflow,
+    TextSpan, TypographyStyle,
 };
 pub use units::{Dpi, Length, Unit};
 pub use values::{
@@ -535,6 +536,8 @@ pub struct Template {
     pub sheet: Option<SheetPreset>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fonts: std::collections::BTreeMap<Sha256Digest, EmbeddedFont>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub font_uses: Vec<FontUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_form: Option<OperatorForm>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -558,6 +561,7 @@ impl Template {
             elements: Vec::new(),
             sheet: None,
             fonts: Default::default(),
+            font_uses: Vec::new(),
             operator_form: None,
             groups: LayerGroups::new(),
             locked_layers: BTreeSet::new(),

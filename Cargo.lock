@@ -2266,6 +2266,7 @@ dependencies = [
  "expr",
  "flate2",
  "font8x8",
+ "fontdb 0.23.0",
  "ir",
  "lopdf",
  "png 0.18.1",

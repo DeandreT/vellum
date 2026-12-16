@@ -58,6 +58,7 @@ def verify(output):
         assert any(phrase in p.read_text() for p in output.glob(f"{name}-*/SOURCE-NOTICES.txt"))
     trunk = Path("scripts/release-notices/trunk-LICENSE-MIT")
     assert (output / trunk.name).read_bytes() == trunk.read_bytes()
+    assert (output / "Carlito-OFL.txt").read_bytes() == Path("crates/formats/assets/carlito/OFL.txt").read_bytes()
     assert (output / "rust-standard-library/COPYRIGHT-library.html").stat().st_size
     assert (output / "rust-standard-library/licenses/MIT.txt").stat().st_size
     print(f"Verified locked Studio notices for {len(packages)} third-party packages")

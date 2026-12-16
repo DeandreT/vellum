@@ -94,6 +94,16 @@ impl<'a> Prepared<'a> {
                     .map_err(|_| ReviewError::InvalidRequest("/source"))?;
                 prepared.identity.template_sha256 = Some(Sha256Digest::of(&bytes));
             }
+            // Apply the same portability gate to native IR, reopened packages
+            // and both raw and translated imports. Keep structural inspection.
+            if let Some(issue) =
+                super::fonts::finding(source, template, prepared.identity.strict, context)?
+            {
+                if issue.severity == Severity::Error {
+                    prepared.block(Verdict::Inconclusive);
+                }
+                prepared.diagnostics.push(issue);
+            }
         }
         if let Source::Translation { translation } = source {
             prepared.translation(translation, context)?;

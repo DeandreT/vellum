@@ -1,5 +1,5 @@
 use expr::{BindingTrace, Bindings};
-use ir::{BindingRole, Bounds, Element, Length, RowsLayout, Template, Value};
+use ir::{BindingRole, Bounds, Element, Length, RowsLayout, Value};
 
 use crate::{
     Diagnostic, FormatError,
@@ -13,11 +13,11 @@ const SLACK_MM: f64 = 0.000_000_5;
 pub(crate) fn layout(
     element: &Element,
     layout: &RowsLayout,
-    template: &Template,
+    assets: &std::collections::BTreeMap<ir::Sha256Digest, ir::EmbeddedFont>,
     bindings: &Bindings<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     charge: impl Fn(usize) -> Result<(), FormatError>,
-    mut trace: Option<&mut Trace<'_>>,
+    mut trace: Option<(&mut Trace<'_>, Bounds)>,
 ) -> Result<Outline, FormatError> {
     let id = &element.id;
     let table = bindings
@@ -75,7 +75,7 @@ pub(crate) fn layout(
                         format!("{} visibility", describe_row())
                     })
                 })?;
-            if let (Some(trace), Some(reads)) = (&mut trace, reads) {
+            if let (Some((trace, _)), Some(reads)) = (&mut trace, reads) {
                 trace.row_condition(id, row_number, visible.then_some(kept + 1), reads)?;
                 if !visible {
                     trace.filtered(id, layout, row_number, bindings)?;
@@ -119,23 +119,23 @@ pub(crate) fn layout(
                 id,
                 bounds,
                 &column.style,
-                &template.fonts,
+                assets,
                 diagnostics,
                 &charge,
             )?;
             for glyph in &mut cell {
-                operations += glyph.len();
+                operations += glyph.curves.len();
                 if operations > MAX_OUTLINE_OPS {
                     return Err(FormatError::render(
                         id,
                         "repeating rows exceed the outline complexity limit",
                     ));
                 }
-                for curve in glyph {
+                for curve in &mut glyph.curves {
                     curve.translate(column.x.mm(), y);
                 }
             }
-            if let (Some(trace), Some(reads)) = (&mut trace, reads) {
+            if let (Some((trace, placed)), Some(reads)) = (&mut trace, reads) {
                 trace.cell(
                     element,
                     reads,
@@ -143,7 +143,7 @@ pub(crate) fn layout(
                         original: row_number,
                         shown: kept,
                         text: &text,
-                        placed: template.placed_bounds(element.bounds)?,
+                        placed: *placed,
                         first_glyph: outline.len(),
                         glyphs: &cell,
                         diagnostics: first_diagnostic..diagnostics.len(),
@@ -170,13 +170,16 @@ pub(crate) fn layout(
                 ));
             }
             charge(5 * std::mem::size_of::<Curve>())?;
-            outline.push(vec![
-                Curve::Move(x, y),
-                Curve::Line(x + w, y),
-                Curve::Line(x + w, y + h),
-                Curve::Line(x, y + h),
-                Curve::Close,
-            ]);
+            outline.push(typography::Contour {
+                linked: false,
+                curves: vec![
+                    Curve::Move(x, y),
+                    Curve::Line(x + w, y),
+                    Curve::Line(x + w, y + h),
+                    Curve::Line(x, y + h),
+                    Curve::Close,
+                ],
+            });
             Ok(())
         };
         for row in 0..=kept {

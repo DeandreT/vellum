@@ -101,6 +101,7 @@ impl<'a> Scene<'a> {
         if format.is_thermal() {
             crate::thermal::require_monochrome(template)?;
         }
+        let assets = crate::compatibility::resolve(template)?;
         let bindings =
             Bindings::new(&template.variables, record).map_err(|source| FormatError::Binding {
                 element: "record".into(),
@@ -169,6 +170,7 @@ impl<'a> Scene<'a> {
             let absent = !visible && matches!(element.show_when, Some(ir::Expr::Present(_)));
             let mut thermal_underlines = Vec::new();
             let mut outlined_text = None;
+            let mut first_glyph = 0;
             let resolved = match &element.content {
                 Content::Text { text, style } => {
                     charge(text.len())?;
@@ -198,7 +200,7 @@ impl<'a> Scene<'a> {
                         &element.id,
                         element.bounds,
                         style,
-                        &template.fonts,
+                        &assets,
                         &mut scene.diagnostics,
                         &charge,
                     )?;
@@ -213,7 +215,7 @@ impl<'a> Scene<'a> {
                         &element.id,
                         bounds,
                         style,
-                        &template.fonts,
+                        &assets,
                         &mut scene.diagnostics,
                         &charge,
                     )?;
@@ -222,6 +224,10 @@ impl<'a> Scene<'a> {
                         // Only the printer rasterizer replaces them with device-aligned marks.
                         outline.drain(..marks.len());
                         thermal_underlines = marks;
+                    } else {
+                        // Keep PNG/SVG/PDF paint intact, but an underline alone
+                        // is not evidence of the text it decorates.
+                        first_glyph = marks.len();
                     }
                     if reads.is_some() {
                         outlined_text = Some(spans.iter().map(|span| span.text.as_str()).collect());
@@ -231,11 +237,11 @@ impl<'a> Scene<'a> {
                 Content::RepeatRows { layout } => Resolved::ShapedText(rows::layout(
                     element,
                     layout,
-                    template,
+                    &assets,
                     &bindings,
                     &mut scene.diagnostics,
                     &charge,
-                    scene.trace.as_mut(),
+                    scene.trace.as_mut().map(|trace| (trace, bounds)),
                 )?),
                 Content::Barcode { value, style } if absent => {
                     bindings
@@ -316,7 +322,7 @@ impl<'a> Scene<'a> {
                 thermal_underlines,
             };
             if let (Some(trace), Some(reads)) = (&mut scene.trace, reads) {
-                trace.layer(&item, visible, reads, outlined_text.as_deref())?;
+                trace.layer(&item, visible, reads, outlined_text.as_deref(), first_glyph)?;
             }
             // A hidden layer still undergoes binding, geometry, font and work checks.
             if visible {

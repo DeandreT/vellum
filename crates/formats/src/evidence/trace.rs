@@ -13,7 +13,7 @@ use super::{
 use crate::{
     Diagnostic, FormatError, OutputFormat,
     scene::{Item, Rect, Resolved, estimate_width, text_lines},
-    typography::Curve,
+    typography::Contour,
 };
 
 /// A channel is only a candidate until the selected exporter confirms it.
@@ -23,7 +23,7 @@ struct Candidate<'a> {
     repeat_row: Option<usize>,
     output_row: Option<usize>,
     region: Option<Rect>,
-    glyphs: Option<Range<usize>>,
+    glyphs: Range<usize>,
     diagnostics: Range<usize>,
     uncertain_binding: bool,
     outcome: Outcome,
@@ -38,7 +38,7 @@ impl<'a> Candidate<'a> {
             repeat_row: None,
             output_row: None,
             region: None,
-            glyphs: None,
+            glyphs: 0..0,
             diagnostics: 0..0,
             uncertain_binding: false,
             outcome,
@@ -53,7 +53,7 @@ pub(crate) struct CellOutput<'a> {
     pub text: &'a str,
     pub placed: Bounds,
     pub first_glyph: usize,
-    pub glyphs: &'a [Vec<Curve>],
+    pub glyphs: &'a [Contour],
     pub diagnostics: Range<usize>,
 }
 
@@ -278,7 +278,7 @@ impl<'a> Trace<'a> {
         candidate.output_row = Some(output.shown);
         candidate.region =
             outline_area(output.glyphs).map(|r| r.on_page(element.rotation, output.placed));
-        candidate.glyphs = Some(output.first_glyph..output.first_glyph + output.glyphs.len());
+        candidate.glyphs = output.first_glyph..output.first_glyph + output.glyphs.len();
         candidate.diagnostics = output.diagnostics;
         candidate.text = Some(output.text);
         self.record(candidate, reads.inputs)
@@ -290,6 +290,7 @@ impl<'a> Trace<'a> {
         visible: bool,
         reads: BindingTrace<'_>,
         outlined_text: Option<&str>,
+        first_glyph: usize,
     ) -> Result<(), FormatError> {
         let element = item.element;
         let state = if visible {
@@ -366,7 +367,9 @@ impl<'a> Trace<'a> {
                 candidate.channel = Some(BindingChannel::Text);
                 candidate.text = outlined_text;
                 if let Resolved::ShapedText(outline) = &item.resolved {
-                    candidate.region = outline_area(outline).map(|area| item.on_page(area));
+                    candidate.glyphs = first_glyph..outline.len();
+                    candidate.region =
+                        outline_area(&outline[first_glyph..]).map(|area| item.on_page(area));
                 }
             }
             Content::Raster { .. } | Content::RgbRaster { .. } | Content::Vector { .. }
@@ -434,15 +437,25 @@ impl<'a> Trace<'a> {
         Ok(())
     }
 
+    fn decorations(&mut self, item: &Item<'_>, paths: &[Contour]) -> Result<(), FormatError> {
+        for path in paths {
+            if let Some(rect) = outline_area(std::slice::from_ref(path)) {
+                self.decoration(item.on_page(rect))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn capture(&mut self, item: &Item<'_>, page: &Pixmap) -> Result<(), FormatError> {
         self.check()?;
         if let Some(targets) = self.pending.remove(&item.element.id) {
-            // Row grid paths follow the last cell. They can affect other
-            // outputs, but cannot count as ink for any individual cell.
-            let mut end = None;
+            // Layout emits ranges in paint order. Underlines before rich glyphs
+            // and grid lines after cells can interfere, but never prove output.
+            let mut end = 0;
             for target in targets {
-                if let Some(range) = &target.glyphs {
-                    end = Some(range.end);
+                if let Resolved::ShapedText(paths) = &item.resolved {
+                    self.decorations(item, &paths[end..target.glyphs.start])?;
+                    end = target.glyphs.end;
                 }
                 let mask = if item.element.ink == Ink::Black && !item.element.reverse {
                     let mask =
@@ -454,12 +467,8 @@ impl<'a> Trace<'a> {
                 };
                 self.paints.push(Paint::raster(target, mask));
             }
-            if let (Some(end), Resolved::ShapedText(paths)) = (end, &item.resolved) {
-                for path in &paths[end..] {
-                    if let Some(rect) = outline_area(std::slice::from_ref(path)) {
-                        self.decoration(item.on_page(rect))?;
-                    }
-                }
+            if let Resolved::ShapedText(paths) = &item.resolved {
+                self.decorations(item, &paths[end..])?;
             }
         } else if matches!(item.resolved, Resolved::Other)
             || matches!(&item.resolved, Resolved::ShapedText(paths) if !paths.is_empty())

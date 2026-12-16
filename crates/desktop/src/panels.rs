@@ -886,7 +886,7 @@ pub fn import_panel(view: &Desktop, cx: &mut Context<Desktop>) -> impl IntoEleme
             .when(view.busy, |button| button.opacity(0.45))
             .on_click(cx.listener(|view, _, _, cx| view.insert_artwork(cx))))
         .child(div().text_color(rgb(MUTED)).text_size(px(11.0)).child(
-            "For .btw files, use the JSON mapping for fields and fonts. Review the layout, then use Save label to keep an editable .vpack copy."
+            "For .btw files, review fonts and layout before opening. A mapping file can supply field names and font choices. Save label creates an editable .vpack copy."
         ))
         .child(heading("RESULT","Import diagnostics"))
         .children(view.import_error.iter().map(|message| {

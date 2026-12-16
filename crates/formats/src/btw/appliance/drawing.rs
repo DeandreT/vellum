@@ -3,6 +3,8 @@ use crate::ingest::{bounds, mm, point};
 use face::Face;
 use ir::{Align, Content, Ink, Length, PathOp, Position, ShapeStyle};
 
+pub(super) mod television;
+
 pub(super) struct Object {
     pub name: String,
     pub layer: [u8; 16],
@@ -20,6 +22,7 @@ struct Part {
     dx: f64,
     dy: f64,
     condition: Option<Expr>,
+    replacement: bool,
 }
 impl Part {
     fn new(content: Content, width: f64, height: f64) -> Self {
@@ -31,6 +34,7 @@ impl Part {
             dx: 0.,
             dy: 0.,
             condition: None,
+            replacement: false,
         }
     }
 }
@@ -406,13 +410,21 @@ fn text(
         r.expect(&[255; 2])?;
     }
     r.expect(&[255; 6])?;
-    let mut record = Reader(r.take(307)?);
+    let settings = r.take(307)?;
+    let mut record = Reader(settings);
     require(record.dword()? == 0)?;
     record.take(122)?;
     if n > 1 {
         return scale(runs, obj.anchor);
     }
     let mut face = Face::read(record, b, &obj.name, fonts)?;
+    if face.replacement() && !television::known_settings(settings) {
+        b.migration_blocker(
+            DYNAMIC_LAYOUT,
+            &obj.name,
+            "The single-line fitting or face settings differ from the verified layout.",
+        );
+    }
     let (value, _) = runs.pop().ok_or_else(invalid)?;
     let stock = b.template.stock.width.mm();
     let available = match obj.anchor % 3 {
@@ -439,10 +451,18 @@ fn text(
             require(w > 0. && h > 0.)?;
             (w, h)
         }
-        _ => (available, face.measure("0123456789,")?.height),
+        _ => {
+            if let Some(digits) = television::digits(obj, &face) {
+                let m = face.measure(digits)?;
+                (m.width, m.height)
+            } else {
+                (available, face.measure("0123456789,")?.height)
+            }
+        }
     };
     let mut part = Part::new(face.content(value), width, height);
     part.ink = face.ink;
+    part.replacement = face.replacement();
     Ok(vec![part])
 }
 

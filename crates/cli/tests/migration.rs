@@ -28,6 +28,212 @@ fn success(directory: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+fn preflight_checks_every_input_without_paths_or_output_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let good = dir.join("good.zpl");
+    let bad = dir.join("bad.btw");
+    fs::write(&good, GRAPHIC).unwrap();
+    fs::write(&bad, b"not a layout").unwrap();
+    let output = run(
+        dir,
+        &[
+            "import-batch",
+            good.to_str().unwrap(),
+            bad.to_str().unwrap(),
+            "--preflight",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains(dir.to_str().unwrap()));
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["blocked"], true);
+    assert_eq!(report["results"][0]["blocked"], false);
+    assert_eq!(report["results"][1]["input"], "bad.btw");
+    assert_eq!(report["results"][1]["blocked"], true);
+    assert!(
+        !report["results"][1]["blockers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for args in [
+        &["import", "good.zpl", "--preflight", "-o", "draft.vellum"][..],
+        &["import-batch", "good.zpl", "--preflight", "-o", "."],
+        &["import", "good.zpl", "--json"],
+    ] {
+        assert_eq!(run(dir, args).status.code(), Some(2));
+    }
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    assert_eq!(fs::read(&bad).unwrap(), b"not a layout");
+}
+
+#[test]
+fn only_reviewed_substitute_entries_can_reach_conversion() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("label.btw"), b"not a layout").unwrap();
+    let replacement = formats::workstation::carlito(700).unwrap();
+    let path = dir.join("fonts.json");
+    fs::write(
+        &path,
+        json!({"Original":{"substitute":replacement}}).to_string(),
+    )
+    .unwrap();
+    let output = run(
+        dir,
+        &[
+            "inspect",
+            "label.btw",
+            "--font-map",
+            "fonts.json",
+            "--preflight",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["results"][0]["proposed"]["Original"],
+        json!(replacement)
+    );
+    assert!(report["results"][0]["blockers"].as_array().unwrap().len() >= 2);
+    let args = [
+        "import",
+        "label.btw",
+        "--font-map",
+        "fonts.json",
+        "-o",
+        "draft.vellum",
+    ];
+    let refused = run(dir, &args);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--allow-substitutes"));
+    let approved = run(dir, &[args.as_slice(), &["--allow-substitutes"]].concat());
+    assert!(!approved.status.success());
+    assert!(!String::from_utf8_lossy(&approved.stderr).contains("--allow-substitutes"));
+    fs::write(&path, r#"{"Original":"monospace","Original":"monospace"}"#).unwrap();
+    assert!(String::from_utf8_lossy(&run(dir, &args).stderr).contains("once"));
+    assert!(!dir.join("draft.vellum").exists());
+}
+
+#[test]
+fn linked_copy_reopens_only_with_exact_bytes_and_renders_new_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let latin = include_bytes!("../../../qualification/f03/fonts/VellumF03Latin.ttf");
+    let other = include_bytes!("../../../qualification/f03/fonts/VellumF03LatinBold.ttf");
+    let id = formats::workstation::identify(latin).unwrap();
+    let local = dir.join("private-name.ttf");
+    fs::write(&local, latin).unwrap();
+    let original=json!({
+        "schema_version":2,"name":"Local label","stock":{"width":54,"height":43},
+        "variables":{"code":{"kind":"text"}},
+        "fonts":{(id.sha256.as_str()):{"identity":id,"substitute":false}},
+        "font_uses":[{"object":"Code","requested":id.family,"weight":id.weight,"italic":id.italic,
+            "digest":id.sha256,"specialized":false,"symbol_slot":null,"meaning":null,"monospace":false}],
+        "elements":[{"id":"code","name":"Code","bounds":{"x":4,"y":4,"width":40,"height":10},
+            "content":{"kind":"shaped_text","value":{"kind":"field","value":"code"},
+                "style":{"size":4,"align":"left","direction":"auto","overflow":"error","font":id.sha256,"fallback":[]}}}]
+    }).to_string();
+    fs::write(dir.join("label.vellum"), &original).unwrap();
+    let check = success(
+        dir,
+        &[
+            "inspect",
+            "label.vellum",
+            "--preflight",
+            "--json",
+            "--font-file",
+            "private-name.ttf",
+        ],
+    );
+    assert_eq!(check["selected"][0], json!(id));
+    assert_eq!(check["results"][0]["resources"][0]["status"], "exact");
+    assert!(!check.to_string().contains("private-name"));
+    success(
+        dir,
+        &[
+            "package",
+            "label.vellum",
+            "--font-file",
+            "private-name.ttf",
+            "-o",
+            "label.vpack",
+        ],
+    );
+    fs::write(
+        dir.join("fonts.json"),
+        json!({(id.family.as_str()):{"linked":id}}).to_string(),
+    )
+    .unwrap();
+    success(
+        dir,
+        &[
+            "import",
+            "label.vpack",
+            "--font-map",
+            "fonts.json",
+            "--font-file",
+            "private-name.ttf",
+            "-o",
+            "copy.vellum",
+        ],
+    );
+    let saved = fs::read_to_string(dir.join("copy.vellum")).unwrap();
+    assert!(!saved.contains("private-name"));
+    assert!(!saved.contains("\"data\""));
+    for (value, name) in [("000042", "first.png"), ("000107", "next.png")] {
+        fs::write(
+            dir.join("row.json"),
+            json!({"code":{"type":"text","value":value}}).to_string(),
+        )
+        .unwrap();
+        success(
+            dir,
+            &[
+                "compile",
+                "copy.vellum",
+                "--font-file",
+                "private-name.ttf",
+                "--data",
+                "row.json",
+                "-f",
+                "png",
+                "-o",
+                name,
+            ],
+        );
+    }
+    assert_ne!(
+        fs::read(dir.join("first.png")).unwrap(),
+        fs::read(dir.join("next.png")).unwrap()
+    );
+    fs::write(&local, other).unwrap();
+    let compile = [
+        "compile",
+        "label.vpack",
+        "--font-file",
+        "private-name.ttf",
+        "--data",
+        "row.json",
+        "-f",
+        "png",
+        "-o",
+        "refused.png",
+    ];
+    assert!(!run(dir, &compile).status.success());
+    fs::remove_file(local).unwrap();
+    assert!(!run(dir, &compile).status.success());
+    assert!(!dir.join("refused.png").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("label.vellum")).unwrap(),
+        original
+    );
+}
+
+#[test]
 fn editable_import_maps_a_shared_field_and_requires_real_record_values() {
     let fixture = tempfile::tempdir().unwrap();
     let dir = fixture.path();

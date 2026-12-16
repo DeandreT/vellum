@@ -48,6 +48,7 @@ pub enum SidePanel {
 pub struct Desktop {
     pub ui: everyday::Workspace,
     pub list: Option<everyday::list::WorkingList>,
+    pub font_review: Option<everyday::font_review::Panel>,
     pub numbering: Option<everyday::numbering::Job>,
     pub studio: Studio,
     pub search: Entity<InputLine>,
@@ -103,6 +104,7 @@ impl Desktop {
         let mut view = Self {
             ui: everyday::Workspace::new(cx),
             list: None,
+            font_review: None,
             numbering: None,
             studio,
             search,
@@ -610,11 +612,6 @@ impl Desktop {
         }
         // Capture and linked SVG settings can be left over from another import.
         let btw = crate::documents::is_btw(&path);
-        if btw && self.studio.is_btw_form() {
-            self.studio.clear_btw_sources();
-            self.sync_fields(cx);
-            self.refresh(cx);
-        }
         let fallback = self.fallback.read(cx).text().trim().to_owned();
         let mappings = self.mappings.read(cx).text().trim().to_owned();
         let png_reference = self.png_reference.read(cx).text().to_owned();
@@ -640,6 +637,7 @@ impl Desktop {
         };
         self.busy = true;
         self.notice = "Reading label file…".into();
+        self.ui.picker = true;
         let load = cx.background_executor().spawn(async move {
             let mapping = (!mappings.is_empty()).then(|| std::path::Path::new(&mappings));
             let (bytes, mappings) = crate::documents::read_inputs(&path, mapping)?;
@@ -662,8 +660,19 @@ impl Desktop {
             let result = load.await;
             let _ = entity.update(cx, |view, cx| {
                 view.busy = false;
+                view.ui.picker = false;
                 match result {
                     Ok((name, bytes, fallback, mappings, png)) => {
+                        match view.begin_review(&name, &bytes, mappings.as_deref(), dpi, cx) {
+                            Ok(true) => return,
+                            Err(error) => {
+                                view.notice = error.to_string();
+                                view.import_error = Some(view.notice.clone());
+                                cx.notify();
+                                return;
+                            }
+                            Ok(false) => (),
+                        }
                         let previous = view.studio.dpi;
                         view.studio.dpi = dpi;
                         match view.studio.import_with_mappings(
@@ -946,6 +955,16 @@ impl Desktop {
         let key = &event.keystroke.key;
         let modifiers = event.keystroke.modifiers;
         if self.ui.picker {
+            return;
+        }
+        if self.font_review.is_some() {
+            match key.as_str() {
+                "escape" => self.cancel_review(cx),
+                "tab" if modifiers.shift => window.focus_prev(),
+                "tab" => window.focus_next(),
+                _ => return,
+            }
+            cx.stop_propagation();
             return;
         }
         if self.list.is_some() {

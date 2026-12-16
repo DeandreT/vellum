@@ -351,7 +351,10 @@ def translation_digests(doc):
     # Check the published input, UTF-8 string and lowercase hash independently here.
     schema = doc["components"]["schemas"]["TranslationDocument"]
     vectors = schema["x-vellum-digest-vectors"]
-    require(set(vectors) == {"template", "thermal", "mapped_thermal"}, "missing translation digest vectors")
+    templates = {"template", "linked_template"}
+    require(set(vectors) == templates | {"thermal", "mapped_thermal"}, "missing translation digest vectors")
+    require(vectors["linked_template"]["input"] == review_fixture("inspect-linked")["source"],
+            "linked document fixture drift")
     check = validator(doc, schema)
     for name, vector in vectors.items():
         document = vector["input"]
@@ -359,7 +362,7 @@ def translation_digests(doc):
         normalized = json.loads(canonical, object_pairs_hook=unique)
         check.validate(document)
         check.validate(normalized)
-        require(document["kind"] == normalized["kind"] == ("template" if name == "template" else "thermal"),
+        require(document["kind"] == normalized["kind"] == ("template" if name in templates else "thermal"),
                 f"{name}: digest example kind")
         require(hashlib.sha256(canonical).hexdigest() == vector["document_sha256"],
                 f"{name}: incorrect typed document hash")
@@ -367,13 +370,23 @@ def translation_digests(doc):
         require(hashlib.sha256(naive).hexdigest() != vector["document_sha256"],
                 f"{name}: not a control against naive key sorting")
         order = schema["x-vellum-member-order"]
-        key = "TemplateSource" if name == "template" else "ThermalSource"
+        key = "TemplateSource" if name in templates else "ThermalSource"
         require(list(normalized) == [k for k in order[key] if k in normalized], f"{name}: root order drift")
-        if name == "template":
+        if name in templates:
             template = normalized["template"]
             for key, obj in (("LabelTemplate", template), ("LabelStock", template["stock"]),
                              ("LabelStock.margins", template["stock"]["margins"])):
                 require(list(obj) == [k for k in order[key] if k in obj], f"{key}: member order drift")
+            if name == "linked_template":
+                digest, font = next(iter(template["fonts"].items()))
+                require(list(font) == order["LabelLinkedFont"]
+                        and list(font["identity"]) == order["LabelFontIdentity"]
+                        and font["identity"]["sha256"] == digest, "linked face order or key drift")
+                uses = template["font_uses"]
+                require(all(list(u) == order["LabelFontUse"] for u in uses)
+                        and uses[0]["symbol_slot"] is None and uses[0]["meaning"] is None
+                        and uses[1]["digest"] is None and uses[1]["symbol_slot"] == 65,
+                        "font use order or explicit null drift")
         else:
             require(list(normalized["tokens"]) == sorted(document.get("tokens", {})), f"{name}: token order drift")
 
@@ -462,7 +475,65 @@ def projection(actual, expected, path):
         require(actual == expected, f"unexpected result at {path}")
 
 
+def review_font_wire(doc, samples):
+    schemas = doc["components"]["schemas"]
+    inspect = samples["inspectLabel"]
+    require(inspect["request:linked"] == review_fixture("inspect-linked"), "linked input drift")
+    expected = review_fixture("expected")["inspect-linked.json"]
+    projection(inspect["200:linked"], expected, "linked")
+    vector = schemas["TranslationDocument"]["x-vellum-digest-vectors"]["linked_template"]
+    normalized = json.loads(vector["canonical_utf8"], object_pairs_hook=unique)
+    require(inspect["request:normalized-linked"]["source"] == normalized,
+            "font use omission and null normalization drift")
+    require(inspect["200:translated-linked"]["identity"]["translation"]["document_sha256"]
+            == vector["document_sha256"], "translation font identity drift")
+    for name, pointer in (("linked", "/source/template/fonts"),
+                          ("translated-linked", "/source/translation/document/template/fonts")):
+        for op in REVIEW:
+            report = samples[op]["200:" + name]
+            require(report["identity"]["template_sha256"] == expected["identity"]["template_sha256"],
+                    f"{name}: template identity changed across operations")
+            require(report["diagnostics"] == [{"code": "linked_font", "stage": "source", "severity": "error",
+                                              "pointer": pointer, "location": {}}],
+                    f"{op}: expected a sanitized link diagnostic")
+            if op == "verifyLabel":
+                case = report["cases"][0]
+                require(report["verdict"] == case["verdict"] == "inconclusive"
+                        and case["render_status"] == "blocked" and "output" not in case and not case["evidence"],
+                        f"{name}: link was treated as output evidence")
+            else:
+                require(report["status"] == "blocked" and "preview" not in report and "output" not in report,
+                        f"{op}: accepted a workstation-dependent design")
+    for name, code, status, severity in (
+        ("unresolved", "unresolved_font", "blocked", "error"),
+        ("monospace", "font_substitution", "blocked", "error"),
+        ("exploratory", "font_substitution", "ready", "warning"),
+    ):
+        report = inspect["200:" + name]
+        require(report["status"] == status and report["diagnostics"] == [{
+            "code": code, "stage": "source", "severity": severity,
+            "pointer": "/source/template/font_uses/0", "location": {},
+        }], f"{name}: incorrect font requirement handling")
+    check = validator(doc, schemas["LabelFontUse"])
+    usage = normalized["template"]["font_uses"][0]
+    for field in ("object", "requested", "weight", "italic", "specialized", "monospace"):
+        require(not check.is_valid({k: v for k, v in usage.items() if k != field}),
+                f"missing font use {field} accepted")
+    check.validate({**usage, "weight": 65535, "symbol_slot": 4294967295})
+    uses = schemas["LabelTemplate"]["properties"]["font_uses"]
+    require(uses["maxItems"] == 4096 and uses["default"] == [], "wrong native font use limit or default")
+    link = next(iter(normalized["template"]["fonts"].values()))
+    font = validator(doc, schemas["LabelFont"])
+    font.validate({**link, "substitute": True})
+    require(not font.is_valid({"identity": link["identity"]})
+            and not font.is_valid({**link, "name": "Alias", "data": "YWJj"}),
+            "ambiguous or incomplete font source accepted")
+    require(not validator(doc, schemas["LabelTemplate"]).is_valid({**normalized["template"], "font_uses": [usage] * 4097}),
+            "oversized font use array accepted")
+
+
 def review_wire(doc, ops, samples):
+    review_font_wire(doc, samples)
     expected = review_fixture("expected")
     for name, (kind, _, fixture) in REVIEW.items():
         cases = samples[name]

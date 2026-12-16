@@ -256,7 +256,9 @@ impl<'a> EvidenceBudget<'a> {
     }
 }
 
-/// Like `compile`, without I/O. For multi-case work use a shared `EvidenceBudget`.
+/// Resolves fonts just like `compile`, including workstation links when enabled.
+/// Callers requiring portable rendering must reject links before compilation.
+/// For multi-case work use a shared `EvidenceBudget`.
 pub fn compile_with_evidence(
     template: &Template,
     data: &Record,

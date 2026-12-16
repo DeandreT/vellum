@@ -35,6 +35,10 @@ mod application {
             }
             let template = ir::RevisionPackage::reopen(bytes, &pin.package_sha256)
                 .map_err(|_| ReviewError::InvalidSnapshot)?;
+            // A digest match alone does not make a workstation revision portable.
+            if engine::fonts::has_links(&template) {
+                return Err(ReviewError::InvalidSnapshot);
+            }
             Ok(Self {
                 pin: pin.clone(),
                 revision_id,

@@ -117,6 +117,30 @@ fn inspect_and_preview_are_the_same_reports_as_the_offline_library() {
 }
 
 #[test]
+fn portable_preview_does_not_resolve_even_a_bundled_workstation_substitute() {
+    // The CLI enables formats/workstation for ordinary compile and preflight.
+    // This valid local link would resolve there even without a --font-file.
+    let face = formats::workstation::carlito(400).unwrap();
+    let mut body: Value = serde_json::from_slice(PREVIEW).unwrap();
+    body["strict"] = json!(false);
+    let design = &mut body["source"]["template"];
+    design["schema_version"] = json!(2);
+    design["fonts"] = json!({(face.sha256.as_str()): {"identity": face, "substitute": true}});
+    let template: ir::Template = serde_json::from_value(design.clone()).unwrap();
+    let package = ir::RevisionPackage::new(&template).unwrap();
+
+    let blocked = report(&pipe("preview", &serde_json::to_vec(&body).unwrap()), 2);
+    assert_eq!(blocked["status"], "blocked");
+    assert_eq!(blocked["diagnostics"][0]["code"], "linked_font");
+    assert!(blocked.get("preview").is_none() && blocked.get("output").is_none());
+
+    body["source"] = json!({"kind": "package", "package": package});
+    let rejected = pipe("preview", &serde_json::to_vec(&body).unwrap());
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(rejected.stdout.is_empty());
+}
+
+#[test]
 fn blocked_preview_writes_a_report_not_an_image() {
     let dir = tempfile::tempdir().unwrap();
     // The inspection request also has the preview shape with absent data.

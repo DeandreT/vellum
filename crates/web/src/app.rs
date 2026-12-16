@@ -20,6 +20,7 @@ type State = RwSignal<Studio>;
 
 mod batch;
 mod everyday;
+mod font_review;
 mod presentation;
 mod sheet;
 mod sources;
@@ -804,15 +805,6 @@ impl ImportFile {
         read_file(None, self.file, self.generation, self.loading, self.error);
     }
 
-    fn open_btw(
-        self,
-        studio: &mut Studio,
-        label: &LocalFile,
-    ) -> Result<(), editor::studio::StudioError> {
-        self.file
-            .with_untracked(|mapping| label.open(studio, mapping.as_ref()))
-    }
-
     fn control(
         self,
         label: &'static str,
@@ -857,24 +849,19 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
     let fallback_loading = RwSignal::new(false);
     let tokens = RwSignal::new(String::new());
     let btw = move || pending.with(|file| file.as_ref().is_some_and(LocalFile::is_btw));
+    let review = font_review::Panel::new(pending_id, mapping.generation);
     let submit = move |_| {
-        if !everyday::replace_allowed(studio, true) {
-            return;
-        }
         pending.with_untracked(|file| {
             if let Some(file) = file {
+                if review.prepare(file, mapping, studio, || {
+                    studio.with_untracked(store_url);
+                    status.set(Some(BTW_OPENED.into()));
+                    open.set(false);
+                }) || !everyday::replace_allowed(studio, true)
+                {
+                    return;
+                }
                 if file.is_btw() {
-                    match studio.try_update(|s| mapping.open_btw(s, file)) {
-                        Some(Ok(())) => {
-                            studio.with_untracked(store_url);
-                            status.set(Some(BTW_OPENED.into()));
-                            open.set(false);
-                        }
-                        Some(Err(error)) => {
-                            status.set(Some(format!("Could not open .btw. {error}")))
-                        }
-                        None => (),
-                    }
                     return;
                 }
                 let fallback =
@@ -910,6 +897,7 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                     on:change=move |event| {
                         let input = event_target::<HtmlInputElement>(&event);
                         status.set(None);
+                        mapping.clear();
                         read_file(input.files().and_then(|files| files.get(0)), pending, pending_id, pending_loading, status);
                     } /></label>
                 <div class="import-options" hidden=btw>
@@ -930,7 +918,7 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                 </label>
                 </div>
                 <Show when=btw>
-                    <p class="muted small">"Use a JSON mapping for fields and fonts if needed. Save label creates a separate .vpack copy."</p>
+                    <p class="muted small">"Review fonts and layout before opening. A mapping file can supply field names and font choices."</p>
                 </Show>
                 {mapping.control("Import mapping · optional JSON", ".json,application/json", "Clear mapping")}
                 <div class="import-options" hidden=btw>
@@ -940,9 +928,10 @@ fn import_form(studio: State, status: Status, open: RwSignal<bool>) -> impl Into
                 </label>
                 {png.control("Replacement PNG · optional local file", ".png,image/png", "Clear PNG")}
                 </div>
-                <button class="primary" disabled=move || pending.with(Option::is_none) || pending_loading.get()
+                {review.view()}
+                <button class="primary" disabled=move || review.blocked() || pending.with(Option::is_none) || pending_loading.get()
                     || mapping.blocked() || (!btw() && (fallback_loading.get() || png.blocked()))
-                    on:click=submit>{move || if studio.with(|s| s.imported_source().is_some()) {
+                    on:click=submit>{move || if btw() && !review.active() {"Review label"} else if studio.with(|s| s.imported_source().is_some()) {
                         "Replace imported draft"
                      } else { "Import into draft" }}</button>
                  <button hidden=btw disabled=move || pending_loading.get() || pending.with(|file| {

@@ -22,6 +22,7 @@ use crate::{Axis, EditError, Editor, Guide, Snap};
 mod authoring;
 pub mod batch;
 pub(super) mod btw;
+pub mod font_review;
 pub mod list;
 pub mod sheet;
 pub mod stock;
@@ -493,12 +494,6 @@ impl Studio {
         png: Option<(&str, &[u8])>,
     ) -> Result<(), StudioError> {
         let path = Path::new(name);
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("btw"))
-        {
-            self.clear_btw_sources();
-        }
         if bytes.len() > formats::MAX_INPUT_BYTES
             || mapping_json.is_some_and(|mapping| mapping.len() > formats::MAX_INPUT_BYTES)
         {
@@ -509,6 +504,15 @@ impl Studio {
             .transpose()
             .map_err(StudioError::MappingJson)?
             .unwrap_or_default();
+        if mappings
+            .fonts
+            .values()
+            .any(|target| matches!(target, formats::FontTarget::Substitute(_)))
+        {
+            return Err(StudioError::PendingVariable(
+                "Review and approve each replacement font before opening this label.".into(),
+            ));
+        }
         let package = path
             .extension()
             .and_then(|ext| ext.to_str())

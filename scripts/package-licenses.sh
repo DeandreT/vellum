@@ -16,10 +16,14 @@ output=$(realpath -m "$output")
 temp=$(mktemp -d)
 trap 'rm -r -- "$temp"' EXIT
 reports=()
+carlito=false
 for crate_or_manifest in "$@"; do
   case "$crate_or_manifest" in
     */Cargo.toml) manifest=$crate_or_manifest ;;
     *) manifest="crates/$crate_or_manifest/Cargo.toml" ;;
+  esac
+  case "$manifest" in
+    crates/cli/Cargo.toml|crates/desktop/Cargo.toml|crates/web/Cargo.toml) carlito=true ;;
   esac
   report="$temp/${#reports[@]}.json"
   cargo-about generate --locked --fail --target "$target" --manifest-path "$manifest" \
@@ -91,3 +95,9 @@ fi
 rust_docs="$sysroot/share/doc/rust"
 mkdir -- "$output/rust-standard-library"
 cp -R -- "$rust_docs/COPYRIGHT-library.html" "$rust_docs/licenses" "$output/rust-standard-library/"
+
+# The embedded faces are workspace assets, not Cargo dependencies.
+if [[ $carlito == true ]]; then
+  test -s crates/formats/assets/carlito/OFL.txt
+  cp -- crates/formats/assets/carlito/OFL.txt "$output/Carlito-OFL.txt"
+fi

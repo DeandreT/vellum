@@ -292,20 +292,97 @@ for example `{"Legacy Label Sans":"monospace"}`. The report names each
 substitution. Vellum uses its built-in text style; it does not load the
 source font or preserve its metrics. Unmapped named fonts block conversion.
 
-For a supported `.btw` design, start with `vellum inspect label.btw --report`.
-Use Advanced mapping in Studio or pass separate CLI maps:
+### Check and convert a `.btw` design
+
+Start with a read-only check. It lists the original face, weight, style and
+symbol slots by object, what can supply them, and any missing fields or
+layout problems. `--discover` lists matching installed faces and the bundled
+Carlito identities. It does not select a font.
 
 ```sh
-vellum import label.btw --field-map fields.json --font-map fonts.json -o label.vellum
+vellum inspect label.btw --preflight --discover
+vellum import-batch label.btw other.btw --preflight --json
 ```
 
-Map exact source names, including any table qualifiers. For example, use
-`{"Product code":"sku"}` for fields and `{"Label Sans":"monospace"}` for
-ordinary text. For an outline face use
-`{"Label Sans":{"embedded":{"name":"Local Sans","data":"BASE64"}}}`, replacing
-`BASE64` with the standard base64 font bytes, not a file path. Repeating rows
-require embedded outlines. Symbol text requires the correct symbol face.
-Verify glyphs, spacing, and artwork before using a converted design.
+`--preflight` takes no output path. Exit status 1 means at least one input
+is blocked. With `--json`, read `blocked` and the ordered `results` array
+even on that exit: each result includes the input filename, `resources`,
+`blockers` and any unapproved `proposed` replacements. Use `--report` instead
+to inspect the recovered template and migration details.
+
+`--strict` on `import` or `import-batch` rejects unsupported features.
+It does **not** certify visual fidelity. An explicitly approved substitution
+can pass strict conversion as a warning and still appears as `substituted`
+in preflight after reopening. Approval never overrides a separate unsupported
+feature, missing requirement or layout blocker.
+
+Map original names exactly, including table qualifiers. For example, put
+`{"Product code":"sku"}` in `fields.json`. Use each resource's `requested`
+key in the font map. A design using both weights may request `Label Sans`
+and `Label Sans Bold` even though both identities have `family` set to
+`Label Sans`. Choose the 400 and 700 faces separately. For an exact local face, copy
+its identity from `exact_matches` into `fonts.json` under `linked`:
+
+```json
+{"Label Sans":{"linked":{"family":"Label Sans","weight":400,"italic":false,"sha256":"REPLACE_WITH_64_LOWERCASE_HEX_DIGITS"}}}
+```
+
+`vellum fonts` lists installed identities. To use a specific local file,
+pass `--font-file face.ttf` to preflight and copy its identity from `selected`.
+Repeat that option on each command that needs it unless the exact face is
+installed. The link records the identity, not workstation font bytes or a
+file path. A different file with the same name is not a match.
+
+```sh
+vellum import label.btw --field-map fields.json --font-map fonts.json --preflight
+vellum import label.btw --field-map fields.json --font-map fonts.json -o label.vellum
+vellum inspect label.vellum --preflight
+vellum compile label.vellum --data row.json -f png -o proof.png
+```
+
+To **replace** a face, review the actual identity and use `substitute`
+instead of `linked`. For example, for a design that requests `Calibri Bold`,
+this selects Bundled Carlito Bold (`vellum fonts --carlito-license`):
+
+```json
+{"Calibri Bold":{"substitute":{"family":"Carlito","weight":700,"italic":false,"sha256":"bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db"}}}
+```
+
+Save the choice as `replacement.json`. Check it without approval first,
+then approve only the listed substitutions. Review spacing, glyphs and
+artwork with representative data. A replacement cannot clear an independent
+geometry blocker or make overflowing values fit.
+
+```sh
+vellum inspect label.btw --preflight --font-map replacement.json --field-map fields.json
+vellum import label.btw --font-map replacement.json --allow-substitutes --field-map fields.json --preflight
+vellum import label.btw --font-map replacement.json --allow-substitutes --field-map fields.json -o reviewed.vellum
+```
+
+Reopen `.vellum` or `.vpack` with `inspect --preflight` to check availability.
+Restore the original file with `--font-file`, or relink by original face
+name into a new editable copy. A changed substitution needs explicit approval.
+For layouts whose placement depends on the original measurements, return to
+the `.btw` to change faces. Packages retain links too; senders do not
+transfer their local fonts.
+
+```sh
+vellum import saved.vpack --font-map fonts.json --font-file face.ttf -o relinked.vellum
+vellum compile relinked.vellum --font-file face.ttf --data changed.json -f pdf -o changed.pdf
+```
+
+Existing explicit maps still work where supported: `{"Label Sans":"monospace"}`
+for ordinary text, or `{"Label Sans":{"embedded":{"name":"Local Sans","data":"BASE64"}}}`
+for a licensed, redistributable outline supplied as standard base64 bytes.
+Only the latter embeds the supplied file. Repeating rows require outlines.
+
+For symbol text, use the exact symbol face or reviewed vector artwork.
+Under the exact family, `symbols` is an array of entries with the reported
+`object`, original decimal `slot` (65 for U+0041), `meaning` and a `path`
+of closed, filled Vellum path operations in the unit square. Set `confirmed`
+to `true` only after verifying meaning, rights and replacement artwork for
+that object and slot. Supply every required mark; ordinary replacement fonts
+cannot stand in for symbols.
 
 - A saved square ECC200 grid keeps its module count. A value that does not fit
   blocks output. To change the grid, edit the barcode's square side length or
@@ -324,10 +401,9 @@ Verify glyphs, spacing, and artwork before using a converted design.
 - For a converted serial or box-count prompt, use the local numbering
   workflow below or continue supplying one complete record per label.
 - For a date-driven medical label, supply the print date explicitly. Required
-  symbol glyphs need matching licensed, embeddable outline faces; ordinary
-  letters and numbers cannot stand in for the symbols.
+  symbols need the matching face or individually confirmed artwork.
 
-Vellum does not connect to the original database, search folders, run scripts,
+Vellum does not connect to the original database, search for data files, run scripts,
 or replay form buttons or print actions. Review the reported limitations.
 Dynamic energy labels with unverified text metrics or placement are
 inspection-only, even with all field mappings supplied. Color artwork

@@ -21,6 +21,19 @@ pub type FontMap = BTreeMap<String, FontTarget>;
 pub enum FontTarget {
     Monospace,
     Embedded(ir::EmbeddedFont),
+    Linked(ir::FontIdentity),
+    Substitute(ir::FontIdentity),
+    Symbols(Vec<SymbolMapping>),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolMapping {
+    pub object: String,
+    pub slot: u32,
+    pub meaning: String,
+    pub confirmed: bool,
+    pub path: Vec<ir::PathOp>,
 }
 
 /// Change stock only when the imported, normalized stock matches `from`.
@@ -35,11 +48,11 @@ pub struct StockMapping {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImportMappings {
-    fields: BTreeMap<String, String>,
-    fonts: FontMap,
-    stock: Option<StockMapping>,
+    pub fields: BTreeMap<String, String>,
+    pub fonts: FontMap,
+    pub stock: Option<StockMapping>,
     /// Exact SVG reference strings mapped to standard base64 PNG bytes.
-    assets: BTreeMap<String, String>,
+    pub assets: BTreeMap<String, String>,
 }
 
 impl ImportMappings {

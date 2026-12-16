@@ -21,7 +21,7 @@ use formats::{
     CompileOptions, Diagnostic, MAX_INPUT_BYTES, OutputFormat, ResidentInventory, ThermalProfile,
 };
 use ir::{Dpi, Record, RevisionPackage, Template};
-use migration::{ImportBatch, Source};
+use migration::{ImportBatch, LocalFonts, Source};
 use serde_json::json;
 use spooler::{PrintError, PrintJob, RAW_PORT, Tcp9100, Transport};
 
@@ -42,30 +42,41 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show an editable label, its bindings, and any import diagnostics.
+    /// Inspect a label or check compatibility with --preflight [--json].
     Inspect {
         input: PathBuf,
         /// Include a migration report without creating an output file.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "preflight")]
         report: bool,
         #[command(flatten)]
         source: Source,
     },
-    /// Convert a supported source to canonical `.vellum` JSON.
+    /// Convert or relink to a new `.vellum` file, or check first with --preflight.
     Import {
         input: PathBuf,
-        #[arg(short, long)]
-        output: PathBuf,
+        #[arg(
+            short,
+            long,
+            required_unless_present = "preflight",
+            conflicts_with = "preflight"
+        )]
+        output: Option<PathBuf>,
         #[arg(long)]
         strict: bool,
         /// Include a migration report on successful conversion.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "preflight")]
         report: bool,
         #[command(flatten)]
         source: Source,
     },
-    /// Convert multiple labels and report each result without overwriting any files.
+    /// Check multiple labels with --preflight or convert each to a new file.
     ImportBatch(ImportBatch),
+    /// List installed face identities for mapping, or show the Bundled Carlito license.
+    Fonts {
+        /// Print the bundled font's license instead of listing faces.
+        #[arg(long)]
+        carlito_license: bool,
+    },
     /// Generate one local PDF from mapped ordinal, total and optional per-box inputs.
     SerialBatch {
         /// Editable .vellum design or verified .vpack.
@@ -73,6 +84,8 @@ enum Command {
         /// Local JSON plan with roles and source rows.
         #[arg(long)]
         plan: PathBuf,
+        #[command(flatten)]
+        fonts: LocalFonts,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -103,6 +116,8 @@ enum Command {
     /// Build a deterministic revision package (`.vpack`).
     Package {
         input: PathBuf,
+        #[command(flatten)]
+        fonts: LocalFonts,
         /// Embed or replace the read-only operator presentation in the label.
         #[arg(long)]
         operator_form: Option<PathBuf>,
@@ -135,6 +150,8 @@ enum Command {
 
 #[derive(Args)]
 struct Render {
+    #[command(flatten)]
+    fonts: LocalFonts,
     #[arg(long, default_value_t = 203)]
     dpi: u16,
     #[arg(long)]
@@ -176,6 +193,7 @@ impl From<Target> for OutputFormat {
 
 impl Render {
     fn compile(&self, path: &Path, format: Target) -> Result<formats::Compiled> {
+        self.fonts.register()?;
         let template = load_template(path)?;
         let record = self
             .data
@@ -233,13 +251,25 @@ fn run(command: Command) -> Result<()> {
             strict,
             report,
             source,
-        } => migration::convert(&input, &output, &source, strict, report),
+        } => migration::convert(&input, output.as_deref(), &source, strict, report),
         Command::ImportBatch(args) => args.run(),
+        Command::Fonts { carlito_license } => {
+            if carlito_license {
+                io::stdout()
+                    .lock()
+                    .write_all(formats::workstation::CARLITO_LICENSE.as_bytes())?;
+                Ok(())
+            } else {
+                stdout(&formats::workstation::discover()?)
+            }
+        }
         Command::SerialBatch {
             input,
             plan,
+            fonts,
             output,
         } => {
+            fonts.register()?;
             let template = load_template(&input)?;
             let job = formats::serial_job::SerialJob::parse(&read(&plan)?)?;
             let records = job.expand(&template)?;
@@ -279,9 +309,12 @@ fn run(command: Command) -> Result<()> {
         Command::Package {
             input,
             operator_form,
+            fonts,
             output,
         } => {
+            fonts.register()?;
             let mut template = load_template(&input)?;
+            migration::require_ready(&template)?;
             if let Some(path) = operator_form {
                 template.operator_form = Some(json_file(&path)?);
             }

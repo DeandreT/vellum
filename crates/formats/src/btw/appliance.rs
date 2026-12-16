@@ -143,6 +143,8 @@ pub(super) fn import(body: &[u8], fonts: &FontMap) -> Result<Imported> {
             .iter()
             .eq(objects.keys()),
     )?;
+    let verified = !b.diagnostics.iter().any(|d| d.code == DYNAMIC_LAYOUT)
+        && drawing::television::verified(&b.template, &objects, &layers, &moves);
     for (id, object) in objects {
         let visibility = layers.get(&object.layer).ok_or_else(invalid)?.clone();
         let movement = moves.remove(&object.name);
@@ -170,10 +172,18 @@ pub(super) fn import(body: &[u8], fonts: &FontMap) -> Result<Imported> {
         }
         b.template.groups.insert(format!("Group {}", i + 1), set);
     }
-    b.migration_blocker(
-        DYNAMIC_LAYOUT, "Layout",
-        "Output requires verified native text metrics and placement over the artwork. Review the editable record layout with matching fonts.",
-    );
+    if verified {
+        b.warn(
+            "btw_replacement_layout",
+            "Layout",
+            "Carlito Bold replaces Calibri Bold. This is not original typography. Annual consumption fits four digits; power and diagonal fields fit three each. Longer values stop output.",
+        );
+    } else {
+        b.migration_blocker(
+            DYNAMIC_LAYOUT, "Layout",
+            "Output requires verified text metrics and placement over the artwork. Review the editable record layout and each unsupported setting.",
+        );
+    }
     b.warn("btw_record_events","Layout","Only record-time values and positions are used. Editor samples, post-job resets, print quantities, printer settings and form controls do not supply record values.");
     b.template.validate()?;
     Ok(b.finish())

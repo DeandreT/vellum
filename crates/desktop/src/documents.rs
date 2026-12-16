@@ -185,7 +185,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn remember(&mut self, path: PathBuf) {
+    pub(crate) fn remember(&mut self, path: PathBuf) {
         let prefs = &mut self.ui.preferences;
         prefs.recent.retain(|p| p != &path);
         prefs.recent.insert(0, path);
@@ -200,11 +200,6 @@ impl Desktop {
         self.busy = true;
         self.ui.picker = true;
         self.ui.mapping_source = None;
-        if is_btw(&path) && self.studio.is_btw_form() {
-            self.studio.clear_btw_sources();
-            self.sync_fields(cx);
-            self.refresh(cx);
-        }
         let retry = mapping.is_some();
         let task = cx.background_executor().spawn(async move {
             let result = read_inputs(&path, mapping.as_deref());
@@ -218,6 +213,12 @@ impl Desktop {
                 let btw = is_btw(&path);
                 let can_retry_mapping = btw && (result.is_ok() || retry);
                 let opened = result.map_err(|e| e.to_string()).and_then(|(bytes, json)| {
+                    if view
+                        .begin_review(&path, &bytes, json.as_deref(), view.studio.dpi, cx)
+                        .map_err(|e| e.to_string())?
+                    {
+                        return Ok(false);
+                    }
                     view.studio
                         .import_with_mappings(
                             &path.to_string_lossy(),
@@ -227,10 +228,12 @@ impl Desktop {
                             json.as_deref(),
                             None,
                         )
+                        .map(|()| true)
                         .map_err(|e| e.to_string())
                 });
                 match opened {
-                    Ok(()) => {
+                    Ok(false) => (),
+                    Ok(true) => {
                         view.panel = SidePanel::Inspector;
                         view.changed_document(cx);
                         if btw {
@@ -240,6 +243,9 @@ impl Desktop {
                     }
                     Err(error) => {
                         view.notice = format!("Could not open this label. {error}");
+                        if let Some(panel) = &mut view.font_review {
+                            panel.mapping_failed(view.notice.clone());
+                        }
                         if can_retry_mapping {
                             view.ui.mapping_source = Some(path);
                         }

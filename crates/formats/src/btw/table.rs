@@ -122,7 +122,29 @@ impl Cell {
         fonts: &FontMap,
         overflow: TextOverflow,
     ) -> Result<TypographyStyle> {
-        let font = embedded_font(b, fonts, &self.face.family)?;
+        let family = &self.face.family;
+        let key = super::face_key(fonts, family, self.face.style.bold);
+        let target = fonts
+            .get(key)
+            .filter(|f| matches!(f, crate::FontTarget::Embedded(_)));
+        b.font_use(
+            &self.pos.name,
+            family,
+            if self.face.style.bold { 700 } else { 400 },
+            false,
+            target,
+            false,
+        );
+        let font = if target.is_some() {
+            embedded_font(b, fonts, key)?
+        } else {
+            b.migration_blocker(
+                crate::migration::REQUIRED_FONT,
+                &self.pos.name,
+                format!("Select an outline face for {family:?} before converting the table."),
+            );
+            ir::Sha256Digest::of(family.as_bytes())
+        };
         Ok(TypographyStyle {
             size: self.face.style.size,
             align: self.face.style.align,

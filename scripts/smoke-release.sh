@@ -22,6 +22,7 @@ for bundle in "$temp/native" "$temp/site/studio"; do
   grep -Fq 'International Business Machines' "$notices"/font8x8-*/GLYPH-ATTRIBUTION.md
   test -s "$notices/rust-standard-library/COPYRIGHT-library.html"
   test -s "$notices/LICENSES.txt"
+  cmp crates/formats/assets/carlito/OFL.txt "$notices/Carlito-OFL.txt"
 done
 test -s "$temp/site/studio/THIRD-PARTY-NOTICES/trunk-LICENSE-MIT"
 for file in browser.mjs session.mjs redirect.html; do

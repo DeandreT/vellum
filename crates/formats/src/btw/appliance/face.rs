@@ -80,6 +80,10 @@ fn measured_face_must_match_family_and_weight() {
 }
 
 impl Face {
+    pub fn replacement(&self) -> bool {
+        self.font.as_ref().is_some_and(EmbeddedFont::is_substitute)
+    }
+
     pub fn read(mut r: Reader<'_>, b: &mut Builder, name: &str, fonts: &FontMap) -> Result<Self> {
         let size = -f64::from(r.dword()? as i32) * 25.4 / 1440.;
         require(size > 0.)?;
@@ -124,8 +128,35 @@ impl Face {
         } else {
             family.to_owned()
         };
-        let font = match fonts.get(&key) {
-            Some(FontTarget::Embedded(asset)) if matches_face(asset, family, style.bold) => {
+        let target = fonts.get(&key).filter(|target| {
+            let FontTarget::Embedded(asset) = target else {
+                return false;
+            };
+            if !asset.is_substitute() {
+                return matches_face(asset, family, style.bold);
+            }
+            // A mapping by name, or another revision with different metrics,
+            // cannot inherit the placement checks for this replacement.
+            #[cfg(feature = "workstation")]
+            if family == "Calibri" && style.bold {
+                return crate::workstation::carlito(700).is_ok_and(|id| {
+                    asset.linked_identity() == Some(&id)
+                        && id.sha256.as_str()
+                            == "bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db"
+                });
+            }
+            false
+        });
+        b.font_use(
+            name,
+            &key,
+            if style.bold { 700 } else { 400 },
+            false,
+            target,
+            true,
+        );
+        let font = match target {
+            Some(FontTarget::Embedded(asset)) => {
                 embedded_font(b, fonts, &key)?;
                 Some(asset.clone())
             }

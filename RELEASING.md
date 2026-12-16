@@ -21,6 +21,9 @@ All archives include Vellum's `LICENSE` and `THIRD-PARTY-NOTICES/`. The latter
 contains license texts for the locked Rust dependencies of each target,
 upstream notice and copyright files, and Rust standard library notices. The
 web archive also includes the license for the Trunk bootstrap in `index.html`.
+For the embedded Carlito Regular and Bold faces, see
+`THIRD-PARTY-NOTICES/Carlito-OFL.txt` for the copyright and full SIL Open
+Font License 1.1. Hosted Studio serves the same file under its Studio root.
 
 The web package build needs Node.js and npm (lockfile v3). The release script
 runs `bash crates/web/enterprise-auth/pack.sh STUDIO_ROOT` from the repository

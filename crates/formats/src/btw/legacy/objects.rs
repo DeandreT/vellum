@@ -7,6 +7,8 @@ use crate::{
 use ir::{AiField, BarcodeStyle, Content, Filter, Symbology};
 use std::collections::BTreeSet;
 
+mod symbols;
+
 struct Position {
     name: String,
     x: f64,
@@ -91,7 +93,7 @@ fn box_options(r: &mut Reader<'_>) -> Result<Option<f64>> {
 fn text(
     r: &mut Reader<'_>,
     b: &mut Builder,
-    fonts: &FontMap,
+    mappings: &mut symbols::Mappings<'_>,
     pos: &Position,
     mut parts: Vec<Expr>,
     job_numbering: bool,
@@ -154,52 +156,84 @@ fn text(
     } else {
         ir::Align::Left
     };
-    let target = fonts.get(family).filter(|target| {
-        !symbol
-            || matches!(target, FontTarget::Embedded(font)
-            if charset == 2 && weight == 400 && matches!(&value, Expr::Literal(_))
-                && symbol_face(font.bytes(), family, &sample))
-    });
-    let content = match target {
-        Some(FontTarget::Embedded(_)) => {
-            let font = super::super::embedded_font(b, fonts, family)?;
-            Content::ShapedText {
-                value,
-                style: ir::TypographyStyle {
-                    size: mm(size)?,
-                    align,
-                    direction: ir::TextDirection::Auto,
-                    overflow: ir::TextOverflow::Shrink,
-                    font,
-                    fallback: vec![],
-                },
-            }
+    let weight = u16::try_from(weight).map_err(|_| invalid())?;
+    let fonts = mappings.fonts;
+    let slot = symbols::literal_slot(charset, &value);
+    let replacement = if symbol && weight == 400 {
+        mappings.replacement(family, &pos.name, slot, size)?
+    } else {
+        None
+    };
+    let key = super::super::face_key(fonts, family, !symbol && weight == 700);
+    let target = fonts.get(key).filter(|target| match target {
+        FontTarget::Embedded(font) if symbol => {
+            charset == 2
+                && weight == 400
+                && matches!(&value, Expr::Literal(_))
+                && symbols::original(font, family, &sample)
         }
-        target => {
-            if symbol || !matches!(target, Some(FontTarget::Monospace)) {
-                let mapping = if symbol {
-                    "the original regular Windows symbol face with matching family and glyph outlines"
-                } else {
-                    "an embedded face or monospace"
-                };
-                b.migration_blocker(
-                    REQUIRED_FONT,
-                    &pos.name,
-                    format!("Map {family:?} to {mapping}."),
-                );
-            } else {
-                b.warn(
-                    "migration_font_mapped",
-                    &pos.name,
-                    format!("Mapped {family:?} to monospace. Review line breaks and spacing."),
-                );
+        FontTarget::Symbols(_) => replacement.is_some(),
+        FontTarget::Monospace => !symbol,
+        FontTarget::Embedded(_) => true,
+        _ => false, // unresolved links
+    });
+    b.font_use(&pos.name, family, weight, false, target, symbol);
+    if let Some(slot) = slot {
+        b.symbol_use(slot, replacement.as_ref().map(|(meaning, _)| *meaning));
+    }
+    let content = if let Some((meaning, artwork)) = replacement {
+        b.warn(
+            "btw_symbol_replaced",
+            &pos.name,
+            format!("Replaced {family:?} slot U+{:04X} with user-confirmed vector artwork {meaning:?}. Review the mark and placement; this is not the original glyph.", slot.ok_or_else(invalid)?),
+        );
+        artwork
+    } else {
+        match target {
+            Some(FontTarget::Embedded(_)) => {
+                let font = super::super::embedded_font(b, fonts, key)?;
+                Content::ShapedText {
+                    value,
+                    style: ir::TypographyStyle {
+                        size: mm(size)?,
+                        align,
+                        direction: ir::TextDirection::Auto,
+                        overflow: ir::TextOverflow::Shrink,
+                        font,
+                        fallback: vec![],
+                    },
+                }
             }
-            let mut style = text_style(size)?;
-            style.align = align;
-            style.bold = weight >= 700;
-            match value {
-                Expr::Literal(text) => Content::Text { text, style },
-                value => Content::Field { value, style },
+            target => {
+                if symbol || !matches!(target, Some(FontTarget::Monospace)) {
+                    let mapping = if let (Some(slot), 400) = (slot, weight) {
+                        format!(
+                            "the original regular Windows symbol face with matching family and glyph outlines or explicitly confirm artwork for slot U+{slot:04X} ({slot})"
+                        )
+                    } else if symbol {
+                        "the original regular Windows symbol face with matching family and glyph outlines".into()
+                    } else {
+                        "an embedded face or monospace".into()
+                    };
+                    b.migration_blocker(
+                        REQUIRED_FONT,
+                        &pos.name,
+                        format!("Map {family:?} to {mapping}."),
+                    );
+                } else {
+                    b.warn(
+                        "migration_font_mapped",
+                        &pos.name,
+                        format!("Mapped {family:?} to monospace. Review line breaks and spacing."),
+                    );
+                }
+                let mut style = text_style(size)?;
+                style.align = align;
+                style.bold = weight >= 700;
+                match value {
+                    Expr::Literal(text) => Content::Text { text, style },
+                    value => Content::Field { value, style },
+                }
             }
         }
     };
@@ -524,6 +558,7 @@ pub(super) fn read(
     count: u16,
 ) -> Result<()> {
     let mut spans = Vec::new();
+    let mut mappings = symbols::Mappings::new(fonts)?;
     let mut text_tag = None;
     for _ in 0..count {
         let first = b.template.elements.len();
@@ -549,7 +584,7 @@ pub(super) fn read(
         match class {
             b"TextData" => {
                 let numbered = sources.job_numbering(&parts);
-                text(r, b, fonts, &pos, parts, numbered)?;
+                text(r, b, &mut mappings, &pos, parts, numbered)?;
             }
             b"PictureData" if matches!(parts.as_slice(), [Expr::Literal(_)]) => {
                 picture(r, b, &pos)?
@@ -561,6 +596,7 @@ pub(super) fn read(
         }
         spans.push(first..b.template.elements.len());
     }
+    mappings.finish()?;
     order(r, b, &spans)
 }
 

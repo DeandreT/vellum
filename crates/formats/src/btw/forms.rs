@@ -439,7 +439,8 @@ fn design(
         require(size > 0. && pos.x >= 0. && pos.x < width)?;
         style_data.expect(&[0; 12])?;
         let mut style = text_style(size)?;
-        style.bold = match style_data.dword()? {
+        let weight = style_data.dword()?;
+        style.bold = match weight {
             400 => false,
             700 | 900 => true,
             _ => return Err(invalid()),
@@ -453,26 +454,47 @@ fn design(
             .unwrap_or(32);
         let family = super::utf16(&face[..end * 2])?;
         require(printable(&family))?;
-        if !matches!(fonts.get(&family), Some(crate::FontTarget::Monospace)) {
-            b.migration_blocker(
-                REQUIRED_FONT,
-                &pos.name,
-                format!("Map font {family:?} to \"monospace\" before import."),
-            );
+        let key = super::face_key(fonts, &family, weight == 700);
+        b.font_use(
+            &pos.name,
+            &family,
+            weight as u16,
+            false,
+            fonts.get(key),
+            false,
+        );
+        let content = if matches!(fonts.get(key), Some(crate::FontTarget::Embedded(_))) {
+            Content::ShapedText {
+                value,
+                style: ir::TypographyStyle {
+                    font: super::embedded_font(b, fonts, key)?,
+                    fallback: vec![],
+                    size: style.size,
+                    align: style.align,
+                    direction: ir::TextDirection::Auto,
+                    overflow: ir::TextOverflow::Error,
+                },
+            }
         } else {
-            b.warn(
-                "migration_font_mapped",
-                &pos.name,
-                format!("Mapped {family:?} to monospace. Review text fit with local rows."),
-            );
-        }
+            if !matches!(fonts.get(key), Some(crate::FontTarget::Monospace)) {
+                b.migration_blocker(
+                    REQUIRED_FONT,
+                    &pos.name,
+                    format!("Map font {family:?} to \"monospace\" before import."),
+                );
+            } else {
+                b.warn(
+                    "migration_font_mapped",
+                    &pos.name,
+                    format!("Mapped {family:?} to monospace. Review text fit with local rows."),
+                );
+            }
+            Content::Field { value, style }
+        };
         // Single-line field widths depend on the supplied row. Bound them by
         // the sheet rather than measuring the cached preview as label content.
-        b.push(
-            bounds(pos.x, pos.y, width - pos.x, size * 1.2)?,
-            Content::Field { value, style },
-        )
-        .name = pos.name;
+        b.push(bounds(pos.x, pos.y, width - pos.x, size * 1.2)?, content)
+            .name = pos.name;
         let errors = r.string()?;
         require(errors.starts_with("<ErrorHandling>") && errors.ends_with("</ErrorHandling>\n"))?;
         r.expect(&[255; 2])?;

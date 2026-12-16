@@ -224,8 +224,17 @@ fn text(
     } = face(r, Some(&value))?;
     let size = style.size.mm();
     let mut text = value.replace("\r\n", "\n").replace('\r', "\n");
-    if matches!(fonts.get(&family), Some(crate::FontTarget::Embedded(_))) {
-        let font = embedded_font(b, fonts, &family)?;
+    let key = super::face_key(fonts, &family, style.bold);
+    b.font_use(
+        &pos.name,
+        &family,
+        if style.bold { 700 } else { 400 },
+        false,
+        fonts.get(key),
+        false,
+    );
+    if matches!(fonts.get(key), Some(crate::FontTarget::Embedded(_))) {
+        let font = embedded_font(b, fonts, key)?;
         let height = text.split('\n').count() as f64 * size * 1.2;
         let width = wrap.unwrap_or_else(|| text_width(&text, size));
         return pos.add(
@@ -245,7 +254,7 @@ fn text(
             },
         );
     }
-    if fonts.contains_key(&family) {
+    if fonts.contains_key(key) {
         b.warn(
             "migration_font_mapped",
             &pos.name,

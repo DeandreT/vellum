@@ -308,8 +308,13 @@ vellum import-batch label.btw other.btw --preflight --json
 is blocked. With `--json`, read `blocked` and the ordered `results` array
 even on that exit: each result includes the input filename, `resources`,
 `blockers` and any unapproved `proposed` replacements. Use `--report` instead
-to inspect the recovered template and migration details. Add `--strict` to
-`import` or `import-batch` to reject unsupported features as well.
+to inspect the recovered template and migration details.
+
+`--strict` on `import` or `import-batch` rejects unsupported features.
+It does **not** certify visual fidelity. An explicitly approved substitution
+can pass strict conversion as a warning and still appears as `substituted`
+in preflight after reopening. Approval never overrides a separate unsupported
+feature, missing requirement or layout blocker.
 
 Map original names exactly, including table qualifiers. For example, put
 `{"Product code":"sku"}` in `fields.json`. For an exact local face, copy

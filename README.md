@@ -317,7 +317,10 @@ in preflight after reopening. Approval never overrides a separate unsupported
 feature, missing requirement or layout blocker.
 
 Map original names exactly, including table qualifiers. For example, put
-`{"Product code":"sku"}` in `fields.json`. For an exact local face, copy
+`{"Product code":"sku"}` in `fields.json`. Use each resource's `requested`
+key in the font map. A design using both weights may request `Label Sans`
+and `Label Sans Bold` even though both identities have `family` set to
+`Label Sans`. Choose the 400 and 700 faces separately. For an exact local face, copy
 its identity from `exact_matches` into `fonts.json` under `linked`:
 
 ```json

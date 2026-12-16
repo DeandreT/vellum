@@ -3,6 +3,9 @@ use super::*;
 use label_review::{INSPECTIONS_PATH, PREVIEWS_PATH, VERIFICATIONS_PATH};
 use sqlx::PgPool;
 
+#[path = "review_sdk.rs"]
+mod review_sdk;
+
 const INSPECT: &str = include_str!("../../../crates/label-review/fixtures/inspect-badge.json");
 const PREVIEW: &str = include_str!("../../../crates/label-review/fixtures/preview-badge.json");
 const VERIFY: &str = include_str!("../../../crates/label-review/fixtures/verify-badge.json");
@@ -186,13 +189,15 @@ fn local_report(path: &str, input: &Value) -> Value {
 }
 
 async fn documents(app: &Service, tenant: Uuid, token: Uuid, package: &RevisionPackage) {
-    let inspect = async |input: &Value, status| {
-        let path = format!("/v1/tenants/{tenant}{INSPECTIONS_PATH}");
+    let post = async |suffix: &str, input: &Value, status| {
+        let path = format!("/v1/tenants/{tenant}{suffix}");
         let response = app
             .request(Method::POST, &path, token, None, Some(input))
             .await;
+        assert_eq!(response.headers()["cache-control"], "no-store");
         json_value(response, status).await
     };
+    let inspect = async |input: &Value, status| post(INSPECTIONS_PATH, input, status).await;
     let mut packaged = json!({"source":{"kind":"package", "package":package}});
     let report = inspect(&packaged, StatusCode::OK).await;
     assert_eq!(report, local_report(INSPECTIONS_PATH, &packaged));
@@ -216,6 +221,53 @@ async fn documents(app: &Service, tenant: Uuid, token: Uuid, package: &RevisionP
     assert_eq!(report["identity"]["translation"]["adapter_reported"], true);
     translated["source"]["translation"]["document_sha256"] = json!(Sha256Digest::of(b"changed"));
     inspect(&translated, StatusCode::UNPROCESSABLE_ENTITY).await;
+
+    // A valid manifest or translation digest cannot make a linked face
+    // portable. Only bare and translated templates allow structural review.
+    let linked: Value = serde_json::from_str(include_str!(
+        "../../../crates/label-review/fixtures/inspect-linked.json"
+    ))
+    .unwrap();
+    let document: label_review::TranslationDocument =
+        serde_json::from_value(linked["source"].clone()).unwrap();
+    translated["source"]["translation"]["document"] = linked["source"].clone();
+    translated["source"]["translation"]["document_sha256"] = json!(document.sha256().unwrap());
+    translated["source"]["translation"]["metadata"] = json!({});
+    translated["source"]["translation"]["fragments"] = json!([]);
+    for input in [&linked, &translated] {
+        let report = inspect(input, StatusCode::OK).await;
+        assert_eq!(report, local_report(INSPECTIONS_PATH, input));
+        assert_eq!(report["status"], "blocked");
+        assert_eq!(report["layers"][0]["element_id"], "name");
+        assert_eq!(report["diagnostics"][0]["code"], "linked_font");
+
+        let mut preview: Value = serde_json::from_str(PREVIEW).unwrap();
+        preview["source"] = input["source"].clone();
+        preview["strict"] = json!(false);
+        let blocked = post(PREVIEWS_PATH, &preview, StatusCode::OK).await;
+        assert_eq!(blocked, local_report(PREVIEWS_PATH, &preview));
+        assert_eq!(blocked["status"], "blocked");
+        assert_eq!(blocked["diagnostics"][0]["code"], "linked_font");
+        assert!(blocked.get("preview").is_none() && blocked.get("output").is_none());
+
+        let mut verify: Value = serde_json::from_str(VERIFY).unwrap();
+        verify["source"] = input["source"].clone();
+        verify["suite"]["cases"].as_array_mut().unwrap().truncate(1);
+        let report = post(VERIFICATIONS_PATH, &verify, StatusCode::OK).await;
+        assert_eq!(report, local_report(VERIFICATIONS_PATH, &verify));
+        assert_eq!(report["verdict"], "inconclusive");
+        assert_eq!(report["diagnostics"][0]["code"], "linked_font");
+        assert_eq!(report["cases"][0]["render_status"], "blocked");
+        assert!(report["cases"][0].get("output").is_none());
+    }
+    let label_review::TranslationDocument::Template { template } = document else {
+        unreachable!()
+    };
+    let package = RevisionPackage::new(&template).unwrap();
+    package.verify().unwrap();
+    let packaged = json!({"source":{"kind":"package", "package":package}, "strict":false});
+    let error = inspect(&packaged, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(error, json!({"error":"invalid_request"}));
 }
 
 async fn invalid_suites(app: &Service, tenant: Uuid, token: Uuid) {
@@ -351,6 +403,9 @@ pub(super) async fn verify(
         }
         post(other, path, reviewer, &input, StatusCode::FORBIDDEN).await;
         post(tenant, path, analyze, &input, StatusCode::FORBIDDEN).await;
+    }
+    if let Some(binary) = env::var_os("VELLUM_REVIEW_SDK_BIN") {
+        review_sdk::verify(&binary, app, tenant, analyze, reviewer).await;
     }
     documents(app, tenant, analyze, &package).await;
     invalid_suites(app, tenant, analyze).await;

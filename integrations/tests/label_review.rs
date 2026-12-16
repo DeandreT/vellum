@@ -14,8 +14,8 @@ use uuid::Uuid;
 use vellum_integrations::{
     Client, ReviewClientError,
     review::{
-        InspectRequest, InspectStatus, MAX_RESPONSE_BYTES, PreviewRequest, PreviewResponse,
-        Verdict, VerifyRequest,
+        Check, InspectRequest, InspectStatus, MAX_RESPONSE_BYTES, PreviewRequest, PreviewResponse,
+        Verdict, VerifyRequest, VerifyResponse,
     },
 };
 
@@ -290,6 +290,53 @@ fn rejects_oversized_corrupt_or_unrelated_reports_without_retrying() {
         |c, t| c.verify_label(t, &verify),
     );
     assert!(matches!(received, Err(ReviewClientError::Report)));
+}
+
+#[test]
+fn a_pass_needs_each_original_row_once_but_only_one_scoped_absence() {
+    let mut request: VerifyRequest = serde_json::from_slice(include_bytes!(
+        "../../crates/label-review/fixtures/verify-disabled-seats.json"
+    ))
+    .unwrap();
+    let suite = &mut request.suite;
+    let mut other = suite.cases[0].clone();
+    other.id = "no-detail".into();
+    let mut absent = suite.requirements[0].clone();
+    absent.id = "not-printed".into();
+    absent.check = Check::Absent;
+    absent.case_ids = Some(vec![other.id.clone()]);
+    let provided = &mut suite.requirements[0];
+    provided.check = Check::Provided;
+    provided.channel = None;
+    provided.element_id = None;
+    provided.case_ids = Some(vec![suite.cases[0].id.clone()]);
+    suite.cases.push(other);
+    suite.requirements.push(absent);
+
+    let send = |report: &VerifyResponse| {
+        exchange(
+            "label-verifications",
+            &request,
+            vec![Reply::ok(report)],
+            |c, t| c.verify_label(t, &request),
+        )
+    };
+    let proof = label_review::verify_label(&request).unwrap();
+    assert_eq!(send(&proof).unwrap().verdict, Verdict::Pass);
+    assert_eq!(proof.cases[0].checks.len(), 2);
+    assert_eq!(proof.cases[1].checks.len(), 1);
+
+    let mut truncated = proof.clone();
+    truncated.cases[0].checks.pop();
+    let mut duplicate = proof.clone();
+    duplicate.cases[0].checks[1].location.source_row = Some(1);
+    let mut wrong_id = proof.clone();
+    wrong_id.cases[0].checks[1].requirement_id = "not-printed".into();
+    let mut extra = proof.clone();
+    extra.cases[1].checks.push(proof.cases[1].checks[0].clone());
+    for invalid in [truncated, duplicate, wrong_id, extra] {
+        assert!(matches!(send(&invalid), Err(ReviewClientError::Report)));
+    }
 }
 
 #[test]

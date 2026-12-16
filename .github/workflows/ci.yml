@@ -104,10 +104,20 @@ jobs:
       - uses: ./.github/actions/setup-linux
         with:
           web: 'true'
-      - name: Check the review engine on the Studio WebAssembly target
-        run: cargo check --locked --target wasm32-unknown-unknown -p label-review --lib
       - run: bash scripts/package-release.sh "$RUNNER_TEMP/vellum-dist"
       - run: bash scripts/smoke-release.sh "$RUNNER_TEMP/vellum-dist"
+      - name: Compare native and Studio WebAssembly label review executions
+        shell: bash
+        run: |
+          # Reuse the release CLI and build caches, not a precomputed transcript.
+          rustc -vV
+          cargo build --locked --release --manifest-path integrations/Cargo.toml \
+            --target-dir target --example wrapped_thermal
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          node qualification/check-label-review-wasm.mjs target/release/vellum \
+            target/release/examples/wrapped_thermal | tee "$log"
+          grep -Fxq LABEL_REVIEW_WASM_OK "$log"
 
   windows:
     name: Windows x64 MSVC package and tests

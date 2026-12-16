@@ -114,17 +114,38 @@ results. A review grants no publication, job or print rights.
   controls. On Linux x64 with Docker, run
   `bash service/scripts/test-local.sh --review` from the root. Require
   `administration::tests::enterprise_administration_over_http` to pass, exactly
-  one `LABEL_REVIEW_HTTP_OK`, **and** success of the full standard service run.
-  This pairs ephemeral signed tokens and a real PostgreSQL upgrade with a
-  separate clean PostgreSQL/Floci installation and the real service executable.
-  A filtered, empty or unavailable run is not evidence.
-- Compare native and WASM **executions** of the same core on the frozen inputs.
-  Record the actual runtime and compare input identity, ordered diagnostics,
-  checks, row evidence, PNG bytes and target receipts. The CI check for
-  `wasm32-unknown-unknown` is compile-only. Separately run all three SDK calls
-  against the authorized API and compare with direct HTTP and local results
-  for identical inline requests. Neither cross-runtime parity nor this joined
-  SDK/API run follows from a loopback replay or a successful build.
+  one `LABEL_REVIEW_HTTP_OK` and one `LABEL_REVIEW_SDK_API_OK`, **and** success
+  of the full standard service run. The signed-token PostgreSQL upgrade and
+  the clean PostgreSQL/Floci service fixture are separate. In the latter, the
+  [joined check](../service/tests/carton/review_sdk.rs) must compare the locked
+  `review_sdk` example, authorized direct HTTP and local engine reports for
+  identical inline badge requests: inspect, preview, mixed verification (exit 2)
+  and passing verification (exit 0). Require a denied inline SDK inspection
+  with the reviewer-only grant (`403`, exit 1, no report).
+- [CI](../.github/workflows/ci.yml) compares **executions** of the release CLI
+  and the [same core on the Studio target](../crates/label-review/examples/review_parity.rs).
+  From the root with CI's Rust toolchain, `wasm32-unknown-unknown` target and
+  Node installed, use the same target directory for both native builds:
+
+  ```bash
+  out=${CARGO_TARGET_DIR:-target}
+  cargo build --locked --release -p cli --target-dir "$out"
+  cargo build --locked --release --manifest-path integrations/Cargo.toml \
+    --target-dir "$out" --example wrapped_thermal
+  node qualification/check-label-review-wasm.mjs "$out/release/vellum" \
+    "$out/release/examples/wrapped_thermal"
+  ```
+
+  The [driver](check-label-review-wasm.mjs) checks the frozen projections,
+  including linked-font refusal, and runs all three operations on both real
+  adapter outputs with the same ticket suite. It embeds the fresh requests and
+  native reports in a qualification-only WASM executable. Node/V8 invokes its
+  entry point; require byte-identical complete reports, including identities,
+  ordered diagnostics, verdicts, checks, row evidence, PNG payloads and target
+  receipts. Record the runtime versions and report count. Require exit zero
+  and `LABEL_REVIEW_WASM_OK`. This checks engine parity, not browser UI or
+  hardware. A build, loopback replay, filtered or empty run cannot substitute
+  for either execution gate.
 
 ### Required observations by fixture
 

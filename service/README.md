@@ -25,13 +25,23 @@ The harness verifies immutability, duplicate submissions and deliveries, tenant
 and agent isolation, service restart, receipt replay, and held and uncertain
 output. Its client writes to a capture file. Nothing goes to a printer.
 
-Use `bash service/scripts/test-local.sh --review -j 2` for both review gates:
-first the signed administration fixture, then the standard carton run with
-PostgreSQL and Floci. The former exercises the 0010 → 0011 upgrade with existing
-grants, separate scopes, revocation and the reviewer lock. The latter compares
-HTTP reports with the local engine, exercises digest pinning and concurrent
-requests, and checks jobs, lookups, counters, audit, outbox and stored blobs
-before and after review. These are local, synthetic checks only.
+Use `bash service/scripts/test-local.sh --review -j 2` for both review gates
+(also requires Python 3 to read Cargo's build output). First, the signed
+administration fixture exercises the 0010 → 0011 upgrade with existing grants,
+separate scopes, revocation and the reviewer lock. Then the runner builds the
+locked `integrations` example `review_sdk` and runs the standard carton suite
+with PostgreSQL and Floci.
+
+The example calls the running service with an ephemeral Local human bearer
+and a tenant `analyze` grant. The fixture compares complete inspect, preview
+and verify reports with direct HTTP and the local engine for the same badge
+requests, including the PNG, a passing verification and the mixed failing
+suite. It also requires a `403` for a reviewer without the inline grant and
+checks digest pinning, concurrent requests and unchanged jobs, lookups,
+counters, audit, outbox and stored blobs. Require exit zero, a passing
+`administration::tests::enterprise_administration_over_http` and exactly one
+each of `LABEL_REVIEW_SDK_API_OK` and `LABEL_REVIEW_HTTP_OK`. These are
+synthetic service checks, not a response replay, WASM run or cloud deployment.
 
 For the enterprise administration subset, use
 `bash service/scripts/test-local.sh --admin-only -j 2`. It reuses the pinned
@@ -122,6 +132,13 @@ Choose one `source`:
   the grant, eligibility and pin under the shared label lock. It then releases the
   transaction and verifies only the captured immutable bytes. There is no latest
   version fallback. Local human bearers require the same grants without Entra scopes.
+
+A workstation font link contains an identity, not the face bytes. Inline and
+translated templates can still be inspected for structure, but such links
+block rendering even if unused, approved as substitutes or sent with
+`strict: false`. Packages with links are rejected for publication and inline
+review (`422`); an unusable retained package fails snapshot verification
+(`503`). Review never searches the host's fonts.
 
 A `200` means the review completed, not that the label passed. The badge suite
 has two passing cases around a missing and a malformed value; the overall verdict

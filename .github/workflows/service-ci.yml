@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - 'service/**'
+      - 'integrations/**'
+      - 'crates/record-input/**'
       - 'crates/label-review/**'
       - 'crates/release-policy/**'
       - 'crates/ir/**'
@@ -48,12 +50,14 @@ jobs:
           "$RUNNER_TEMP/openapi/bin/python" service/scripts/check-openapi.py | tee "$log"
           grep -q '^OPENAPI_REVIEW_OK ' "$log"
           grep -q '^OPENAPI_VALIDATION_OK 3\.1\.1:' "$log"
-      - name: Run signed authorization and the full PostgreSQL and Floci suite
+      - name: Run signed authorization, joined review SDK and full PostgreSQL and Floci suite
         shell: bash
         run: |
-          # --review runs the signed test first, then the standard carton
-          # workflow; it also requires exactly one LABEL_REVIEW_HTTP_OK.
+          # --review builds the locked SDK example and exercises the real
+          # service inside the standard carton fixture, not a response replay.
           log=$(mktemp)
           trap 'rm -f "$log"' EXIT
           bash service/scripts/test-local.sh --review | tee "$log"
           grep -Fxq 'test administration::tests::enterprise_administration_over_http ... ok' "$log"
+          grep -Fxq LABEL_REVIEW_SDK_API_OK "$log"
+          grep -Fxq LABEL_REVIEW_HTTP_OK "$log"

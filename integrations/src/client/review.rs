@@ -1,13 +1,13 @@
 //! Review is read-only. Never send job keys or retry a domain finding, malformed
 //! report, or deterministic rejection using the more permissive Jobs policy.
 
-use std::{io::Read, thread, time::Duration};
+use std::{collections::BTreeSet, io::Read, thread, time::Duration};
 
 use label_review::{
-    INSPECTIONS_PATH, Identity, InspectRequest, InspectResponse, MAX_ARTIFACT_BYTES,
-    MAX_RESPONSE_BYTES, OutputMode, OutputReceipt, PREVIEWS_PATH, PreviewRequest, PreviewResponse,
-    RenderStatus, ReviewError, Source, TargetFormat, VERIFICATIONS_PATH, Verdict, VerifyRequest,
-    VerifyResponse,
+    Binding, Check, CheckResult, INSPECTIONS_PATH, Identity, InspectRequest, InspectResponse,
+    MAX_ARTIFACT_BYTES, MAX_RESPONSE_BYTES, OutputMode, OutputReceipt, PREVIEWS_PATH,
+    PreviewRequest, PreviewResponse, RenderStatus, Requirement, ReviewError, Source, TargetFormat,
+    VERIFICATIONS_PATH, Verdict, VerificationCase, VerifyRequest, VerifyResponse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -136,15 +136,9 @@ impl Client {
             if let Some(output) = &case.output {
                 check_output(output, report.target.format)?;
             }
-            // A truncated report cannot certify a case. Evaluation of individual
-            // checks (including row semantics) stays in the shared engine.
             if case.verdict == Verdict::Pass
                 && (case.render_status != RenderStatus::Rendered
-                    || case.checks.iter().any(|c| c.verdict != Verdict::Pass)
-                    || request.suite.requirements.iter().any(|r| {
-                        r.applies_to(&case.id)
-                            && !case.checks.iter().any(|c| c.requirement_id == r.id)
-                    }))
+                    || !complete_pass(&request.suite.requirements, input, &case.checks))
             {
                 return Err(ReviewClientError::Report);
             }
@@ -217,6 +211,41 @@ impl Client {
         }
         serde_json::from_slice(&body).map_err(|_| ReviewClientError::Report)
     }
+}
+
+// Check coverage, not the engine's evidence decisions. A positive table check
+// covers original rows, not filtered output positions. Absence is scope-wide.
+fn complete_pass(
+    requirements: &[Requirement],
+    input: &VerificationCase,
+    checks: &[CheckResult],
+) -> bool {
+    let Some(record) = input.data.record() else {
+        return false;
+    };
+    let mut expected = BTreeSet::new();
+    for requirement in requirements.iter().filter(|r| r.applies_to(&input.id)) {
+        let id = requirement.id.as_str();
+        match &requirement.binding {
+            Binding::Column { table, .. } if requirement.check != Check::Absent => {
+                let Some(ir::Value::LookupTable(data)) = record.get(table) else {
+                    return false;
+                };
+                if data.rows.is_empty() {
+                    return false;
+                }
+                expected.extend((1..=data.rows.len()).map(|row| (id, Some(row))));
+            }
+            _ => {
+                expected.insert((id, None));
+            }
+        }
+    }
+    checks.len() == expected.len()
+        && checks.iter().all(|check| {
+            check.verdict == Verdict::Pass
+                && expected.remove(&(check.requirement_id.as_str(), check.location.source_row))
+        })
 }
 
 fn check_identity(
